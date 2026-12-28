@@ -19,4 +19,13 @@ An **effort** is one body of work, with a map (`<effort>/map`), a spec (`<effort
 - **Triage**: `triage`
 - **Finish**: `resolve` with the answer, or `close` with the reason
 
+## Wayfinding operations
+
+- **Map**: `create_effort`; the map is `<effort>/map`, with no `wayfinder:map` label needed
+- **Tickets**: `create_item` with `type` set to `research`, `prototype`, `grilling` or `task` (instead of `wayfinder:` labels), and `blocked_by` for blocking
+- **Frontier**: `frontier`
+- **Claim**: `claim`, before any work
+- **Resolve**: `resolve` with `answer` and a one-line `gist`, which updates the map's Decisions so far
+- **Rule out**: `close` with `out_of_scope_gist`
+
 If the tasklog tools are unavailable, say so and stop.

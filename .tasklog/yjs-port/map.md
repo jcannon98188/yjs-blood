@@ -1,0 +1,53 @@
+---
+kind: map
+title: Yjs in Blood
+status: open
+created: 2026-12-28
+updated: 2026-12-28
+---
+
+## Destination
+
+A spec and architecture for a wire-compatible implementation of Yjs 13 in Blood, detailed enough to split into implementation tickets. Building the library happens after this map.
+
+## Notes
+
+
+**Domain:** a CRDT library in Blood. Use the terms in `GLOSSARY.md`; see `docs/adr/0001-correctness-without-an-external-prover.md`. Read the Blood skill (see `AGENTS.md`) before writing any Blood. Blood 0.0.26 lives in the `FedoraLinux-45` WSL distro.
+
+**Skills:** `grilling` and `domain-modeling` for grilling tickets, `prototype` for prototype tickets, `research` for research tickets.
+
+**Settled while charting:**
+
+- All features of Yjs 13.6.33, plus the sync and awareness protocols of `y-protocols`. Network providers are not included. The 14.0 beta is ignored.
+- Every behaviour, except deprecated and JavaScript-only items, each listed in the spec with a reason.
+- Wire-compatible and byte-for-byte identical updates for the same operations; v1 and v2 formats.
+- Agents may read the Yjs source and port its structure closely, keeping its MIT notice.
+- Correctness: model checks, contracts and differential testing against the oracle. No external prover.
+- Idiomatic Blood API, matching Yjs behaviour and terms rather than method signatures. Text positions count UTF-16 units, with byte-offset conversion helpers.
+- Pure Blood, no FFI. Targets: Linux x86-64, `wasm32-unknown-unknown` and `wasm32-wasip1`, all passing the same oracle tests. A minimal exported interface for testing the wasm build.
+- Correctness before performance: benchmarks against Yjs are tracked, not a gate, but data structures scale as Yjs's do.
+
+## Decisions so far
+
+- [What determines Yjs's exact update bytes](tickets/02-what-determines-yjs-s-exact-update-bytes.md): Bytes depend on operation history, client IDs and the producing function, so the port must mirror Yjs's quirks, not just its data model; state vectors depend only on integrated structs.
+- [Yjs 13 feature and behaviour inventory](tickets/01-yjs-13-feature-and-behaviour-inventory.md): Full feature list is recorded; few omissions are justified, only three Yjs test fixtures are directly reusable, and bytes can depend even on reading an event's delta.
+- [What Blood 0.0.26 gives and limits us](tickets/03-what-blood-0-0-26-gives-and-limits-us.md): Blood can carry the port; watch map ordering, float formatting, shallow wasm recursion, the lack of `blood test --target`, and that wasm exports need an `ffi` manifest block.
+
+## Not yet specified
+
+
+- Design of the features built on the core: XML types, subdocuments, UndoManager, snapshots, relative positions, rich-text formatting.
+- Design of sync and awareness, including how time, timeouts and random client IDs enter (effects, and control of them under test).
+- How benchmarks against Yjs are set up.
+- How the Blood version is pinned and upgraded while Blood is pre-alpha.
+- Writing the spec itself (`yjs-port/spec`) once the decisions are made.
+
+## Out of scope
+
+
+- Building the library: it follows this map, from tickets split out of the spec.
+- A JavaScript package wrapping the wasm build to replace `yjs` in apps.
+- Network providers (WebSocket, WebRTC and the like).
+- Yjs 14.
+- A formal proof of the implementation with an external prover.
