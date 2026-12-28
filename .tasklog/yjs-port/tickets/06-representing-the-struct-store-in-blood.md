@@ -16,7 +16,7 @@ How should the store of linked items, splitting, merging and garbage collection 
 
 From "What the model check and contracts cover": the integrate code must be drivable one unit-length operation at a time for conformance replay, and the store needs constant-time local invariants for contracts plus a whole-store check function for tests.
 
-Prototype on branch `prototype/struct-store`, commit a78775a8449186a52bed29cfeb36ef596d5376df (local, not pushed, never to be merged); `prototypes/struct-store/NOTES.md` there has results and limits. Proposed answer, awaiting the decision: one `std.SlotMap<Item>` per document with keys as links, a clock-sorted `Vec` of keys per client, types in a `Vec` named by index, and Yjs's 80 search markers. It matched Yjs struct for struct on 3,100 random scripts and scales about as Yjs does.
+Prototype on branch `prototype/struct-store`, commit a78775a8449186a52bed29cfeb36ef596d5376df (pushed, never to be merged); `prototypes/struct-store/NOTES.md` there has results and limits. Proposed answer, awaiting the decision: one `std.SlotMap<Item>` per document with keys as links, a clock-sorted `Vec` of keys per client, types in a `Vec` named by index, and Yjs's 80 search markers. It matched Yjs struct for struct on 3,100 random scripts and scales about as Yjs does.
 
 ## Answer
 
@@ -40,4 +40,4 @@ Prototype on branch `prototype/struct-store`, commit a78775a8449186a52bed29cfeb3
 
 **Not prototyped.** Byte encoding, pending structs and delete sets, arrays, XML, formatting, subdocuments, `keep`/`redone`, events and wasm.
 
-Prototype: branch `prototype/struct-store`, commit cfa43cfc71464d480ac751e919ec6bb7e356a9bf (local, not pushed, never to be merged), `prototypes/struct-store/NOTES.md`.
+Prototype: branch `prototype/struct-store`, commit cfa43cfc71464d480ac751e919ec6bb7e356a9bf (pushed, never to be merged), `prototypes/struct-store/NOTES.md`.
