@@ -15,6 +15,11 @@ const workloads = {
   'typing at the end': n => Array.from({ length: n }, (_, i) => [0, i]),
   // every insert somewhere else: about n items, long walks
   'random inserts': n => Array.from({ length: n }, (_, i) => [0, int(i + 1)]),
+  // random inserts and deletes of one unit, about three to one
+  'random edits': n => {
+    let len = 0
+    return Array.from({ length: n }, () => (len > 0 && int(4) === 0 ? [0, int(len--), 'del'] : [0, int(++len)]))
+  },
   // two peers type at random places, then one sync
   'two peers, one sync': n => [
     ...Array.from({ length: n }, (_, i) => [0, int((i >> 1) + 1)]).map(([, at], i) => [i % 2, at]),
@@ -23,10 +28,10 @@ const workloads = {
 }
 
 for (const [name, make] of Object.entries(workloads)) {
-  for (const n of [5000, 20000, 80000]) {
+  for (const n of [5000, 20000, 80000, 320000]) {
     seed = 1
     const ops = make(n)
-    const lines = ['peer 1', 'peer 2', ...ops.map(([p, at]) => (p === 'sync' ? 'sync 0 1' : `ins ${p} ${at} 97`))]
+    const lines = ['peer 1', 'peer 2', ...ops.map(([p, at, del]) => (p === 'sync' ? 'sync 0 1' : del ? `del ${p} ${at} 1` : `ins ${p} ${at} 97`))]
     const input = lines.join('\n')
     let t = performance.now()
     execFileSync(bin, { input })
@@ -34,8 +39,9 @@ for (const [name, make] of Object.entries(workloads)) {
     t = performance.now()
     const docs = [new Y.Doc(), new Y.Doc()]
     docs.forEach((d, i) => { d.clientID = i + 1 })
-    for (const [p, at] of ops) {
+    for (const [p, at, del] of ops) {
       if (p === 'sync') Y.applyUpdate(docs[1], Y.encodeStateAsUpdate(docs[0], Y.encodeStateVector(docs[1])))
+      else if (del) docs[p].getText('text').delete(at, 1)
       else docs[p].getText('text').insert(at, 'a')
     }
     const yjs = performance.now() - t

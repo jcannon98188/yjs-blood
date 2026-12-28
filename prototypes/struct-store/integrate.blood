@@ -31,7 +31,7 @@ pub fn integrate(mut d: Doc, move it: Item) {
     let .Some(parent) = it.parent else {
         let _ = add_struct(mut d, Item {
             id: it.id, len: it.len, origin: .None, right_origin: .None, left: .None, right: .None,
-            parent: .None, sub: .None, deleted: true, content: .Gc,
+            parent: .None, sub: .None, deleted: true, content: .Gc, node: Node {},
         })
         return
     }
@@ -67,6 +67,7 @@ pub fn integrate(mut d: Doc, move it: Item) {
         if left is .Some(l) { delete_item(mut d, l) }
     }
     if visible { d.types[parent].length += len }
+    if sub.is_none() { tree_insert(mut d, parent, left, r) }
     if type_ix is .Some(t) { d.types[t].item = .Some(r) }
     let parent_gone = if d.types[parent].item is .Some(p) { item(d, p).deleted } else { false }
     if parent_gone || (sub.is_some() && right.is_some()) { delete_item(mut d, r) }
@@ -121,6 +122,7 @@ pub fn delete_item(mut d: Doc, r: std.SlotMap.Key<Item>) {
     let i = ix(d, r)
     let xs = d.items.values_mut()
     xs[i].deleted = true
+    if in_list && parent.is_some() { reweigh(mut d, r) }
     d.txn.deleted.push(Range { client: id.client, clock: id.clock, len: len })
     if item(d, r).content is .Type { ty } { delete_children(mut d, ty) }
 }
@@ -169,7 +171,7 @@ priv fn resolve_wire(mut d: Doc, w: Wire, offset: u64) -> Item {
     if content is .Gc {
         return Item {
             id: id, len: len, origin: .None, right_origin: .None, left: .None, right: .None,
-            parent: .None, sub: .None, deleted: true, content: .Gc,
+            parent: .None, sub: .None, deleted: true, content: .Gc, node: Node {},
         }
     }
     let left: Option<std.SlotMap.Key<Item>> = if offset > 0 {
@@ -220,7 +222,7 @@ priv fn resolve_wire(mut d: Doc, w: Wire, offset: u64) -> Item {
     }
     Item {
         id: id, len: len, origin: origin, right_origin: right_origin, left: left, right: right,
-        parent: parent, sub: sub, deleted: content is .Deleted, content: content,
+        parent: parent, sub: sub, deleted: content is .Deleted, content: content, node: Node {},
     }
 }
 

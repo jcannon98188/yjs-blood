@@ -19,18 +19,22 @@ Yjs's scaling behaviour? Blood 0.0.26, Yjs 13.6.33.
 - Shared types in a `Vec<Ty>`, named by index. Nested content is `Type { ty }`.
 - A GC struct is an item with `Content.Gc` and no links.
 - Transaction: delete ranges, split ids and before-state, then GC and merge in Yjs's order.
-- Up to 80 search markers per type, repointed on merge.
+- Position lookup: a treap over each sequence (`tree.blood`), its links stored in the items and
+  weighted by visible length. Tombstones stay in it at weight zero. Updated on integrate, split,
+  delete, merge and GC. It replaced Yjs-style search markers, which are in this branch's previous
+  commit.
 
 ## Results (2026-12-28)
 
 - 3000 scripts of 60 steps and 100 of 600 steps give the same structs, links, origins and
   content as Yjs: concurrent text edits, emoji splits, map set and delete, nested text, GC.
   A planted bug in the conflict rule is caught at seed 1.
-- ms, Blood / Yjs, at 80k operations: typing at the end 45 / 261, random inserts
-  1165 / 1089, two peers then one sync 587 / 880. With one marker instead of 80, random
-  inserts took 55000 ms.
-- Random inserts went from 43 ms at 20k to 1165 ms at 80k, steeper than Yjs (129 to 1089).
-  Not investigated.
+- ms at 320k operations, treap / 80 markers in Blood / Yjs: typing at the end 139 / 165 / 882,
+  random inserts 1209 / 38926 / 26375, random inserts and deletes 1092 / 24912 / 19345,
+  two peers then one sync 1616 / 19176 / 15102. Blood times include process start and parsing.
+- A planted error in the tree's sums traps in `tree_find` at seed 1.
+- Priorities are a hash of the slot key, so balance is expected, not guaranteed, and someone
+  who controls the order of edits could in principle unbalance it.
 
 ## Frictions with Blood
 

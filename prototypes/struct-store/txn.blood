@@ -32,7 +32,7 @@ priv fn collect_type(mut d: Doc, ty: u64) {
         continue(next)
     }
     d.types[ty].start = .None
-    d.types[ty].markers.clear()
+    d.types[ty].tree = .None
     let entries: Vec<std.SlotMap.Key<Item>> = []
     d.types[ty].map.for_each({ _, r => entries.push(r) })
     for r in entries {
@@ -53,6 +53,7 @@ priv fn collect(mut d: Doc, r: std.SlotMap.Key<Item>, parent_gone: bool) {
     let xs = d.items.values_mut()
     if parent_gone {
         xs[i].content = .Gc
+        xs[i].node = Node {}
         xs[i].left = .None
         xs[i].right = .None
         xs[i].parent = .None
@@ -101,10 +102,11 @@ priv fn can_merge(d: Doc, l: std.SlotMap.Key<Item>, r: std.SlotMap.Key<Item>) ->
 
 /// Folds `r` into `l` and frees its slot. Every holder of `r` must be repointed here.
 priv fn merge_into(mut d: Doc, l: std.SlotMap.Key<Item>, r: std.SlotMap.Key<Item>) {
+    // Leave the tree while the slot is still there.
+    if item(d, r).parent is .Some(p) && item(d, r).sub.is_none() { tree_remove(mut d, p, r) }
     let .Some(gone) = d.items.remove(r) else { return }
     let i = ix(d, l)
     let xs = d.items.values_mut()
-    let before = xs[i].len
     xs[i].len += gone.len
     match move std.mem.replace(mut xs[i].content, .Deleted) {
         .Text { units } => {
@@ -123,13 +125,7 @@ priv fn merge_into(mut d: Doc, l: std.SlotMap.Key<Item>, r: std.SlotMap.Key<Item
     xs[i].right = gone.right
     if gone.right is .Some(q) { set_left(mut d, q, .Some(l)) }
     let .Some(p) = gone.parent else { return }
-    let live = countable(item(d, l).content) && !item(d, l).deleted
-    for m in mut d.types[p].markers {
-        if m.at == r {
-            m.at = l
-            if live { m.index -= before }
-        }
-    }
+    if gone.sub.is_none() { reweigh(mut d, l) }
     if gone.sub is .Some(k) {
         if d.types[p].map.get_view(k.clone()) is .Some(e) && e == r { d.types[p].map.insert(k.clone(), l) }
     }

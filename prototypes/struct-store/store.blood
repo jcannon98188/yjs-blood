@@ -28,6 +28,7 @@ pub struct Item {
     sub: Option<str>
     deleted: bool
     content: Content
+    node: Node
 }
 
 /// A shared type. Lives in `Doc.types` and is named by its index.
@@ -37,16 +38,8 @@ pub struct Ty {
     start: Option<std.SlotMap.Key<Item>>
     map: std.OrderedMap<str, std.SlotMap.Key<Item>>
     length: u64
-    /// Search markers, as in Yjs: live items and the visible positions they start at.
-    markers: Vec<Marker>
-    /// Which marker to reuse once all are taken.
-    oldest: u64
-}
-
-@derive(Copy)
-pub struct Marker {
-    at: std.SlotMap.Key<Item>
-    index: u64
+    /// Root of the treap over this sequence.
+    tree: Option<std.SlotMap.Key<Item>>
 }
 
 /// One client's structs, sorted by clock and contiguous.
@@ -78,13 +71,11 @@ pub struct Doc {
     txn: Txn
 }
 
-const MAX_MARKERS: u64 = 80
-
 pub const TEXT: u64 = 0
 pub const MAP: u64 = 1
 
 pub fn new_type(item: Option<std.SlotMap.Key<Item>>, move root: str) -> Ty {
-    Ty { item: item, root: root, start: .None, map: std.OrderedMap.new(), length: 0, markers: [], oldest: 0 }
+    Ty { item: item, root: root, start: .None, map: std.OrderedMap.new(), length: 0, tree: .None }
 }
 
 pub fn new_doc(client: u64) -> Doc {
@@ -248,12 +239,17 @@ fn split_item(mut d: Doc, r: std.SlotMap.Key<Item>, diff: u64) -> std.SlotMap.Ke
         sub: sub,
         deleted: deleted,
         content: content,
+        node: Node {},
     })
     let i = ix(d, r)
     let xs = d.items.values_mut()
     xs[i].right = .Some(n)
     xs[i].len = diff
     if right is .Some(q) { set_left(mut d, q, .Some(n)) }
+    if parent is .Some(p) && item(d, r).sub.is_none() {
+        reweigh(mut d, r)
+        tree_insert(mut d, p, .Some(r), n)
+    }
     d.txn.merge.push(new_id)
     if right.is_none() && parent is .Some(p) {
         let key: Option<str> = item(d, n).sub.clone()

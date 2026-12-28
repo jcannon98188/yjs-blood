@@ -78,14 +78,30 @@ pub fn check(d: Doc) -> Option<str> {
             continue(it.right, sum + if it.deleted || !countable(it.content) { 0 } else { it.len })
         }
         if total != t.length { return .Some("type length") }
-        for m in t.markers {
-            let start = loop (o: Option<std.SlotMap.Key<Item>> = item(d, m.at).left, sum: u64 = 0) {
-                let .Some(r) = o else { break sum }
-                let it = item(d, r)
-                continue(it.left, sum + if it.deleted || !countable(it.content) { 0 } else { it.len })
+        if subtotal(d, t.tree) != t.length { return .Some("tree total") }
+        // The in-order walk of the tree must be the list, with right sums and parents.
+        let walk: Vec<std.SlotMap.Key<Item>> = []
+        let stack: Vec<std.SlotMap.Key<Item>> = []
+        let o: Option<std.SlotMap.Key<Item>> = t.tree
+        while o.is_some() || !stack.is_empty() {
+            while o is .Some(x) {
+                stack.push(x)
+                o = item(d, x).node.lo
             }
-            if item(d, m.at).deleted || start != m.index { return .Some("search marker") }
+            let x = stack.pop() catch { std.NotFound { .. } => { break } }
+            let n = item(d, x).node
+            if n.total != visible_len(d, x) + subtotal(d, n.lo) + subtotal(d, n.hi) { return .Some("tree sum") }
+            if n.lo is .Some(l) && !same_ref(item(d, l).node.up, .Some(x)) { return .Some("tree parent") }
+            if n.hi is .Some(h) && !same_ref(item(d, h).node.up, .Some(x)) { return .Some("tree parent") }
+            walk.push(x)
+            o = n.hi
         }
+        let at = loop (next: Option<std.SlotMap.Key<Item>> = t.start, i: u64 = 0) {
+            let .Some(r) = next else { break i }
+            if i >= walk.len() || walk[i] != r { return .Some("tree order") }
+            continue(item(d, r).right, i + 1)
+        }
+        if at != walk.len() { return .Some("tree holds extra items") }
     }
     .None
 }

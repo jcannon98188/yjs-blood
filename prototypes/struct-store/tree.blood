@@ -1,0 +1,183 @@
+// PROTOTYPE, throwaway: a treap over each sequence, weighted by visible length.
+// Its in-order walk is the list, tombstones included, so a position is found in O(log n).
+namespace proto
+
+/// The tree links of an item, stored in the item itself.
+@derive(Copy)
+pub struct Node {
+    up: Option<std.SlotMap.Key<Item>> = .None
+    lo: Option<std.SlotMap.Key<Item>> = .None
+    hi: Option<std.SlotMap.Key<Item>> = .None
+    total: u64 = 0
+    prio: u64 = 0
+}
+
+/// Units of `r` that a position counts.
+pub fn visible_len(d: Doc, r: std.SlotMap.Key<Item>) -> u64 {
+    let it = item(d, r)
+    if it.deleted || !countable(it.content) { 0 } else { it.len }
+}
+
+pub fn subtotal(d: Doc, r: Option<std.SlotMap.Key<Item>>) -> u64 {
+    if r is .Some(x) { item(d, x).node.total } else { 0 }
+}
+
+priv fn set_node(mut d: Doc, r: std.SlotMap.Key<Item>, node: Node) {
+    let i = ix(d, r)
+    let xs = d.items.values_mut()
+    xs[i].node = node
+}
+
+priv fn pull(mut d: Doc, r: std.SlotMap.Key<Item>) {
+    let n = item(d, r).node
+    n.total = visible_len(d, r) + subtotal(d, n.lo) + subtotal(d, n.hi)
+    set_node(mut d, r, n)
+}
+
+/// Recomputes the sums from `r` to the root. Call after `r`'s visible length changes.
+pub fn reweigh(mut d: Doc, r: std.SlotMap.Key<Item>) {
+    loop (o: Option<std.SlotMap.Key<Item>> = .Some(r)) {
+        let .Some(x) = o else { break }
+        pull(mut d, x)
+        continue(item(d, x).node.up)
+    }
+}
+
+@overflow(wrap)
+priv fn mix(x: u64) -> u64 {
+    let z = x + 11400714819323198485
+    z = (z ^ (z >> 30)) * 13787848793156543929
+    z = (z ^ (z >> 27)) * 10723151780598845931
+    z ^ (z >> 31)
+}
+
+priv fn set_up(mut d: Doc, r: Option<std.SlotMap.Key<Item>>, up: Option<std.SlotMap.Key<Item>>) {
+    let .Some(x) = r else { return }
+    let n = item(d, x).node
+    n.up = up
+    set_node(mut d, x, n)
+}
+
+/// Moves `x` one level up, keeping the in-order walk.
+priv fn rotate_up(mut d: Doc, ty: u64, x: std.SlotMap.Key<Item>) {
+    let xn = item(d, x).node
+    let .Some(p) = xn.up else { return }
+    let pn = item(d, p).node
+    let g = pn.up
+    if same_ref(pn.lo, .Some(x)) {
+        pn.lo = xn.hi
+        set_up(mut d, xn.hi, .Some(p))
+        xn.hi = .Some(p)
+    } else {
+        pn.hi = xn.lo
+        set_up(mut d, xn.lo, .Some(p))
+        xn.lo = .Some(p)
+    }
+    pn.up = .Some(x)
+    xn.up = g
+    set_node(mut d, p, pn)
+    set_node(mut d, x, xn)
+    if g is .Some(q) {
+        let gn = item(d, q).node
+        if same_ref(gn.lo, .Some(p)) { gn.lo = .Some(x) } else { gn.hi = .Some(x) }
+        set_node(mut d, q, gn)
+    } else {
+        d.types[ty].tree = .Some(x)
+    }
+    pull(mut d, p)
+    pull(mut d, x)
+}
+
+priv fn leftmost(d: Doc, r: std.SlotMap.Key<Item>) -> std.SlotMap.Key<Item> {
+    loop (x: std.SlotMap.Key<Item> = r) {
+        let .Some(l) = item(d, x).node.lo else { break x }
+        continue(l)
+    }
+}
+
+/// Puts `x` right after `after` in the sequence, or first when `after` is absent.
+pub fn tree_insert(mut d: Doc, ty: u64, after: Option<std.SlotMap.Key<Item>>, x: std.SlotMap.Key<Item>) {
+    let prio = mix(x.raw())
+    let up: Option<std.SlotMap.Key<Item>> = .None
+    if d.types[ty].tree is .Some(root) {
+        // Hang `x` on the empty child slot that follows `after`.
+        let on_hi = if after is .Some(a) { item(d, a).node.hi.is_none() } else { false }
+        let at = if after is .Some(a) {
+            if on_hi { a } else { leftmost(d, item(d, a).node.hi ?? a) }
+        } else {
+            leftmost(d, root)
+        }
+        let n = item(d, at).node
+        if on_hi { n.hi = .Some(x) } else { n.lo = .Some(x) }
+        set_node(mut d, at, n)
+        up = .Some(at)
+    } else {
+        d.types[ty].tree = .Some(x)
+    }
+    set_node(mut d, x, Node { up: up, prio: prio })
+    reweigh(mut d, x)
+    loop (parent: Option<std.SlotMap.Key<Item>> = up) {
+        let .Some(p) = parent else { break }
+        if item(d, p).node.prio >= prio { break }
+        rotate_up(mut d, ty, x)
+        continue(item(d, x).node.up)
+    }
+}
+
+pub fn tree_remove(mut d: Doc, ty: u64, x: std.SlotMap.Key<Item>) {
+    loop (go: bool = true) {
+        if !go { break }
+        let n = item(d, x).node
+        let child = if n.lo is .Some(l) {
+            if n.hi is .Some(h) {
+                if item(d, l).node.prio > item(d, h).node.prio { n.lo } else { n.hi }
+            } else {
+                n.lo
+            }
+        } else {
+            n.hi
+        }
+        let .Some(c) = child else { break }
+        rotate_up(mut d, ty, c)
+        continue(true)
+    }
+    let .Some(p) = item(d, x).node.up else {
+        d.types[ty].tree = .None
+        return
+    }
+    let pn = item(d, p).node
+    if same_ref(pn.lo, .Some(x)) { pn.lo = .None } else { pn.hi = .None }
+    set_node(mut d, p, pn)
+    reweigh(mut d, p)
+}
+
+@derive(Copy)
+pub struct Found {
+    at: std.SlotMap.Key<Item>
+    offset: u64
+}
+
+/// The item holding visible unit `index`, which must be below the type's length.
+pub fn tree_find(d: Doc, ty: u64, index: u64) -> Option<Found> {
+    let .Some(root) = d.types[ty].tree else { return .None }
+    if index >= subtotal(d, .Some(root)) { return .None }
+    loop (x: std.SlotMap.Key<Item> = root, i: u64 = index) {
+        let n = item(d, x).node
+        let before = subtotal(d, n.lo)
+        if i < before {
+            // A missing child means the sums are wrong: trap, do not loop.
+            let .Some(lo) = n.lo else {
+                assert false
+                return .None
+            }
+            continue(lo, i)
+        }
+        let own = visible_len(d, x)
+        if i < before + own { break .Some(Found { at: x, offset: i - before }) }
+        let .Some(hi) = n.hi else {
+            assert false
+            return .None
+        }
+        continue(hi, i - before - own)
+    }
+}

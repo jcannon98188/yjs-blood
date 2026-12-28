@@ -7,70 +7,23 @@ struct Cursor {
     right: Option<std.SlotMap.Key<Item>>
 }
 
-priv fn visible_len(d: Doc, r: std.SlotMap.Key<Item>) -> u64 {
-    let it = item(d, r)
-    if it.deleted || !countable(it.content) { 0 } else { it.len }
-}
-
-priv fn remember(mut d: Doc, ty: u64, move m: Marker, reuse: Option<u64>) {
-    if reuse is .Some(i) {
-        d.types[ty].markers[i] = m
-    } else if d.types[ty].markers.len() < MAX_MARKERS {
-        d.types[ty].markers.push(m)
-    } else {
-        let i = d.types[ty].oldest
-        d.types[ty].markers[i] = m
-        d.types[ty].oldest = (i + 1) % MAX_MARKERS
-    }
-}
-
-/// The gap at visible position `pos`, splitting an item if the position is inside it.
+/// The gap just after visible unit `pos - 1`, splitting an item if the position is inside it.
 priv fn seek(mut d: Doc, ty: u64, pos: u64) -> Cursor {
-    let from: Option<std.SlotMap.Key<Item>> = d.types[ty].start
-    let base: u64 = 0
-    let near: Option<u64> = .None
-    let gap = pos
-    for i in 0..d.types[ty].markers.len() {
-        let index = d.types[ty].markers[i].index
-        let away = std.num.max(index, pos) - std.num.min(index, pos)
-        if away < gap {
-            near = .Some(i)
-            gap = away
+    if pos == 0 { return Cursor { left: .None, right: d.types[ty].start } }
+    let .Some(f) = tree_find(d, ty, pos - 1) else {
+        // Past the end: the gap after the last item.
+        let last = loop (o: Option<std.SlotMap.Key<Item>> = d.types[ty].tree) {
+            let .Some(x) = o else { break o }
+            let .Some(h) = item(d, x).node.hi else { break o }
+            continue(.Some(h))
         }
+        return Cursor { left: last, right: .None }
     }
-    if near is .Some(i) {
-        // Start at the marker, stepping left while it is past the target.
-        let at = d.types[ty].markers[i].at
-        let index = d.types[ty].markers[i].index
-        while index > pos && item(d, at).left.is_some() {
-            at = item(d, at).left ?? at
-            index -= visible_len(d, at)
-        }
-        from = .Some(at)
-        base = index
+    if f.offset + 1 < item(d, f.at).len {
+        let id = item(d, f.at).id
+        let _ = clean_start(mut d, Id { client: id.client, clock: id.clock + f.offset + 1 })
     }
-    let first_left: Option<std.SlotMap.Key<Item>> = if from is .Some(f) { item(d, f).left } else { .None }
-    let left = first_left
-    let right = from
-    let todo = pos - base
-    while todo > 0 {
-        let .Some(r) = right else { break }
-        let n = visible_len(d, r)
-        if n > 0 {
-            if todo < n {
-                let id = item(d, r).id
-                let _ = clean_start(mut d, Id { client: id.client, clock: id.clock + todo })
-            }
-            todo -= std.num.min(todo, visible_len(d, r))
-        }
-        left = right
-        right = item(d, r).right
-    }
-    // Remember the live item left of the gap: edits at the gap cannot move its start.
-    if left is .Some(l) && visible_len(d, l) > 0 {
-        remember(mut d, ty, Marker { at: l, index: pos - visible_len(d, l) }, if gap < 80 { near } else { .None })
-    }
-    Cursor { left: left, right: right }
+    Cursor { left: .Some(f.at), right: item(d, f.at).right }
 }
 
 priv fn local_item(d: Doc, ty: u64, at: Cursor, move sub: Option<str>, move content: Content, len: u64) -> Item {
@@ -79,7 +32,7 @@ priv fn local_item(d: Doc, ty: u64, at: Cursor, move sub: Option<str>, move cont
     Item {
         id: Id { client: d.client, clock: state(d, d.client) },
         len: len, origin: origin, right_origin: right_origin, left: at.left, right: at.right,
-        parent: .Some(ty), sub: sub, deleted: false, content: content,
+        parent: .Some(ty), sub: sub, deleted: false, content: content, node: Node {},
     }
 }
 
@@ -94,9 +47,6 @@ pub fn text_insert(mut d: Doc, ty: u64, pos: u64, move units: Vec<u16>) {
     let n = units.len()
     let it = local_item(d, ty, at, .None, .Text { units: units }, n)
     integrate(mut d, it)
-    for m in mut d.types[ty].markers {
-        if m.index >= pos { m.index += n }
-    }
     commit(mut d)
 }
 
@@ -115,13 +65,6 @@ pub fn text_delete(mut d: Doc, ty: u64, pos: u64, len: u64) {
         delete_item(mut d, r)
         continue(item(d, r).right, todo - std.num.min(todo, n))
     }
-    // Drop markers on what was deleted and pull the later ones back.
-    let gone = len
-    d.types[ty].markers.retain { m => m.index < pos || m.index >= pos + gone }
-    for m in mut d.types[ty].markers {
-        if m.index >= pos + gone { m.index -= gone }
-    }
-    d.types[ty].oldest = 0
     commit(mut d)
 }
 
@@ -212,7 +155,6 @@ pub fn sync(from: Doc, mut to: Doc) {
         }
     }
     begin(mut to)
-    for t in mut to.types { t.markers.clear() }
     apply(mut to, wires)
     for r in deletes { apply_delete(mut to, r) }
     commit(mut to)
