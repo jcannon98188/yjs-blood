@@ -33,6 +33,8 @@ A spec and architecture for a wire-compatible implementation of Yjs 13 in Blood,
 - [What determines Yjs's exact update bytes](tickets/02-what-determines-yjs-s-exact-update-bytes.md): Bytes depend on operation history, client IDs and the producing function, so the port must mirror Yjs's quirks, not just its data model; state vectors depend only on integrated structs.
 - [Yjs 13 feature and behaviour inventory](tickets/01-yjs-13-feature-and-behaviour-inventory.md): Full feature list is recorded; few omissions are justified, only three Yjs test fixtures are directly reusable, and bytes can depend even on reading an event's delta.
 - [What Blood 0.0.26 gives and limits us](tickets/03-what-blood-0-0-26-gives-and-limits-us.md): Blood can carry the port; watch map ordering, float formatting, shallow wasm recursion, the lack of `blood test --target`, and that wasm exports need an `ffi` manifest block.
+- [What the model check and contracts cover](tickets/05-what-the-model-check-and-contracts-cover.md): Model only conflict resolution (sequence and map), replay it on the real code with `conform`, keep contracts constant-time and never reachable from peer data, and size bounds by planted bugs.
+- [Representing the struct store in Blood](tickets/06-representing-the-struct-store-in-blood.md): One slot map of items per document with keys as links, clock-sorted key lists per client, and a balanced tree (a treap in the prototype) over each sequence for position lookup instead of Yjs's search markers.
 
 ## Not yet specified
 

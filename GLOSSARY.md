@@ -19,3 +19,7 @@ _Avoid_: reference implementation
 **Model check**:
 An exhaustive exploration of a small, bounded model of an algorithm. A passing one says something about the model, not about the implementation.
 _Avoid_: proof, formal verification
+
+**Conformance replay**:
+Running the paths a model check explored against the implementation and comparing the two after each step. It says something about the implementation, only for the cases the model reaches.
+_Avoid_: refinement proof
