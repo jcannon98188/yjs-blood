@@ -1,0 +1,199 @@
+// PROTOTYPE, throwaway: transaction cleanup (garbage collection and merging).
+namespace proto
+
+pub fn begin(mut d: Doc) {
+    let before: Vec<u64> = []
+    for c in d.clients { before.push(state(d, c.client)) }
+    d.txn = Txn { deleted: [], merge: [], before: before }
+}
+
+priv fn sort_ranges(move ranges: Vec<Range>) -> Vec<Range> {
+    ranges.sort_by { a, b =>
+        if a.client == b.client { a.clock.cmp(b.clock) } else { a.client.cmp(b.client) }
+    }
+    let out: Vec<Range> = []
+    for r in ranges {
+        let n = out.len()
+        if n > 0 && out[n - 1].client == r.client && out[n - 1].clock + out[n - 1].len >= r.clock {
+            out[n - 1].len = std.num.max(out[n - 1].len, r.clock + r.len - out[n - 1].clock)
+        } else {
+            out.push(r)
+        }
+    }
+    out
+}
+
+/// Turns every struct under a collected type into a GC struct, and frees nothing: merging does.
+priv fn collect_type(mut d: Doc, ty: u64) {
+    loop (o: Option<std.SlotMap.Key<Item>> = d.types[ty].start) {
+        let .Some(r) = o else { break }
+        let next = item(d, r).right
+        collect(mut d, r, true)
+        continue(next)
+    }
+    d.types[ty].start = .None
+    d.types[ty].markers.clear()
+    let entries: Vec<std.SlotMap.Key<Item>> = []
+    d.types[ty].map.for_each({ _, r => entries.push(r) })
+    for r in entries {
+        loop (o: Option<std.SlotMap.Key<Item>> = .Some(r)) {
+            let .Some(e) = o else { break }
+            let next = item(d, e).left
+            collect(mut d, e, true)
+            continue(next)
+        }
+    }
+    d.types[ty].map = std.OrderedMap.new()
+}
+
+priv fn collect(mut d: Doc, r: std.SlotMap.Key<Item>, parent_gone: bool) {
+    assert item(d, r).deleted
+    if item(d, r).content is .Type { ty } { collect_type(mut d, ty) }
+    let i = ix(d, r)
+    let xs = d.items.values_mut()
+    if parent_gone {
+        xs[i].content = .Gc
+        xs[i].left = .None
+        xs[i].right = .None
+        xs[i].parent = .None
+        xs[i].sub = .None
+        xs[i].origin = .None
+        xs[i].right_origin = .None
+    } else {
+        xs[i].content = .Deleted
+    }
+}
+
+priv fn gc(mut d: Doc, ranges: Vec<Range>) {
+    for k in 0..ranges.len() {
+        let range = ranges[ranges.len() - 1 - k]
+        let c = client_index(d, range.client)
+        let end = range.clock + range.len
+        loop (i: u64 = find_index(d, c, range.clock)) {
+            if i >= d.clients[c].refs.len() { break }
+            let r = d.clients[c].refs[i]
+            if item(d, r).id.clock >= end { break }
+            if item(d, r).deleted && !is_gc(item(d, r)) { collect(mut d, r, false) }
+            continue(i + 1)
+        }
+    }
+}
+
+priv fn can_merge(d: Doc, l: std.SlotMap.Key<Item>, r: std.SlotMap.Key<Item>) -> bool {
+    let a = item(d, l)
+    let b = item(d, r)
+    if a.deleted != b.deleted { return false }
+    if is_gc(a) { return is_gc(b) }
+    if is_gc(b) { return false }
+    let kinds = match a.content {
+        .Text { .. } => b.content is .Text { .. },
+        .Any { .. } => b.content is .Any { .. },
+        .Deleted => b.content is .Deleted,
+        .Type { .. } | .Gc => false,
+    }
+    kinds
+        && same_id(b.origin, .Some(last_id(a)))
+        && same_ref(a.right, .Some(r))
+        && same_id(a.right_origin, b.right_origin)
+        && a.id.client == b.id.client
+        && a.id.clock + a.len == b.id.clock
+}
+
+/// Folds `r` into `l` and frees its slot. Every holder of `r` must be repointed here.
+priv fn merge_into(mut d: Doc, l: std.SlotMap.Key<Item>, r: std.SlotMap.Key<Item>) {
+    let .Some(gone) = d.items.remove(r) else { return }
+    let i = ix(d, l)
+    let xs = d.items.values_mut()
+    let before = xs[i].len
+    xs[i].len += gone.len
+    match move std.mem.replace(mut xs[i].content, .Deleted) {
+        .Text { units } => {
+            if gone.content is .Text { units: more } { units.append_copy(more.clone()) }
+            xs[i].content = .Text { units: units }
+        }
+        .Any { values } => {
+            if gone.content is .Any { values: more } { values.append_move(more.clone()) }
+            xs[i].content = .Any { values: values }
+        }
+        .Type { ty } => { xs[i].content = .Type { ty: ty } }
+        .Deleted => {}
+        .Gc => { xs[i].content = .Gc }
+    }
+    if xs[i].content is .Gc { return }
+    xs[i].right = gone.right
+    if gone.right is .Some(q) { set_left(mut d, q, .Some(l)) }
+    let .Some(p) = gone.parent else { return }
+    let live = countable(item(d, l).content) && !item(d, l).deleted
+    for m in mut d.types[p].markers {
+        if m.at == r {
+            m.at = l
+            if live { m.index -= before }
+        }
+    }
+    if gone.sub is .Some(k) {
+        if d.types[p].map.get_view(k.clone()) is .Some(e) && e == r { d.types[p].map.insert(k.clone(), l) }
+    }
+}
+
+/// Merges the struct at `pos` leftwards as far as it goes; returns how many were freed.
+priv fn merge_lefts(mut d: Doc, c: u64, pos: u64) -> u64 {
+    let i = loop (i: u64 = pos) {
+        if i == 0 { break i }
+        let l = d.clients[c].refs[i - 1]
+        let r = d.clients[c].refs[i]
+        if !can_merge(d, l, r) { break i }
+        merge_into(mut d, l, r)
+        continue(i - 1)
+    }
+    let merged = pos - i
+    for _ in 0..merged {
+        let _ = d.clients[c].refs.remove(pos + 1 - merged) catch { std.NotFound { .. } => { assert false } }
+    }
+    merged
+}
+
+pub fn commit(mut d: Doc) {
+    let taken = std.mem.take(mut d.txn.deleted)
+    let ranges = sort_ranges(move taken)
+    gc(mut d, ranges)
+    // Merge next to what was deleted, right to left.
+    for k in 0..ranges.len() {
+        let range = ranges[ranges.len() - 1 - k]
+        let c = client_index(d, range.client)
+        let most_right = std.num.min(
+            d.clients[c].refs.len() - 1,
+            1 + find_index(d, c, range.clock + range.len - 1),
+        )
+        loop (si: u64 = most_right) {
+            if si == 0 || item(d, d.clients[c].refs[si]).id.clock < range.clock { break }
+            let step = 1 + merge_lefts(mut d, c, si)
+            if step > si { break }
+            continue(si - step)
+        }
+    }
+    // Merge what was added.
+    for c in 0..d.clients.len() {
+        let before = if c < d.txn.before.len() { d.txn.before[c] } else { 0 }
+        if before == state(d, d.clients[c].client) { continue }
+        let first = std.num.max(find_index(d, c, before), 1)
+        loop (i: u64 = d.clients[c].refs.len() - 1) {
+            if i < first { break }
+            let step = 1 + merge_lefts(mut d, c, i)
+            if step > i { break }
+            continue(i - step)
+        }
+    }
+    // Merge what was split.
+    let splits = std.mem.take(mut d.txn.merge)
+    for k in 0..splits.len() {
+        let id = splits[splits.len() - 1 - k]
+        let c = client_index(d, id.client)
+        let pos = find_index(d, c, id.clock)
+        if pos + 1 < d.clients[c].refs.len() {
+            if merge_lefts(mut d, c, pos + 1) > 1 { continue }
+        }
+        if pos > 0 {
+            let _ = merge_lefts(mut d, c, pos)
+        }
+    }
+}

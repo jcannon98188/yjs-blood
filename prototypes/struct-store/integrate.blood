@@ -1,0 +1,241 @@
+// PROTOTYPE, throwaway: integrate (YATA), delete, and applying structs from another peer.
+namespace proto
+
+pub enum Parent {
+    Root { ty: u64 }
+    Nested { id: Id }
+}
+
+/// A struct as it travels between peers. `parent` and `sub` are absent when an origin is present.
+pub struct Wire {
+    id: Id
+    len: u64
+    origin: Option<Id>
+    right_origin: Option<Id>
+    parent: Option<Parent>
+    sub: Option<str>
+    content: Content
+}
+
+priv fn list_head(d: Doc, parent: u64, sub: Option<str>) -> Option<std.SlotMap.Key<Item>> {
+    let .Some(k) = sub else { return d.types[parent].start }
+    let .Some(found) = d.types[parent].map.get_view(k.clone()) else { return .None }
+    loop (o: std.SlotMap.Key<Item> = found.to_owned()) {
+        let .Some(l) = item(d, o).left else { break .Some(o) }
+        continue(l)
+    }
+}
+
+/// Places a struct whose neighbours are already resolved. Mirrors `Item.integrate`.
+pub fn integrate(mut d: Doc, move it: Item) {
+    let .Some(parent) = it.parent else {
+        let _ = add_struct(mut d, Item {
+            id: it.id, len: it.len, origin: .None, right_origin: .None, left: .None, right: .None,
+            parent: .None, sub: .None, deleted: true, content: .Gc,
+        })
+        return
+    }
+    let sub: Option<str> = it.sub.clone()
+    let left0 = it.left
+    let right0 = it.right
+    let conflict = if left0 is .Some(l) {
+        !same_ref(item(d, l).right, right0)
+    } else if right0 is .Some(q) {
+        item(d, q).left.is_some()
+    } else {
+        true
+    }
+    if conflict {
+        it.left = resolve_conflicts(d, it, parent, sub)
+    }
+    let left = it.left
+    let right = if left is .Some(l) { item(d, l).right } else { list_head(d, parent, sub) }
+    it.right = right
+    let len = it.len
+    let visible = sub.is_none() && countable(it.content) && !it.deleted
+    let type_ix: Option<u64> = if it.content is .Type { ty } { .Some(ty) } else { .None }
+    let r = add_struct(mut d, it)
+    if left is .Some(l) {
+        set_right(mut d, l, .Some(r))
+    } else if sub.is_none() {
+        d.types[parent].start = .Some(r)
+    }
+    if right is .Some(q) {
+        set_left(mut d, q, .Some(r))
+    } else if sub is .Some(k) {
+        d.types[parent].map.insert(k.clone(), r)
+        if left is .Some(l) { delete_item(mut d, l) }
+    }
+    if visible { d.types[parent].length += len }
+    if type_ix is .Some(t) { d.types[t].item = .Some(r) }
+    let parent_gone = if d.types[parent].item is .Some(p) { item(d, p).deleted } else { false }
+    if parent_gone || (sub.is_some() && right.is_some()) { delete_item(mut d, r) }
+}
+
+pub fn same_ref(a: Option<std.SlotMap.Key<Item>>, b: Option<std.SlotMap.Key<Item>>) -> bool {
+    if a is .Some(x) {
+        if b is .Some(y) { x == y } else { false }
+    } else {
+        b.is_none()
+    }
+}
+
+/// Walks the concurrent inserts between our neighbours and picks our left one.
+priv fn resolve_conflicts(d: Doc, it: Item, parent: u64, sub: Option<str>) -> Option<std.SlotMap.Key<Item>> {
+    let first = if it.left is .Some(l) { item(d, l).right } else { list_head(d, parent, sub) }
+    let conflicting: std.Set<std.SlotMap.Key<Item>> = []
+    let before_origin: std.Set<std.SlotMap.Key<Item>> = []
+    loop (o: Option<std.SlotMap.Key<Item>> = first, left: Option<std.SlotMap.Key<Item>> = it.left) {
+        let .Some(cur) = o else { break left }
+        if same_ref(o, it.right) { break left }
+        let _ = before_origin.insert(cur)
+        let _ = conflicting.insert(cur)
+        let other = item(d, cur)
+        if same_id(it.origin, other.origin) {
+            if other.id.client < it.id.client {
+                conflicting.clear()
+                continue(other.right, o)
+            }
+            if same_id(it.right_origin, other.right_origin) { break left }
+            continue(other.right, left)
+        }
+        let .Some(oo) = other.origin else { break left }
+        let oo_ref = find(d, oo)
+        if !before_origin.contains(oo_ref) { break left }
+        if !conflicting.contains(oo_ref) {
+            conflicting.clear()
+            continue(other.right, o)
+        }
+        continue(other.right, left)
+    }
+}
+
+pub fn delete_item(mut d: Doc, r: std.SlotMap.Key<Item>) {
+    if item(d, r).deleted { return }
+    let id = item(d, r).id
+    let len = item(d, r).len
+    let count = countable(item(d, r).content)
+    let in_list = item(d, r).sub.is_none()
+    let parent = item(d, r).parent
+    if count && in_list && parent is .Some(p) { d.types[p].length -= len }
+    let i = ix(d, r)
+    let xs = d.items.values_mut()
+    xs[i].deleted = true
+    d.txn.deleted.push(Range { client: id.client, clock: id.clock, len: len })
+    if item(d, r).content is .Type { ty } { delete_children(mut d, ty) }
+}
+
+priv fn delete_or_merge(mut d: Doc, r: std.SlotMap.Key<Item>) {
+    if !item(d, r).deleted {
+        delete_item(mut d, r)
+        return
+    }
+    let id = item(d, r).id
+    let c = client_index(d, id.client)
+    if c < d.txn.before.len() && id.clock < d.txn.before[c] { d.txn.merge.push(id) }
+}
+
+priv fn delete_children(mut d: Doc, ty: u64) {
+    loop (o: Option<std.SlotMap.Key<Item>> = d.types[ty].start) {
+        let .Some(r) = o else { break }
+        delete_or_merge(mut d, r)
+        continue(item(d, r).right)
+    }
+    let entries: Vec<std.SlotMap.Key<Item>> = []
+    d.types[ty].map.for_each({ _, r => entries.push(r) })
+    for r in entries { delete_or_merge(mut d, r) }
+}
+
+priv fn known(d: Doc, id: Option<Id>, own: u64) -> bool {
+    let .Some(x) = id else { return true }
+    x.client == own || x.clock < state(d, x.client)
+}
+
+priv fn ready(d: Doc, w: Wire) -> bool {
+    if w.id.clock > state(d, w.id.client) { return false }
+    let nested: Option<Id> = if w.parent is .Some(p) {
+        if p is .Nested { id } { .Some(id) } else { .None }
+    } else {
+        .None
+    }
+    known(d, w.origin, w.id.client) && known(d, w.right_origin, w.id.client) && known(d, nested, w.id.client)
+}
+
+/// Turns a wire struct into an item, skipping `offset` units already held. Mirrors `getMissing`.
+priv fn resolve_wire(mut d: Doc, w: Wire, offset: u64) -> Item {
+    let content: Content = w.content.clone()
+    let id = Id { client: w.id.client, clock: w.id.clock + offset }
+    let len = w.len - offset
+    if content is .Gc {
+        return Item {
+            id: id, len: len, origin: .None, right_origin: .None, left: .None, right: .None,
+            parent: .None, sub: .None, deleted: true, content: .Gc,
+        }
+    }
+    let left: Option<std.SlotMap.Key<Item>> = if offset > 0 {
+        .Some(clean_end(mut d, Id { client: id.client, clock: id.clock - 1 }))
+    } else if w.origin is .Some(o) {
+        .Some(clean_end(mut d, o))
+    } else {
+        .None
+    }
+    let right: Option<std.SlotMap.Key<Item>> = if w.right_origin is .Some(o) {
+        .Some(clean_start(mut d, o))
+    } else {
+        .None
+    }
+    let origin: Option<Id> = if left is .Some(l) { .Some(last_id(item(d, l))) } else { .None }
+    let right_origin: Option<Id> = if right is .Some(q) { .Some(item(d, q).id) } else { .None }
+    let gc_left = if left is .Some(l) { is_gc(item(d, l)) } else { false }
+    let gc_right = if right is .Some(q) { is_gc(item(d, q)) } else { false }
+    let parent: Option<u64> = .None
+    let sub: Option<str> = w.sub.clone()
+    if !gc_left && !gc_right {
+        if w.parent is .Some(p) {
+            match p {
+                .Root { ty } => { parent = .Some(ty) }
+                .Nested { id } => {
+                    let holder = item(d, find(d, id))
+                    if holder.content is .Type { ty } { parent = .Some(ty) }
+                }
+            }
+        } else if left is .Some(l) {
+            parent = item(d, l).parent
+            sub = item(d, l).sub.clone()
+        } else if right is .Some(q) {
+            parent = item(d, q).parent
+            sub = item(d, q).sub.clone()
+        }
+    }
+    if offset > 0 {
+        if content is .Text { units } {
+            content = .Text { units: units.slice(offset, units.len()) }
+        } else if content is .Any { values } {
+            content = .Any { values: values.slice(offset, values.len()) }
+        }
+    }
+    if content is .Type { .. } {
+        content = .Type { ty: d.types.len() }
+        d.types.push(new_type(.None, ""))
+    }
+    Item {
+        id: id, len: len, origin: origin, right_origin: right_origin, left: left, right: right,
+        parent: parent, sub: sub, deleted: content is .Deleted, content: content,
+    }
+}
+
+/// Integrates one wire struct if its dependencies are present. False means "keep it pending".
+pub fn try_integrate(mut d: Doc, w: Wire) -> bool {
+    let have = state(d, w.id.client)
+    if have >= w.id.clock + w.len { return true }
+    if !ready(d, w) { return false }
+    let offset = have - w.id.clock
+    let it = resolve_wire(mut d, w, offset)
+    let dead = it.deleted && it.content is .Deleted
+    let id = it.id
+    let len = it.len
+    integrate(mut d, it)
+    // ContentDeleted records itself in the delete set when it arrives.
+    if dead { d.txn.deleted.push(Range { client: id.client, clock: id.clock, len: len }) }
+    true
+}

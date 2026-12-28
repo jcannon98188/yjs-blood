@@ -1,0 +1,260 @@
+// PROTOTYPE, throwaway: local text and map edits, and syncing two docs.
+namespace proto
+
+@derive(Copy)
+struct Cursor {
+    left: Option<std.SlotMap.Key<Item>>
+    right: Option<std.SlotMap.Key<Item>>
+}
+
+priv fn visible_len(d: Doc, r: std.SlotMap.Key<Item>) -> u64 {
+    let it = item(d, r)
+    if it.deleted || !countable(it.content) { 0 } else { it.len }
+}
+
+priv fn remember(mut d: Doc, ty: u64, move m: Marker, reuse: Option<u64>) {
+    if reuse is .Some(i) {
+        d.types[ty].markers[i] = m
+    } else if d.types[ty].markers.len() < MAX_MARKERS {
+        d.types[ty].markers.push(m)
+    } else {
+        let i = d.types[ty].oldest
+        d.types[ty].markers[i] = m
+        d.types[ty].oldest = (i + 1) % MAX_MARKERS
+    }
+}
+
+/// The gap at visible position `pos`, splitting an item if the position is inside it.
+priv fn seek(mut d: Doc, ty: u64, pos: u64) -> Cursor {
+    let from: Option<std.SlotMap.Key<Item>> = d.types[ty].start
+    let base: u64 = 0
+    let near: Option<u64> = .None
+    let gap = pos
+    for i in 0..d.types[ty].markers.len() {
+        let index = d.types[ty].markers[i].index
+        let away = std.num.max(index, pos) - std.num.min(index, pos)
+        if away < gap {
+            near = .Some(i)
+            gap = away
+        }
+    }
+    if near is .Some(i) {
+        // Start at the marker, stepping left while it is past the target.
+        let at = d.types[ty].markers[i].at
+        let index = d.types[ty].markers[i].index
+        while index > pos && item(d, at).left.is_some() {
+            at = item(d, at).left ?? at
+            index -= visible_len(d, at)
+        }
+        from = .Some(at)
+        base = index
+    }
+    let first_left: Option<std.SlotMap.Key<Item>> = if from is .Some(f) { item(d, f).left } else { .None }
+    let left = first_left
+    let right = from
+    let todo = pos - base
+    while todo > 0 {
+        let .Some(r) = right else { break }
+        let n = visible_len(d, r)
+        if n > 0 {
+            if todo < n {
+                let id = item(d, r).id
+                let _ = clean_start(mut d, Id { client: id.client, clock: id.clock + todo })
+            }
+            todo -= std.num.min(todo, visible_len(d, r))
+        }
+        left = right
+        right = item(d, r).right
+    }
+    // Remember the live item left of the gap: edits at the gap cannot move its start.
+    if left is .Some(l) && visible_len(d, l) > 0 {
+        remember(mut d, ty, Marker { at: l, index: pos - visible_len(d, l) }, if gap < 80 { near } else { .None })
+    }
+    Cursor { left: left, right: right }
+}
+
+priv fn local_item(d: Doc, ty: u64, at: Cursor, move sub: Option<str>, move content: Content, len: u64) -> Item {
+    let origin: Option<Id> = if at.left is .Some(l) { .Some(last_id(item(d, l))) } else { .None }
+    let right_origin: Option<Id> = if at.right is .Some(q) { .Some(item(d, q).id) } else { .None }
+    Item {
+        id: Id { client: d.client, clock: state(d, d.client) },
+        len: len, origin: origin, right_origin: right_origin, left: at.left, right: at.right,
+        parent: .Some(ty), sub: sub, deleted: false, content: content,
+    }
+}
+
+pub fn text_insert(mut d: Doc, ty: u64, pos: u64, move units: Vec<u16>) {
+    if units.is_empty() { return }
+    begin(mut d)
+    let at = seek(mut d, ty, pos)
+    // Yjs inserts text after any tombstones at this position.
+    while at.right is .Some(r) && item(d, r).deleted {
+        at = Cursor { left: at.right, right: item(d, r).right }
+    }
+    let n = units.len()
+    let it = local_item(d, ty, at, .None, .Text { units: units }, n)
+    integrate(mut d, it)
+    for m in mut d.types[ty].markers {
+        if m.index >= pos { m.index += n }
+    }
+    commit(mut d)
+}
+
+pub fn text_delete(mut d: Doc, ty: u64, pos: u64, len: u64) {
+    begin(mut d)
+    let at = seek(mut d, ty, pos)
+    loop (o: Option<std.SlotMap.Key<Item>> = at.right, todo: u64 = len) {
+        if todo == 0 { break }
+        let .Some(r) = o else { break }
+        if item(d, r).deleted { continue(item(d, r).right, todo) }
+        if todo < item(d, r).len {
+            let id = item(d, r).id
+            let _ = clean_start(mut d, Id { client: id.client, clock: id.clock + todo })
+        }
+        let n = item(d, r).len
+        delete_item(mut d, r)
+        continue(item(d, r).right, todo - std.num.min(todo, n))
+    }
+    // Drop markers on what was deleted and pull the later ones back.
+    let gone = len
+    d.types[ty].markers.retain { m => m.index < pos || m.index >= pos + gone }
+    for m in mut d.types[ty].markers {
+        if m.index >= pos + gone { m.index -= gone }
+    }
+    d.types[ty].oldest = 0
+    commit(mut d)
+}
+
+priv fn put(mut d: Doc, key: str, move content: Content) {
+    let at = Cursor { left: d.types[MAP].map.get_cloned(key.clone()), right: .None }
+    let it = local_item(d, MAP, at, .Some(key.clone()), content, 1)
+    integrate(mut d, it)
+}
+
+pub fn map_set(mut d: Doc, key: str, value: str) {
+    begin(mut d)
+    put(mut d, key, .Any { values: [value.clone()] })
+    commit(mut d)
+}
+
+/// Sets a key to a new, empty nested text.
+pub fn map_new_text(mut d: Doc, key: str) {
+    begin(mut d)
+    let ty = d.types.len()
+    d.types.push(new_type(.None, ""))
+    put(mut d, key, .Type { ty: ty })
+    commit(mut d)
+}
+
+pub fn map_remove(mut d: Doc, key: str) {
+    begin(mut d)
+    if d.types[MAP].map.get_cloned(key.clone()) is .Some(r) { delete_item(mut d, r) }
+    commit(mut d)
+}
+
+/// The type index of the live nested text at `key`.
+pub fn nested(d: Doc, key: str) -> Option<u64> {
+    let .Some(r) = d.types[MAP].map.get_cloned(key.clone()) else { return .None }
+    let it = item(d, r)
+    if it.deleted { return .None }
+    if it.content is .Type { ty } { .Some(ty) } else { .None }
+}
+
+priv fn to_wire(d: Doc, r: std.SlotMap.Key<Item>, offset: u64) -> Wire {
+    let it = item(d, r)
+    let id = Id { client: it.id.client, clock: it.id.clock + offset }
+    let origin: Option<Id> = if offset > 0 {
+        .Some(Id { client: id.client, clock: id.clock - 1 })
+    } else {
+        it.origin
+    }
+    let content: Content = match it.content {
+        .Text { units } => .Text { units: units.slice(offset, units.len()) },
+        .Any { values } => .Any { values: values.slice(offset, values.len()) },
+        .Type { ty } => .Type { ty },
+        .Deleted => .Deleted,
+        .Gc => .Gc,
+    }
+    let parent: Option<Parent> = .None
+    let sub: Option<str> = .None
+    if !is_gc(it) && origin.is_none() && it.right_origin.is_none() {
+        if it.parent is .Some(p) {
+            if d.types[p].item is .Some(holder) {
+                parent = .Some(.Nested { id: item(d, holder).id })
+            } else {
+                parent = .Some(.Root { ty: p })
+            }
+        }
+        sub = it.sub.clone()
+    }
+    Wire {
+        id: id, len: it.len - offset, origin: origin, right_origin: it.right_origin,
+        parent: parent, sub: sub, content: content,
+    }
+}
+
+/// Sends `from`'s structs that `to` lacks, plus `from`'s whole delete set.
+pub fn sync(from: Doc, mut to: Doc) {
+    let wires: Vec<Wire> = []
+    let deletes: Vec<Range> = []
+    for c in from.clients {
+        let have = state(to, c.client)
+        if state(from, c.client) > have {
+            let start = if have == 0 { 0 } else { find_index(from, client_index(from, c.client), have) }
+            for i in start..c.refs.len() {
+                let clock = item(from, c.refs[i]).id.clock
+                wires.push(to_wire(from, c.refs[i], if have > clock { have - clock } else { 0 }))
+            }
+        }
+        for r in c.refs {
+            let it = item(from, r)
+            if it.deleted { deletes.push(Range { client: c.client, clock: it.id.clock, len: it.len }) }
+        }
+    }
+    begin(mut to)
+    for t in mut to.types { t.markers.clear() }
+    apply(mut to, wires)
+    for r in deletes { apply_delete(mut to, r) }
+    commit(mut to)
+}
+
+/// Integrates in dependency order. What never becomes ready would stay pending.
+pub fn apply(mut d: Doc, wires: Vec<Wire>) {
+    let done: Vec<bool> = Vec.filled(wires.len(), false)
+    loop (progress: bool = true) {
+        if !progress { break }
+        let moved = false
+        for i in 0..wires.len() {
+            if !done[i] && try_integrate(mut d, wires[i]) {
+                done[i] = true
+                moved = true
+            }
+        }
+        continue(moved)
+    }
+}
+
+pub fn apply_delete(mut d: Doc, range: Range) {
+    let have = state(d, range.client)
+    if range.clock >= have { return }
+    let c = client_index(d, range.client)
+    let end = range.clock + range.len
+    let first = find_index(d, c, range.clock)
+    if !item(d, d.clients[c].refs[first]).deleted && item(d, d.clients[c].refs[first]).id.clock < range.clock {
+        let _ = clean_start(mut d, Id { client: range.client, clock: range.clock })
+        first += 1
+    }
+    loop (i: u64 = first) {
+        if i >= d.clients[c].refs.len() { break }
+        let r = d.clients[c].refs[i]
+        let clock = item(d, r).id.clock
+        if clock >= end { break }
+        if !item(d, r).deleted {
+            if end < clock + item(d, r).len {
+                let _ = clean_start(mut d, Id { client: range.client, clock: end })
+            }
+            delete_item(mut d, r)
+        }
+        continue(i + 1)
+    }
+}

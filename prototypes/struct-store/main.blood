@@ -1,0 +1,170 @@
+// PROTOTYPE, throwaway: replay an edit script from stdin and dump the struct store.
+namespace proto
+
+priv fn id_text(d: Option<Id>) -> str {
+    let .Some(x) = d else { return "-" }
+    "${x.client}:${x.clock}"
+}
+
+priv fn parent_text(d: Doc, it: Item) -> str {
+    let .Some(p) = it.parent else { return "-" }
+    if d.types[p].item is .Some(h) {
+        let x = item(d, h).id
+        return "i${x.client}:${x.clock}"
+    }
+    d.types[p].root.clone()
+}
+
+priv fn ref_text(d: Doc, r: Option<std.SlotMap.Key<Item>>) -> str {
+    let .Some(x) = r else { return "-" }
+    id_text(.Some(item(d, x).id))
+}
+
+priv fn content_text(c: Content) -> str {
+    match c {
+        .Text { units } => {
+            let s: str = "s"
+            for u in units { s.push(".${u.to_u64()}") }
+            s
+        }
+        .Any { values } => {
+            let s: str = "a"
+            for v in values { s.push(".$v") }
+            s
+        }
+        .Type { .. } => "type",
+        .Deleted => "del",
+        .Gc => "gc",
+    }
+}
+
+/// One line per struct, in client then clock order.
+pub fn dump(d: Doc, mut out: std.bytes.Bytes) {
+    let clients: Vec<u64> = []
+    for c in d.clients { clients.push(c.client) }
+    clients.sort()
+    for client in clients {
+        for r in d.clients[client_index(d, client)].refs {
+            let it = item(d, r)
+            let flag = if it.deleted { "x" } else { "." }
+            let sub: str = if it.sub is .Some(k) { k.clone() } else { "-" }
+            out.push_str("${it.id.client}:${it.id.clock} ${it.len} $flag ${content_text(it.content)}")
+            out.push_str(" o=${id_text(it.origin)} ro=${id_text(it.right_origin)}")
+            out.push_str(" l=${ref_text(d, it.left)} r=${ref_text(d, it.right)}")
+            out.push_str(" p=${parent_text(d, it)} k=$sub\n")
+        }
+    }
+}
+
+/// Whole-store invariants. Returns the first broken one, or nothing.
+pub fn check(d: Doc) -> Option<str> {
+    let listed: u64 = 0
+    for c in d.clients {
+        let clock: u64 = 0
+        for r in c.refs {
+            let it = item(d, r)
+            if it.id.clock != clock || it.id.client != c.client { return .Some("clocks not contiguous") }
+            clock += it.len
+            listed += 1
+            if it.left is .Some(l) && !same_ref(item(d, l).right, .Some(r)) { return .Some("left link") }
+            if it.right is .Some(q) && !same_ref(item(d, q).left, .Some(r)) { return .Some("right link") }
+        }
+    }
+    if listed != d.items.len() { return .Some("slot leaked or listed twice") }
+    for t in d.types {
+        let total = loop (o: Option<std.SlotMap.Key<Item>> = t.start, sum: u64 = 0) {
+            let .Some(r) = o else { break sum }
+            let it = item(d, r)
+            continue(it.right, sum + if it.deleted || !countable(it.content) { 0 } else { it.len })
+        }
+        if total != t.length { return .Some("type length") }
+        for m in t.markers {
+            let start = loop (o: Option<std.SlotMap.Key<Item>> = item(d, m.at).left, sum: u64 = 0) {
+                let .Some(r) = o else { break sum }
+                let it = item(d, r)
+                continue(it.left, sum + if it.deleted || !countable(it.content) { 0 } else { it.len })
+            }
+            if item(d, m.at).deleted || start != m.index { return .Some("search marker") }
+        }
+    }
+    .None
+}
+
+priv fn parse_units(s: str) -> Vec<u16> {
+    let units: Vec<u16> = []
+    for part in s.split(".") { units.push((std.num.parse_u64(part) ?? 0).to_u16()) }
+    units
+}
+
+priv fn num(s: str) -> u64 { std.num.parse_u64(s) ?? 0 }
+
+pub struct Peers {
+    docs: Vec<Doc>
+}
+
+priv fn step(mut p: Peers, words: Vec<str>, mut out: std.bytes.Bytes) {
+    let verb: str = words[0].clone()
+    if verb == "peer" {
+        p.docs.push(new_doc(num(words[1])))
+        return
+    }
+    let a = num(words[1])
+    if verb == "sync" {
+        let b = num(words[2])
+        // Move the sender out so two docs can be borrowed at once.
+        let from = std.mem.replace(mut p.docs[a], new_doc(0))
+        sync(from, mut p.docs[b])
+        p.docs[a] = from
+        return
+    }
+    if verb == "ins" {
+        text_insert(mut p.docs[a], TEXT, num(words[2]), parse_units(words[3]))
+    } else if verb == "del" {
+        text_delete(mut p.docs[a], TEXT, num(words[2]), num(words[3]))
+    } else if verb == "set" {
+        map_set(mut p.docs[a], words[2], words[3])
+    } else if verb == "mk" {
+        map_new_text(mut p.docs[a], words[2])
+    } else if verb == "unset" {
+        map_remove(mut p.docs[a], words[2])
+    } else if verb == "nins" {
+        if nested(p.docs[a], words[2]) is .Some(ty) {
+            text_insert(mut p.docs[a], ty, num(words[3]), parse_units(words[4]))
+        }
+    } else if verb == "ndel" {
+        if nested(p.docs[a], words[2]) is .Some(ty) {
+            text_delete(mut p.docs[a], ty, num(words[3]), num(words[4]))
+        }
+    } else if verb == "dump" {
+        if check(p.docs[a]) is .Some(why) { out.push_str("BROKEN $why\n") }
+        dump(p.docs[a], mut out)
+        out.push_str("==\n")
+    }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let input = std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()?
+    let p: Peers = Peers { docs: [] }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for line in input.lines() {
+        let words: Vec<str> = []
+        for w in line.split(" ") { words.push(w.clone()) }
+        step(mut p, words, mut out)
+    }
+    std.sys.Stdio.write_out(out.to_str()?)?
+}
+
+test "concurrent inserts at one place converge, lower client first" {
+    let a: Doc = new_doc(20)
+    let b: Doc = new_doc(10)
+    text_insert(mut a, TEXT, 0, [65, 65])
+    text_insert(mut b, TEXT, 0, [66])
+    sync(a, mut b)
+    sync(b, mut a)
+    let x: std.bytes.Bytes = std.bytes.Bytes.new()
+    let y: std.bytes.Bytes = std.bytes.Bytes.new()
+    dump(a, mut x)
+    dump(b, mut y)
+    assert x.to_str()? == y.to_str()?
+    assert check(a).is_none() && check(b).is_none()
+}

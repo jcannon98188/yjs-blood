@@ -1,0 +1,293 @@
+// PROTOTYPE, throwaway: can Yjs's struct store live under Blood's ownership rules?
+namespace proto
+
+@derive(Copy, Eq)
+pub struct Id {
+    client: u64
+    clock: u64
+}
+
+pub enum Content {
+    Text { units: Vec<u16> }
+    Any { values: Vec<str> }
+    Type { ty: u64 }
+    Deleted
+    /// A GC struct: no parent, no neighbours, only a length.
+    Gc
+}
+
+/// One struct. Neighbours are keys into the document's slot map, never references.
+pub struct Item {
+    id: Id
+    len: u64
+    origin: Option<Id>
+    right_origin: Option<Id>
+    left: Option<std.SlotMap.Key<Item>>
+    right: Option<std.SlotMap.Key<Item>>
+    parent: Option<u64>
+    sub: Option<str>
+    deleted: bool
+    content: Content
+}
+
+/// A shared type. Lives in `Doc.types` and is named by its index.
+pub struct Ty {
+    item: Option<std.SlotMap.Key<Item>>
+    root: str
+    start: Option<std.SlotMap.Key<Item>>
+    map: std.OrderedMap<str, std.SlotMap.Key<Item>>
+    length: u64
+    /// Search markers, as in Yjs: live items and the visible positions they start at.
+    markers: Vec<Marker>
+    /// Which marker to reuse once all are taken.
+    oldest: u64
+}
+
+@derive(Copy)
+pub struct Marker {
+    at: std.SlotMap.Key<Item>
+    index: u64
+}
+
+/// One client's structs, sorted by clock and contiguous.
+pub struct Client {
+    client: u64
+    refs: Vec<std.SlotMap.Key<Item>>
+}
+
+@derive(Copy)
+pub struct Range {
+    client: u64
+    clock: u64
+    len: u64
+}
+
+pub struct Txn {
+    deleted: Vec<Range>
+    merge: Vec<Id>
+    /// State of each client index when the transaction began.
+    before: Vec<u64>
+}
+
+pub struct Doc {
+    client: u64
+    items: std.SlotMap<Item>
+    types: Vec<Ty>
+    clients: Vec<Client>
+    by_client: std.Map<u64, u64>
+    txn: Txn
+}
+
+const MAX_MARKERS: u64 = 80
+
+pub const TEXT: u64 = 0
+pub const MAP: u64 = 1
+
+pub fn new_type(item: Option<std.SlotMap.Key<Item>>, move root: str) -> Ty {
+    Ty { item: item, root: root, start: .None, map: std.OrderedMap.new(), length: 0, markers: [], oldest: 0 }
+}
+
+pub fn new_doc(client: u64) -> Doc {
+    let types: Vec<Ty> = []
+    types.push(new_type(.None, "text"))
+    types.push(new_type(.None, "map"))
+    Doc {
+        client: client,
+        items: std.SlotMap.new(),
+        types: types,
+        clients: [],
+        by_client: [],
+        txn: Txn { deleted: [], merge: [], before: [] },
+    }
+}
+
+/// Dense position of a key. A stale key yields an index that traps on use.
+pub fn ix(d: Doc, r: std.SlotMap.Key<Item>) -> u64 { d.items.index_of(r) ?? std.u64.MAX }
+
+pub fn item(d: Doc, r: std.SlotMap.Key<Item>) -> view Item from { d } {
+    let .Some(it) = d.items.get_view(r) else {
+        // A stale key is a bug in this prototype: trap here.
+        assert false
+        return item(d, r)
+    }
+    it
+}
+
+pub fn set_left(mut d: Doc, r: std.SlotMap.Key<Item>, v: Option<std.SlotMap.Key<Item>>) {
+    let i = ix(d, r)
+    let xs = d.items.values_mut()
+    xs[i].left = v
+}
+
+pub fn set_right(mut d: Doc, r: std.SlotMap.Key<Item>, v: Option<std.SlotMap.Key<Item>>) {
+    let i = ix(d, r)
+    let xs = d.items.values_mut()
+    xs[i].right = v
+}
+
+pub fn countable(c: Content) -> bool {
+    match c {
+        .Text { .. } | .Any { .. } | .Type { .. } => true,
+        .Deleted | .Gc => false,
+    }
+}
+
+pub fn is_gc(it: Item) -> bool { it.content is .Gc }
+
+pub fn last_id(it: Item) -> Id { Id { client: it.id.client, clock: it.id.clock + it.len - 1 } }
+
+pub fn same_id(a: Option<Id>, b: Option<Id>) -> bool {
+    if a is .Some(x) {
+        if b is .Some(y) { x == y } else { false }
+    } else {
+        b.is_none()
+    }
+}
+
+pub fn state(d: Doc, client: u64) -> u64 {
+    let .Some(c) = d.by_client.lookup(client) else { return 0 }
+    let n = d.clients[c].refs.len()
+    if n == 0 { return 0 }
+    let it = item(d, d.clients[c].refs[n - 1])
+    it.id.clock + it.len
+}
+
+/// Index of the struct holding `clock`, by binary search. `clock` must be known.
+pub fn find_index(d: Doc, c: u64, clock: u64) -> u64 {
+    loop (lo: u64 = 0, hi: u64 = d.clients[c].refs.len()) {
+        let mid = (lo + hi) / 2
+        let it = item(d, d.clients[c].refs[mid])
+        if clock < it.id.clock { continue(lo, mid) }
+        if clock >= it.id.clock + it.len { continue(mid + 1, hi) }
+        break mid
+    }
+}
+
+pub fn client_index(d: Doc, client: u64) -> u64 { d.by_client.lookup(client) ?? std.u64.MAX }
+
+pub fn find(d: Doc, id: Id) -> std.SlotMap.Key<Item> {
+    let c = client_index(d, id.client)
+    d.clients[c].refs[find_index(d, c, id.clock)]
+}
+
+/// Appends a struct to its client's list.
+pub fn add_struct(mut d: Doc, move it: Item) -> std.SlotMap.Key<Item> {
+    let client = it.id.client
+    assert it.id.clock == state(d, client)
+    if !d.by_client.contains(client) {
+        d.by_client.insert(client, d.clients.len())
+        d.clients.push(Client { client: client, refs: [] })
+    }
+    let c = client_index(d, client)
+    let r = d.items.insert(it)
+    d.clients[c].refs.push(r)
+    r
+}
+
+priv fn split_units(mut units: Vec<u16>, at: u64) -> Vec<u16> {
+    let tail: Vec<u16> = units.slice(at, units.len())
+    units.truncate(at)
+    // Yjs replaces both halves of a split surrogate pair.
+    let last = units[at - 1]
+    if last >= 55296 && last <= 56319 {
+        units[at - 1] = 65533
+        tail[0] = 65533
+    }
+    tail
+}
+
+priv fn split_content(mut d: Doc, r: std.SlotMap.Key<Item>, at: u64) -> Content {
+    let i = ix(d, r)
+    let xs = d.items.values_mut()
+    match move std.mem.replace(mut xs[i].content, .Deleted) {
+        .Text { units } => {
+            let tail = split_units(mut units, at)
+            xs[i].content = .Text { units: units }
+            .Text { units: tail }
+        }
+        .Any { values } => {
+            let tail: Vec<str> = values.slice(at, values.len())
+            values.truncate(at)
+            xs[i].content = .Any { values: values }
+            .Any { values: tail }
+        }
+        .Type { ty } => {
+            xs[i].content = .Type { ty: ty }
+            .Deleted
+        }
+        .Deleted => .Deleted,
+        .Gc => {
+            xs[i].content = .Gc
+            .Gc
+        }
+    }
+}
+
+/// Splits `r` after `diff` units and returns the new right half. The caller lists it.
+fn split_item(mut d: Doc, r: std.SlotMap.Key<Item>, diff: u64) -> std.SlotMap.Key<Item>
+    requires diff > 0
+{
+    let id = item(d, r).id
+    let len = item(d, r).len
+    assert diff < len
+    let right = item(d, r).right
+    let right_origin = item(d, r).right_origin
+    let parent = item(d, r).parent
+    let sub: Option<str> = item(d, r).sub.clone()
+    let deleted = item(d, r).deleted
+    let content = split_content(mut d, r, diff)
+    let new_id = Id { client: id.client, clock: id.clock + diff }
+    let n = d.items.insert(Item {
+        id: new_id,
+        len: len - diff,
+        origin: .Some(Id { client: id.client, clock: id.clock + diff - 1 }),
+        right_origin: right_origin,
+        left: .Some(r),
+        right: right,
+        parent: parent,
+        sub: sub,
+        deleted: deleted,
+        content: content,
+    })
+    let i = ix(d, r)
+    let xs = d.items.values_mut()
+    xs[i].right = .Some(n)
+    xs[i].len = diff
+    if right is .Some(q) { set_left(mut d, q, .Some(n)) }
+    d.txn.merge.push(new_id)
+    if right.is_none() && parent is .Some(p) {
+        let key: Option<str> = item(d, n).sub.clone()
+        if key is .Some(k) { d.types[p].map.insert(k.clone(), n) }
+    }
+    n
+}
+
+priv fn split_at(mut d: Doc, c: u64, index: u64, diff: u64) {
+    let n = split_item(mut d, d.clients[c].refs[index], diff)
+    d.clients[c].refs.insert(index + 1, n) catch { std.NotFound { .. } => { assert false } }
+}
+
+/// The struct that starts exactly at `id`, splitting if needed. GC structs are never split.
+pub fn clean_start(mut d: Doc, id: Id) -> std.SlotMap.Key<Item> {
+    let c = client_index(d, id.client)
+    let i = find_index(d, c, id.clock)
+    let it = item(d, d.clients[c].refs[i])
+    let start = it.id.clock
+    if start < id.clock && !is_gc(it) {
+        split_at(mut d, c, i, id.clock - start)
+        return d.clients[c].refs[i + 1]
+    }
+    d.clients[c].refs[i]
+}
+
+/// The struct that ends exactly at `id`, splitting if needed.
+pub fn clean_end(mut d: Doc, id: Id) -> std.SlotMap.Key<Item> {
+    let c = client_index(d, id.client)
+    let i = find_index(d, c, id.clock)
+    let it = item(d, d.clients[c].refs[i])
+    let start = it.id.clock
+    if id.clock != start + it.len - 1 && !is_gc(it) {
+        split_at(mut d, c, i, id.clock - start + 1)
+    }
+    d.clients[c].refs[i]
+}
