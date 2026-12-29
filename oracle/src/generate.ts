@@ -1,8 +1,11 @@
-// Scripts made from a seed. Keys and maps are few, so that writes keep landing on each other.
+// Scripts made from a seed. Keys and names are few, so that writes keep landing on each other.
+//
+// Each shared type is a `Family`; a new type, or a new operation of one, is added there. A position
+// is left open here and filled in when the script runs on Yjs.
 import * as fc from 'fast-check'
 import type { Operation, Script, Step, Value } from './script.ts'
-import { runOnYjs } from './yjs.ts'
 
+// The first of each list is what a shrunk script ends up with.
 const map = fc.constantFrom('m', 'n', '')
 const key = fc.constantFrom('a', 'b', 'c', '', 'é😀')
 
@@ -49,7 +52,7 @@ const { value } = fc.letrec<{ value: Value }>((tie) => ({
 }))
 
 /** JSON text, and text that is nearly JSON. */
-const json = fc.oneof(
+const jsonText = fc.oneof(
   fc.json(),
   fc.json().map((text) => text.slice(1)),
   fc.json().map((text) => text.slice(0, -1)),
@@ -78,17 +81,69 @@ const arrayOperation: fc.Arbitrary<Operation> = fc.oneof(
   { weight: 4, arbitrary: fc.record({ op: fc.constant('remove' as const), array, pick }) },
 )
 
-const set = fc.record({ op: fc.constant('set' as const), map, key, value })
-const remove = fc.record({ op: fc.constant('delete' as const), map, key })
-const clear = fc.record({ op: fc.constant('clear' as const), map })
+type Weighted<T> = { weight: number; arbitrary: fc.Arbitrary<T> }
+
+type Family = {
+  /** What a transaction's body does. */
+  operations: Weighted<Operation>[]
+  /** Steps between transactions. */
+  reads: Weighted<Step>[]
+  /** What every script reads before it ends. */
+  finalReads: Step[]
+}
+
+const doc = fc.constant(0)
+
+const maps: Family = {
+  operations: [
+    { weight: 6, arbitrary: fc.record({ op: fc.constant('set' as const), map, key, value }) },
+    { weight: 3, arbitrary: fc.record({ op: fc.constant('delete' as const), map, key }) },
+    { weight: 1, arbitrary: fc.record({ op: fc.constant('clear' as const), map }) },
+  ],
+  reads: [
+    { weight: 1, arbitrary: fc.record({ op: fc.constant('mapGet' as const), doc, map, key }) },
+    { weight: 1, arbitrary: fc.record({ op: fc.constant('mapHas' as const), doc, map, key }) },
+    { weight: 1, arbitrary: fc.record({ op: fc.constant('mapSize' as const), doc, map }) },
+    { weight: 1, arbitrary: fc.record({ op: fc.constant('mapEntries' as const), doc, map }) },
+  ],
+  finalReads: ['m', 'n', ''].map((map): Step => ({ op: 'mapEntries', doc: 0, map })),
+}
+
+const arrays: Family = {
+  operations: [{ weight: 12, arbitrary: arrayOperation }],
+  reads: [
+    { weight: 1, arbitrary: fc.record({ op: fc.constant('arrayGet' as const), doc, array, index: fc.nat(12) }) },
+    { weight: 1, arbitrary: fc.record({ op: fc.constant('arrayLen' as const), doc, array }) },
+    {
+      weight: 1,
+      arbitrary: fc.record({
+        op: fc.constant('arraySlice' as const),
+        doc,
+        array,
+        start: fc.integer({ min: -8, max: 8 }),
+        end: fc.integer({ min: -8, max: 12 }),
+      }),
+    },
+  ],
+  finalReads: ['x', 'y'].map((array): Step => ({ op: 'arrayToVec', doc: 0, array })),
+}
+
+/** Values on their own, in no shared type. */
+const json: Family = {
+  operations: [],
+  reads: [
+    { weight: 1, arbitrary: fc.record({ op: fc.constant('toJson' as const), value }) },
+    { weight: 1, arbitrary: fc.record({ op: fc.constant('parseJson' as const), text: jsonText }) },
+  ],
+  finalReads: [],
+}
+
+const families = [maps, arrays, json]
 
 const { operations } = fc.letrec<{ operation: Operation; operations: Operation[] }>((tie) => ({
   operation: fc.oneof(
     { depthSize: 'small', withCrossShrink: true },
-    { weight: 6, arbitrary: set },
-    { weight: 3, arbitrary: remove },
-    { weight: 1, arbitrary: clear },
-    { weight: 12, arbitrary: arrayOperation },
+    ...families.flatMap((family) => family.operations),
     { weight: 1, arbitrary: fc.constant({ op: 'fail' as const }) },
     { weight: 1, arbitrary: fc.record({ op: fc.constant('transact' as const), ops: tie('operations') }) },
   ),
@@ -96,43 +151,17 @@ const { operations } = fc.letrec<{ operation: Operation; operations: Operation[]
 }))
 
 const step: fc.Arbitrary<Step> = fc.oneof(
-  { weight: 6, arbitrary: fc.record({ op: fc.constant('transact' as const), doc: fc.constant(0), ops: operations }) },
-  { weight: 1, arbitrary: fc.record({ op: fc.constant('mapGet' as const), doc: fc.constant(0), map, key }) },
-  { weight: 1, arbitrary: fc.record({ op: fc.constant('mapHas' as const), doc: fc.constant(0), map, key }) },
-  { weight: 1, arbitrary: fc.record({ op: fc.constant('mapSize' as const), doc: fc.constant(0), map }) },
-  { weight: 1, arbitrary: fc.record({ op: fc.constant('mapEntries' as const), doc: fc.constant(0), map }) },
-  { weight: 1, arbitrary: fc.record({ op: fc.constant('toJson' as const), value }) },
-  { weight: 1, arbitrary: fc.record({ op: fc.constant('parseJson' as const), text: json }) },
-  { weight: 1, arbitrary: fc.record({ op: fc.constant('arrayGet' as const), doc: fc.constant(0), array, index: fc.nat(12) }) },
-  { weight: 1, arbitrary: fc.record({ op: fc.constant('arrayLen' as const), doc: fc.constant(0), array }) },
-  {
-    weight: 1,
-    arbitrary: fc.record({
-      op: fc.constant('arraySlice' as const),
-      doc: fc.constant(0),
-      array,
-      start: fc.integer({ min: -8, max: 8 }),
-      end: fc.integer({ min: -8, max: 12 }),
-    }),
-  },
+  { weight: 6, arbitrary: fc.record({ op: fc.constant('transact' as const), doc, ops: operations }) },
+  ...families.flatMap((family) => family.reads),
 )
 
 /** One peer: transactions and reads, then everything it holds. */
-const script: fc.Arbitrary<Script> = fc
+export const scripts: fc.Arbitrary<Script> = fc
   .tuple(fc.maxSafeNat(), fc.array(step, { minLength: 1, maxLength: 12, size: 'max' }))
   .map(([clientID, steps]) => [
     { op: 'newDoc', clientID },
     ...steps,
-    ...['m', 'n', ''].map((map): Step => ({ op: 'mapEntries', doc: 0, map })),
-    ...['x', 'y'].map((array): Step => ({ op: 'arrayToVec', doc: 0, array })),
+    ...families.flatMap((family) => family.finalReads),
     { op: 'stateVector', doc: 0 },
     { op: 'updateV1', doc: 0 },
   ])
-
-export async function generate({ seed, count }: { seed: number; count: number }): Promise<Script[]> {
-  // A copy, as fast-check may hand out one object twice.
-  const scripts = (await fc.sample(script, { seed, numRuns: count })).map((s) => structuredClone(s))
-  // Running a script on Yjs fills in the positions it left open.
-  for (const s of scripts) runOnYjs(s)
-  return scripts
-}
