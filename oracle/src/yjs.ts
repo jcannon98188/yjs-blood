@@ -12,8 +12,8 @@ import type { ArrayOperation, GcFilter, NestedOperation, Operation, Pick, Place,
 class ScriptFailed extends Error {}
 
 // Yjs's `clone` of a text drops its attributes, and puts the same instance of a type it holds into
-// both texts. The port's copy keeps the first and copies the second, which a Blood test covers, so
-// Yjs is given a `clone` that does both.
+// both texts. The port's copy keeps the first and copies the second, and a type held in an attribute,
+// which Blood tests cover, so Yjs is given a `clone` that does the same.
 Y.Text.prototype.clone = function (this: Y.Text) {
   const copy = new Y.Text()
   copy.applyDelta(
@@ -22,7 +22,8 @@ Y.Text.prototype.clone = function (this: Y.Text) {
     ),
   )
   for (const [key, item] of this._map) {
-    if (!item.deleted) copy.setAttribute(key, this.getAttribute(key) as {})
+    const value: unknown = this.getAttribute(key)
+    if (!item.deleted) copy.setAttribute(key, (value instanceof Y.AbstractType ? value.clone() : value) as {})
   }
   return copy
 }
