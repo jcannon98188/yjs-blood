@@ -33,6 +33,7 @@ function name(step: Step): string {
       return `${step.op} ${inspect(step.array)} ${step.start} ${step.end} of doc ${step.doc}`
     case 'arrayLen':
     case 'arrayToVec':
+    case 'arrayToValue':
       return `${step.op} ${inspect(step.array)} of doc ${step.doc}`
   }
 }

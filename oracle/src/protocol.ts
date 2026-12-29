@@ -1,5 +1,6 @@
 // The test protocol, little-endian. It has its own format and never goes through lib0.
 // `pkg/y.harness` is the other end and documents the layout.
+import { GC_FILTERS } from './script.ts'
 import type { Operation, Result, Script, Step, Value } from './script.ts'
 
 const VERSION = 1
@@ -16,10 +17,12 @@ const OP = {
   mapEntries: 10,
   toJson: 11,
   parseJson: 12,
+  newDocWith: 13,
   arrayGet: 16,
   arrayLen: 17,
   arraySlice: 18,
   arrayToVec: 19,
+  arrayToValue: 20,
 } as const
 const OPERATION = { set: 1, delete: 2, transact: 3, fail: 4, clear: 5, insert: 16, push: 17, unshift: 18, remove: 19 } as const
 const KIND = { nothing: 0, bytes: 1, value: 2, error: 3 } as const
@@ -146,11 +149,18 @@ class Writer {
     }
   }
   step(step: Step) {
-    this.u8(OP[step.op])
+    // A document with options has an opcode of its own.
+    const options = step.op === 'newDoc' && (step.gc !== undefined || step.gcFilter !== undefined)
+    this.u8(options ? OP.newDocWith : OP[step.op])
     switch (step.op) {
       case 'newDoc':
         this.u64(BigInt(step.clientID))
         this.u64(BigInt(step.seed ?? 0))
+        if (options) {
+          this.u8(step.gc === false ? 0 : 1)
+          // 0 collects everything.
+          this.u8(step.gcFilter ? 1 + GC_FILTERS.indexOf(step.gcFilter) : 0)
+        }
         break
       case 'stateVector':
       case 'updateV1':
@@ -187,6 +197,7 @@ class Writer {
         break
       case 'arrayLen':
       case 'arrayToVec':
+      case 'arrayToValue':
         this.u32(step.doc)
         this.string(step.array)
         break

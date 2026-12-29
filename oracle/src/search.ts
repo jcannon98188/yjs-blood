@@ -65,11 +65,17 @@ async function sample(seed: number, count: number): Promise<Script[]> {
   return batch
 }
 
-/** Drops each step the fault does without, last first. Documents stay, as later steps number them. */
+/**
+ * Drops each step the fault does without, last first. Documents stay, as later steps number them, but
+ * lose the options it does without.
+ */
 function prune(script: Script, stillWrong: (script: Script) => boolean): Script {
   for (let i = script.length - 1; i >= 0; i--) {
-    if (script[i].op === 'newDoc') continue
-    const without = script.toSpliced(i, 1)
+    const step = script[i]
+    const without =
+      step.op === 'newDoc'
+        ? script.with(i, { op: 'newDoc', clientID: step.clientID, ...(step.seed !== undefined && { seed: step.seed }) })
+        : script.toSpliced(i, 1)
     if (stillWrong(without)) script = without
   }
   return script

@@ -3,6 +3,7 @@
 // Each shared type is a `Family`; a new type, or a new operation of one, is added there. A position
 // is left open here and filled in when the script runs on Yjs.
 import * as fc from 'fast-check'
+import { GC_FILTERS } from './script.ts'
 import type { Operation, Script, Step, Value } from './script.ts'
 
 // The first of each list is what a shrunk script ends up with.
@@ -114,6 +115,7 @@ const arrays: Family = {
   reads: [
     { weight: 1, arbitrary: fc.record({ op: fc.constant('arrayGet' as const), doc, array, index: fc.nat(12) }) },
     { weight: 1, arbitrary: fc.record({ op: fc.constant('arrayLen' as const), doc, array }) },
+    { weight: 1, arbitrary: fc.record({ op: fc.constant('arrayToValue' as const), doc, array }) },
     {
       weight: 1,
       arbitrary: fc.record({
@@ -155,11 +157,18 @@ const step: fc.Arbitrary<Step> = fc.oneof(
   ...families.flatMap((family) => family.reads),
 )
 
+/** Mostly Yjs's defaults. */
+const options = fc.oneof(
+  { weight: 4, arbitrary: fc.constant({}) },
+  { weight: 2, arbitrary: fc.constant({ gc: false }) },
+  { weight: 3, arbitrary: fc.record({ gcFilter: fc.constantFrom(...GC_FILTERS) }) },
+)
+
 /** One peer: transactions and reads, then everything it holds. */
 export const scripts: fc.Arbitrary<Script> = fc
-  .tuple(fc.maxSafeNat(), fc.array(step, { minLength: 1, maxLength: 12, size: 'max' }))
-  .map(([clientID, steps]) => [
-    { op: 'newDoc', clientID },
+  .tuple(fc.maxSafeNat(), options, fc.array(step, { minLength: 1, maxLength: 12, size: 'max' }))
+  .map(([clientID, options, steps]) => [
+    { op: 'newDoc', clientID, ...options },
     ...steps,
     ...families.flatMap((family) => family.finalReads),
     { op: 'stateVector', doc: 0 },

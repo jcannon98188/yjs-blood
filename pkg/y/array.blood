@@ -96,13 +96,25 @@ pub fn Array.get(a: y.Array, doc: y.Doc, index: u64) -> Option<y.Value> {
     .Some(value_at(item(doc.store, key), offset))
 }
 
-/// The values from `start` up to `end`; a negative one counts from the end. Yjs answers a `start`
-/// before the first value with `undefined`s; this starts at the first.
+/// The values from `start` up to `end`; a negative one counts from the end. As in Yjs, the places a
+/// `start` reaches before the first value are `undefined`, unless the array is empty.
 pub fn Array.slice(a: y.Array, doc: y.Doc, start: i64, end: i64) -> Vec<y.Value> {
     let len = visible_len(doc.store, a.index)
-    let from = from_start(start, len)
-    let to = std.num.min(from_start(end, len), len)
+    let first = from_start(start, len)
+    let last = from_start(end, len)
+    if len == 0 || last <= first {
+        return []
+    }
+    let from = std.num.max(first, 0).to_u64()
+    let to = std.num.clamp(last, 0, len.to_i64()).to_u64()
     let values: Vec<y.Value> = []
+    if first < 0 {
+        // `first` is above the least i64, as `len` was added to it, so this cannot overflow.
+        for _ in 0..(std.num.min(last, 0) - first).to_u64() {
+            values.push(.Undefined)
+        }
+    }
+    let padding = values.len()
     if from >= to {
         return values
     }
@@ -112,7 +124,7 @@ pub fn Array.slice(a: y.Array, doc: y.Doc, start: i64, end: i64) -> Vec<y.Value>
         let it = item(doc.store, key)
         if !it.deleted {
             for i in skip..it.len {
-                if values.len() == to - from {
+                if values.len() - padding == to - from {
                     return values
                 }
                 values.push(value_at(it, i))
@@ -122,6 +134,11 @@ pub fn Array.slice(a: y.Array, doc: y.Doc, start: i64, end: i64) -> Vec<y.Value>
         continue(it.right, skip)
     }
     values
+}
+
+/// The array as one value.
+pub fn Array.to_value(a: y.Array, doc: y.Doc) -> y.Value {
+    .Array(a.to_vec(doc))
 }
 
 /// Every value, in order.
@@ -140,13 +157,9 @@ pub fn Array.to_vec(a: y.Array, doc: y.Doc) -> Vec<y.Value> {
     values
 }
 
-/// An index given from either end, as one from the start, no lower than the first.
-priv fn from_start(index: i64, len: u64) -> u64 {
-    if index >= 0 {
-        return index.to_u64()
-    }
-    let back = (-(index + 1)).to_u64() + 1
-    len - std.num.min(back, len)
+/// An index given from either end, as one from the start. It stays negative before the first value.
+priv fn from_start(index: i64, len: u64) -> i64 {
+    if index >= 0 { index } else { index + len.to_i64() }
 }
 
 /// The value at `offset` in an item that is not deleted.

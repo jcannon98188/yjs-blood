@@ -3,8 +3,45 @@
 // in `utils/Transaction.js` and `Item.mergeWith` (MIT, (c) Kevin Jahns and contributors).
 namespace y
 
-/// Drops the content of everything in `deleted`.
-priv fn collect(mut store: Store, deleted: Vec<Range>) {
+/// What a struct holds.
+@derive(Copy, Eq)
+pub enum ContentKind {
+    Any
+    Binary
+    /// Only a length: collected before, or written that way.
+    Deleted
+}
+
+/// What a `gc_filter` is told about a deleted struct: the units from `clock` on that `client` wrote
+/// one after another, which may be more or less than one call deleted.
+pub struct ItemInfo {
+    pub client: u64
+    pub clock: u64
+    pub len: u64
+    /// The name of the root that holds it.
+    pub parent: str
+    /// The map key, for an entry.
+    pub key: Option<str>
+    pub content: y.ContentKind
+}
+
+priv fn info(store: Store, it: Item) -> y.ItemInfo {
+    y.ItemInfo {
+        client: it.id.client,
+        clock: it.id.clock,
+        len: it.len,
+        parent: store.types[it.parent].name.clone(),
+        key: it.sub.clone(),
+        content: match it.content {
+            .Any(_) => .Any,
+            .Binary(_) => .Binary,
+            .Deleted => .Deleted,
+        },
+    }
+}
+
+/// Drops the content of everything in `deleted` for which `filter` answers true.
+priv fn collect(mut store: Store, deleted: Vec<Range>, filter: (y.ItemInfo) -> bool) {
     for i in 0..deleted.len() {
         let range = deleted[deleted.len() - 1 - i]
         let client = client_slot(mut store, range.client)
@@ -15,7 +52,7 @@ priv fn collect(mut store: Store, deleted: Vec<Range>) {
             if it.id.clock >= range.clock + range.len {
                 break
             }
-            if it.deleted {
+            if it.deleted && filter(info(store, it)) {
                 let slot = slot(store, key)
                 let items = store.items.values_mut()
                 items[slot].content = .Deleted
