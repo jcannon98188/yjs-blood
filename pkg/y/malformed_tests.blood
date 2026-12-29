@@ -6,12 +6,34 @@ namespace y
 priv fn outcome(mut doc: y.Doc, update: [u8]) -> u64 {
     let result: u64 = APPLIED
     try {
-        doc.apply_update(update, .{}, { _, _ => })?
+        doc.apply_update(update, .{}, { mut d, event => read_all(mut d, event) })?
     } catch {
         y.Malformed { .. } => result = REFUSED,
     }
     check_store(doc.store)
     result
+}
+
+/// Everything an observer can ask about what it is told.
+priv fn read_all(mut doc: y.Doc, event: y.Event) {
+    if event == .UpdateV2 {
+        let _ = doc.v2_update()
+    }
+    if event is .Changed(shared) {
+        let _ = doc.root_name(shared)
+        for step in doc.path(shared) {
+            let _ = step
+        }
+        let _ = doc.is_within(shared, shared)
+        if shared is .Map(m) {
+            let _ = m.changes(doc)
+        }
+        if shared is .Array(a) {
+            let _ = a.delta(doc)
+            let _ = a.added(doc)
+            let _ = a.deleted(doc)
+        }
+    }
 }
 
 const APPLIED: u64 = 0
