@@ -1,0 +1,64 @@
+namespace y
+
+// The decode cap: how many structs and elements one update may decode to (ADR 0007). Yjs has none.
+
+/// Applies `update` under a cap of `cap`, and answers whether it was taken.
+priv fn under_cap(mut doc: y.Doc, cap: u64, update: [u8]) -> bool {
+    doc.decode_cap = cap
+    let ok: [bool; 1] = [true]
+    try {
+        doc.apply_update(update, .{}, { _, _ => })?
+    } catch {
+        y.Malformed { .. } => ok[0] = false,
+    }
+    check_store(doc.store)
+    ok[0]
+}
+
+/// Whether `doc` is as empty as it was made.
+priv fn untouched(doc: y.Doc) -> bool {
+    doc.encode_state_vector().view_of() == [0]
+        && doc.store.pending_structs.is_none()
+        && doc.store.pending_deletes.is_none()
+}
+
+test "a new document takes ten million structs and elements" {
+    assert Doc.new(9, 0).decode_cap == 10000000
+}
+
+test "an update of more structs than the cap is refused and changes nothing" {
+    // Client 5: three GC structs of one unit.
+    let update: [u8; 11] = [1, 3, 5, 0, 0, 1, 0, 1, 0, 1, 0]
+    let doc = Doc.new(9, 0)
+    assert !under_cap(mut doc, 2, update)
+    assert untouched(doc)
+    assert under_cap(mut doc, 3, update)
+}
+
+test "every value an item holds counts, however deeply it is nested" {
+    // Client 5: one struct in the root `a` of three values, `null`, `[null, null]` and `null`.
+    let update: [u8; 16] = [1, 1, 5, 0, 8, 1, 1, 97, 3, 126, 117, 2, 126, 126, 126, 0]
+    let doc = Doc.new(9, 0)
+    // One struct and five values.
+    assert !under_cap(mut doc, 5, update)
+    assert untouched(doc)
+    assert under_cap(mut doc, 6, update)
+}
+
+test "delete ranges count, and an update over the cap in them applies none of its structs" {
+    // Client 5: one null in the root `a`, deleted by two ranges that name the same unit.
+    let update: [u8; 17] = [1, 1, 5, 0, 8, 1, 1, 97, 1, 126, 1, 5, 2, 0, 1, 0, 1]
+    let doc = Doc.new(9, 0)
+    // One struct, one value and two ranges.
+    assert !under_cap(mut doc, 3, update)
+    assert untouched(doc)
+    assert under_cap(mut doc, 4, update)
+}
+
+// Yjs applies what it read before the bytes ran out, and so does the port: only the cap is all or
+// nothing.
+test "a delete set cut short still leaves the structs applied" {
+    let doc = Doc.new(9, 0)
+    assert !under_cap(mut doc, DEFAULT_DECODE_CAP, [1, 1, 5, 0, 8, 1, 1, 97, 1, 126, 1, 5])
+    assert doc.encode_state_vector().view_of() == [1, 5, 1]
+}

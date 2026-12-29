@@ -11,6 +11,10 @@ function name(step: Step): string {
       return `state vector of doc ${step.doc}`
     case 'updateV1':
       return `v1 update of doc ${step.doc}`
+    case 'reportV2':
+      return 'report v2 updates'
+    case 'updateV2':
+      return `v2 update of doc ${step.doc}`
     case 'echo':
       return 'echo'
     case 'toJson':
@@ -26,13 +30,13 @@ function name(step: Step): string {
     case 'nestedRead':
       return `nestedRead ${inspect(step.at, { breakLength: Infinity })} of doc ${step.doc}`
     case 'deliver':
-      return `delivery of ${step.count} updates to doc ${step.to}`
+      return `delivery of ${step.count} ${step.v2 ? 'v2 ' : ''}updates to doc ${step.to}`
     case 'apply':
       return `update applied to doc ${step.doc}`
     case 'redeliver':
-      return `redelivery to doc ${step.to} of update ${step.at}`
+      return `redelivery to doc ${step.to} of ${step.v2 ? 'v2 ' : ''}update ${step.at}`
     case 'sync':
-      return `sync from doc ${step.from} to doc ${step.to}`
+      return `${step.v2 ? 'v2 ' : ''}sync from doc ${step.from} to doc ${step.to}`
     case 'transact':
       return `updates of a transaction on doc ${step.doc}`
     case 'mapGet':

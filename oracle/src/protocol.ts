@@ -32,6 +32,11 @@ const OP = {
   textByteOffset: 34,
   textUtf16Index: 35,
   nestedRead: 36,
+  reportV2: 37,
+  updateV2: 38,
+  deliverV2: 39,
+  redeliverV2: 40,
+  syncV2: 41,
   newAwareness: 64,
   awarenessSetTime: 65,
   awarenessTick: 66,
@@ -243,8 +248,11 @@ class Writer {
   step(step: Step) {
     // A document with options has an opcode of its own.
     const options = step.op === 'newDoc' && (step.gc !== undefined || step.gcFilter !== undefined)
-    this.u8(options ? OP.newDocWith : OP[step.op])
+    const v2 = (step.op === 'deliver' || step.op === 'redeliver' || step.op === 'sync') && step.v2
+    this.u8(options ? OP.newDocWith : v2 ? OP[`${step.op}V2`] : OP[step.op])
     switch (step.op) {
+      case 'reportV2':
+        break
       case 'newDoc':
         this.u64(BigInt(step.clientID))
         this.u64(BigInt(step.seed ?? 0))
@@ -256,6 +264,7 @@ class Writer {
         break
       case 'stateVector':
       case 'updateV1':
+      case 'updateV2':
         this.u32(step.doc)
         break
       case 'echo':

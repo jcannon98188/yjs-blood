@@ -93,7 +93,7 @@ priv fn note_event(mut watch: Watch, mut doc: y.Doc, event: y.Event) {
         }
         .UpdateV2 => {
             record.push(string_wire("updateV2"))
-            record.push(.Binary(doc.v2_update()))
+            record.push(.Binary(doc.update_v2()))
         }
         .AfterAllTransactions => record.push(string_wire("afterAllTransactions")),
     }

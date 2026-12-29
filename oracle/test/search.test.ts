@@ -4,13 +4,14 @@ import { mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { before, test } from 'node:test'
+import * as fc from 'fast-check'
 import { buildPort, type Port } from '../src/port.ts'
 import { formatScript, parseScript } from '../src/saved.ts'
 import type { Script } from '../src/script.ts'
 import { faultsOf, save, search } from '../src/search.ts'
 
 // A seed whose first failures shrink all the way: a script of several peers does not.
-const SEARCH = { seed: 53, count: 100 }
+const SEARCH = { seed: 10, count: 100 }
 
 let real: Port
 
@@ -62,6 +63,29 @@ test('a script that stops the port shrinks too, and only the guilty one is blame
     { op: 'transact', doc: 0, ops: [{ op: 'delete', map: 'm', key: 'a' }] },
   ])
   assert.deepStrictEqual(found.fault, { kind: 'failed', lines: ['boom'] })
+})
+
+test('shrinking keeps the clash that lets a twin write', async () => {
+  const write = { op: 'set' as const, map: 'm', key: 'a', value: 1 }
+  const script: Script = [
+    { op: 'newDoc', clientID: 1 },
+    { op: 'newDoc', clientID: 1, twin: true },
+    { op: 'transact', doc: 0, ops: [write] },
+    { op: 'redeliver', to: 1, at: 0 },
+    { op: 'transact', doc: 1, ops: [write] },
+  ]
+  // Wrong wherever the twin writes.
+  const wrong: Port = (scripts) =>
+    real(scripts).map((results, i) =>
+      results.map((result, at) => {
+        const step = scripts[i][at]
+        const writes = step.op === 'transact' && step.doc === 1 && step.ops.length > 0
+        return writes ? { kind: 'value' as const, value: [] } : result
+      }),
+    )
+  const { found } = await search([{ target: 'native', port: wrong }], { seed: 1, count: 1 }, fc.constant(script))
+  assert.ok(found?.fault, 'the smallest script no longer fails')
+  assert.deepStrictEqual(found.script, script)
 })
 
 test('nothing is found where the port agrees with Yjs', async () => {

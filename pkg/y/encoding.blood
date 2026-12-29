@@ -175,7 +175,7 @@ priv fn write_content(mut e: UpdateEncoder, content: Content, holds: Option<Type
         // One unit, so there is never an offset into it.
         .Binary(bytes) => e.write_binary(bytes),
         // An offset inside a surrogate pair writes U+FFFD and leaves the document as it is.
-        .String(units) => e.write_string(str_of(units.view_of()[offset..units.len()])),
+        .String(units) => e.write_units(units.view_of()[offset..units.len()]),
         .Deleted => e.write_len(len - offset),
         .Type(_) => {
             let .Some(kind) = holds else { assert false }
@@ -269,20 +269,29 @@ pub fn Doc.encode_state_vector(doc: y.Doc) -> Vec<u8> {
 /// is that of an empty document, so it gives the whole document. What the document holds as pending
 /// is included, so a peer that has what this one still waits for can use it.
 pub fn Doc.encode_state_as_update(doc: y.Doc, state_vector: [u8]) -> Vec<u8> fails { y.Malformed } {
+    state_as_update(doc, state_vector, false)?
+}
+
+/// `encode_state_as_update` in the v2 format. The state vector is the same in both formats.
+pub fn Doc.encode_state_as_update_v2(doc: y.Doc, state_vector: [u8]) -> Vec<u8> fails { y.Malformed } {
+    state_as_update(doc, state_vector, true)?
+}
+
+priv fn state_as_update(doc: y.Doc, state_vector: [u8], v2: bool) -> Vec<u8> fails { y.Malformed } {
     let decoded = try decode_state_vector(state_vector)
     let .Ok(seen) = move decoded else { fail y.Malformed {} }
     let since: Vec<u64> = []
     for client in doc.store.clients {
         since.push(seen.get_cloned(client.id) ?? 0)
     }
-    let e = update_encoder(false)
+    let e = update_encoder(v2)
     write_structs(mut e, doc.store, since)
     write_delete_set(mut e, deletes_in(doc.store))
     let own = e.into_bytes()
     if doc.store.pending_structs.is_none() && doc.store.pending_deletes.is_none() {
         return own
     }
-    let added = try with_pending(doc.store, own, seen)
+    let added = try with_pending(doc.store, own, seen, v2)
     let .Ok(update) = move added else { fail y.Malformed {} }
     update
 }
@@ -292,8 +301,9 @@ priv fn with_pending(
     store: Store,
     own: Vec<u8>,
     seen: std.BTreeMap<u64, u64>,
+    v2: bool,
 ) -> Vec<u8> fails { lib0.Malformed } {
-    let updates: Vec<Update> = [decode_update(own.view_of(), false)?]
+    let updates: Vec<Update> = [decode_update(own.view_of(), v2)?]
     if store.pending_deletes is .Some(pending) {
         updates.push(decode_update(pending.view_of(), true)?)
     }
@@ -301,5 +311,5 @@ priv fn with_pending(
         updates.push(diff_update(decode_update(pending.update.view_of(), true)?, seen))
     }
     let merged = merge_updates(move updates)
-    encode_merged(move merged, false)
+    encode_merged(move merged, v2)
 }

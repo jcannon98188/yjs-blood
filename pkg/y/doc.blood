@@ -1,10 +1,16 @@
 namespace y
 
+/// The structs and elements one update may decode to, unless the app says otherwise.
+pub const DEFAULT_DECODE_CAP: u64 = 10000000
+
 /// A shared document.
 pub struct Doc {
     pub client_id: u64
     /// Whether cleanup drops the content of what was deleted. Snapshots need it off.
     pub gc: bool
+    /// The structs, values and delete ranges one update may decode to. An update that holds more
+    /// is refused and changes nothing.
+    pub decode_cap: u64
     /// Supplies what Yjs would draw at random later.
     priv seed: u64
     priv store: Store
@@ -18,9 +24,8 @@ pub struct Doc {
     /// What the observer reads while it runs.
     priv reporting: Pending
     priv update: Vec<u8>
-    /// Whether `update_v2` answers, and its answer once the store has moved on.
-    priv in_update_v2: bool
-    priv update_v2: Option<Vec<u8>>
+    priv reported: Option<Reported>
+    priv update_v2: Vec<u8>
 }
 
 /// The app chooses the client ID, at most 2^53 - 1, and a seed: the library draws no randomness.
@@ -28,6 +33,7 @@ pub fn Doc.new(client_id: u64, seed: u64) -> Doc {
     Doc {
         client_id,
         gc: true,
+        decode_cap: DEFAULT_DECODE_CAP,
         seed,
         store: new_store(),
         current: empty_pending(),
@@ -36,7 +42,7 @@ pub fn Doc.new(client_id: u64, seed: u64) -> Doc {
         open: false,
         reporting: empty_pending(),
         update: [],
-        in_update_v2: false,
-        update_v2: .None,
+        reported: .None,
+        update_v2: [],
     }
 }

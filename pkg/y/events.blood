@@ -20,7 +20,7 @@ pub enum Event {
     AfterTransactionCleanup
     /// The transaction changed the document: `doc.update_v1()` holds the change.
     Update
-    /// The same, with `doc.v2_update()`.
+    /// The same change in the v2 format, told after `Update`: `doc.update_v2()` holds it.
     UpdateV2
     /// Every queued transaction has been reported.
     AfterAllTransactions
