@@ -61,13 +61,11 @@ test "a struct that names a later struct of its own client as a neighbour is ref
 }
 
 // Later tickets add these.
-test "collected structs, gaps, strings and nested parents are refused" {
+test "collected structs, gaps and nested parents are refused" {
     // A GC struct.
     assert fresh([1, 1, 5, 0, 0, 1, 0]) == REFUSED
     // A Skip struct.
     assert fresh([1, 1, 5, 0, 10, 1, 0]) == REFUSED
-    // Text content.
-    assert fresh([1, 1, 5, 0, 4, 1, 1, 97, 1, 120, 0]) == REFUSED
     // A parent named by ID.
     assert fresh([1, 1, 5, 0, 8, 0, 1, 0, 1, 126, 0]) == REFUSED
 }

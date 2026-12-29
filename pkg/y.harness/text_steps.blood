@@ -1,0 +1,94 @@
+// The steps that write and read texts. Their opcodes start at 32.
+//
+// operation = INSERT text:string, index:u64, string:string | DELETE text:string, index:u64, length:u64
+namespace y.harness
+
+const TEXT_INSERT: u8 = 32
+const TEXT_DELETE: u8 = 33
+
+enum TextOperation {
+    Insert { text: str, index: u64, string: str }
+    Delete { text: str, index: u64, length: u64 }
+}
+
+priv fn read_text_operation(mut r: std.bytes.Reader, op: u8) -> TextOperation fails { BadRequest } {
+    if op == TEXT_INSERT {
+        let text = read_str(mut r)?
+        let index = read_u64(mut r)?
+        let string = read_str(mut r)?
+        .Insert { text, index, string }
+    } else if op == TEXT_DELETE {
+        let text = read_str(mut r)?
+        let index = read_u64(mut r)?
+        let length = read_u64(mut r)?
+        .Delete { text, index, length }
+    } else {
+        fail BadRequest {}
+    }
+}
+
+priv fn apply_text(mut tx: y.Txn, operation: TextOperation) fails { ScriptFailed } {
+    match operation {
+        .Insert { text, index, string } => {
+            let handle = text_in(mut tx, text)?
+            handle.insert(mut tx, index, string) catch {
+                y.LengthExceeded {} => fail ScriptFailed {}
+            }
+        }
+        .Delete { text, index, length } => {
+            let handle = text_in(mut tx, text)?
+            handle.delete(mut tx, index, length) catch {
+                y.LengthExceeded {} => fail ScriptFailed {}
+            }
+        }
+    }
+}
+
+priv fn text_in(mut tx: y.Txn, name: str) -> y.Text fails { ScriptFailed } {
+    tx.text(name) catch {
+        y.TypeMismatch {} => fail ScriptFailed {}
+    }
+}
+
+// The reads. Each answers an error where the name is another kind of type.
+
+priv fn text_len_step(mut r: std.bytes.Reader, mut doc: y.Doc, mut response: std.bytes.Bytes) fails { BadRequest } {
+    let name = read_str(mut r)?
+    match try doc.text(name) {
+        .Ok(text) => push_value_result(mut response, .Number(text.len(doc).to_f64().to_bits())),
+        .Err(_) => response.push_byte(ERROR),
+    }
+}
+
+priv fn text_to_string_step(mut r: std.bytes.Reader, mut doc: y.Doc, mut response: std.bytes.Bytes) fails { BadRequest } {
+    let name = read_str(mut r)?
+    match try doc.text(name) {
+        .Ok(text) => push_value_result(mut response, string_wire(text.to_str(doc))),
+        .Err(_) => response.push_byte(ERROR),
+    }
+}
+
+priv fn text_byte_offset_step(mut r: std.bytes.Reader, mut doc: y.Doc, mut response: std.bytes.Bytes) fails { BadRequest } {
+    let name = read_str(mut r)?
+    let index = read_u64(mut r)?
+    match try doc.text(name) {
+        .Ok(text) => push_value_result(mut response, count_wire(text.byte_offset(doc, index))),
+        .Err(_) => response.push_byte(ERROR),
+    }
+}
+
+priv fn text_utf16_index_step(mut r: std.bytes.Reader, mut doc: y.Doc, mut response: std.bytes.Bytes) fails { BadRequest } {
+    let name = read_str(mut r)?
+    let byte = read_u64(mut r)?
+    match try doc.text(name) {
+        .Ok(text) => push_value_result(mut response, count_wire(text.utf16_index(doc, byte))),
+        .Err(_) => response.push_byte(ERROR),
+    }
+}
+
+priv fn count_wire(count: Option<u64>) -> Wire {
+    match count {
+        .Some(n) => .Number(n.to_f64().to_bits()),
+        .None => .Undefined,
+    }
+}
