@@ -1,9 +1,8 @@
 // The observer steps on Yjs, whose own events, `observe` and `observeDeep` say what is reported.
 // `pkg/y.harness/observe_steps.blood` is the other end and documents the records.
 import * as Y from 'yjs'
+import { kindIndex, type Shared } from './kinds.ts'
 import type { Place, Value } from './script.ts'
-
-export type Shared = Y.Array<unknown> | Y.Map<unknown> | Y.Text
 
 /** What the runner does for the observer: the reads it shares with the other steps. */
 export type Reads = {
@@ -21,9 +20,8 @@ export function observerOracle(docs: Y.Doc[], reads: Reads) {
   // The document of the call running now that takes an observer on the port.
   let observed: Y.Doc | undefined
   const text = (s: string) => reads.wellFormed(s) as string
-  const kind = (type: unknown) => (type instanceof Y.Array ? 0 : type instanceof Y.Map ? 1 : 2)
   const element = (value: unknown): Value =>
-    value instanceof Y.AbstractType ? ['type', kind(value)] : ['value', reads.wellFormed(value) as Value]
+    value instanceof Y.AbstractType ? ['type', kindIndex(value)] : ['value', reads.wellFormed(value) as Value]
   const path = (event: AnyEvent): Value => event.path.map((step) => (typeof step === 'string' ? text(step) : step))
 
   const rootOf = (type: AnyType): AnyType => {
@@ -32,22 +30,33 @@ export function observerOracle(docs: Y.Doc[], reads: Reads) {
     return at
   }
 
-  const changes = (event: AnyEvent): Value => {
-    if (event.target instanceof Y.Map) {
-      return [...event.keys].map(([key, { action, oldValue }]) =>
-        action === 'add' ? [text(key), action] : [text(key), action, element(oldValue)],
-      )
-    }
-    if (!(event.target instanceof Y.Array)) return null
-    const content = (items: Set<Y.Item>) => [...items].flatMap((item) => item.content.getContent()).map(element)
-    const delta = event.changes.delta.map((step): Value =>
+  const keys = (event: AnyEvent): Value =>
+    [...event.keys].map(([key, { action, oldValue }]) =>
+      action === 'add' ? [text(key), action] : [text(key), action, element(oldValue)],
+    )
+  const steps = (event: AnyEvent): Value =>
+    event.changes.delta.map((step): Value =>
       step.insert !== undefined
         ? ['insert', (step.insert as unknown[]).map(element)]
         : step.retain !== undefined
           ? ['retain', step.retain]
           : ['delete', step.delete!],
     )
-    return [delta, content(event.changes.added), content(event.changes.deleted)]
+
+  const changes = (event: AnyEvent): Value => {
+    if (event.target instanceof Y.Map || event.target instanceof Y.XmlText) return keys(event)
+    if (event.target instanceof Y.XmlFragment) {
+      // Declared private, and read by every editor binding.
+      const { childListChanged, attributesChanged } = event as any
+      // Asking for the delta of a type whose children did not change walks them for nothing.
+      const delta = childListChanged ? steps(event) : []
+      return event.target instanceof Y.XmlElement
+        ? [childListChanged, delta, [...(attributesChanged as Set<string>)].map(text), keys(event)]
+        : [childListChanged, delta]
+    }
+    if (!(event.target instanceof Y.Array)) return null
+    const content = (items: Set<Y.Item>) => [...items].flatMap((item) => item.content.getContent()).map(element)
+    return [steps(event), content(event.changes.added), content(event.changes.deleted)]
   }
 
   function attach(doc: Y.Doc, watch: Watch) {
@@ -63,7 +72,7 @@ export function observerOracle(docs: Y.Doc[], reads: Reads) {
     doc.on('beforeTransaction', (transaction) => note('beforeTransaction', transaction.local))
     doc.on('beforeObserverCalls', (transaction) => {
       const direct = (event: AnyEvent) => {
-        const record: Value[] = ['changed', null, null, kind(event.target), null, changes(event)]
+        const record: Value[] = ['changed', null, null, kindIndex(event.target), null, changes(event)]
         watch.log.push(record)
         records.set(event.target, { root: null, path: null, within: [], record })
       }

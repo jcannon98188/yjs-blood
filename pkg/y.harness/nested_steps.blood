@@ -8,7 +8,8 @@
 //           | INSERT_COPY array:string, index:u64, source
 //           | PUSH_COPY array:string, source
 //           | SET_COPY map:string, key:string, source
-// kind      = 0 array | 1 map | 2 text
+// kind      = 0 array | 1 map | 2 text | 3 XML fragment | 4 XML element | 5 XML text | 6 XML hook.
+//             INSERT_TYPE, PUSH_TYPE and SET_TYPE follow 4 and 6 with name:string
 // place     = root:kind, name:string, count:u32, segment*
 // segment   = 0, index:u64 | 1, key:string
 // source    = doc:u32, place
@@ -45,9 +46,9 @@ struct Source {
 }
 
 enum NestedOperation {
-    InsertType { array: str, index: u64, kind: u8 }
-    PushType { array: str, kind: u8 }
-    SetType { map: str, key: str, kind: u8 }
+    InsertType { array: str, index: u64, made: NewType }
+    PushType { array: str, made: NewType }
+    SetType { map: str, key: str, made: NewType }
     InsertCopy { array: str, index: u64, source: Source }
     PushCopy { array: str, source: Source }
     SetCopy { map: str, key: str, source: Source }
@@ -55,7 +56,7 @@ enum NestedOperation {
 
 priv fn read_kind(mut r: std.bytes.Reader) -> u8 fails { BadRequest } {
     let kind = read_u8(mut r)?
-    if kind > TEXT_KIND {
+    if kind > XML_HOOK_KIND {
         fail BadRequest {}
     }
     kind
@@ -88,14 +89,14 @@ priv fn read_nested_operation(mut r: std.bytes.Reader, op: u8) -> NestedOperatio
     if op == INSERT_TYPE {
         let array = read_str(mut r)?
         let index = read_u64(mut r)?
-        .InsertType { array, index, kind: read_kind(mut r)? }
+        .InsertType { array, index, made: read_new_type(mut r)? }
     } else if op == PUSH_TYPE {
         let array = read_str(mut r)?
-        .PushType { array, kind: read_kind(mut r)? }
+        .PushType { array, made: read_new_type(mut r)? }
     } else if op == SET_TYPE {
         let map = read_str(mut r)?
         let key = read_str(mut r)?
-        .SetType { map, key, kind: read_kind(mut r)? }
+        .SetType { map, key, made: read_new_type(mut r)? }
     } else if op == INSERT_COPY {
         let array = read_str(mut r)?
         let index = read_u64(mut r)?
@@ -125,6 +126,22 @@ priv fn walk(doc: y.Doc, root: y.Shared, path: Vec<Segment>) -> y.Shared fails {
                 .Key(key) => m.get_shared(doc, key),
                 .Index(_) => .None,
             },
+            .XmlFragment(f) => match segment {
+                .Index(i) => shared_child(f.get(doc, i)),
+                .Key(_) => .None,
+            },
+            .XmlElement(e) => match segment {
+                .Index(i) => shared_child(e.get(doc, i)),
+                .Key(key) => e.attributes().get_shared(doc, key),
+            },
+            .XmlText(t) => match segment {
+                .Key(key) => t.attributes().get_shared(doc, key),
+                .Index(_) => .None,
+            },
+            .XmlHook(h) => match segment {
+                .Key(key) => h.as_map().get_shared(doc, key),
+                .Index(_) => .None,
+            },
             .Text(_) => .None,
         }
         let .Some(found) = next else { fail ScriptFailed {} }
@@ -133,14 +150,20 @@ priv fn walk(doc: y.Doc, root: y.Shared, path: Vec<Segment>) -> y.Shared fails {
     at
 }
 
+priv fn shared_child(child: Option<y.Element>) -> Option<y.Shared> {
+    if child is .Some(found) && found is .Shared(shared) { .Some(shared) } else { .None }
+}
+
 /// The type at a place in the open transaction's document.
 priv fn place_in(mut tx: y.Txn, place: Place) -> y.Shared fails { ScriptFailed } {
     let root: y.Shared = if place.kind == ARRAY_KIND {
         .Array(array_in(mut tx, place.name, .None)?)
     } else if place.kind == MAP_KIND {
         .Map(map_in(mut tx, place.name, .None)?)
-    } else {
+    } else if place.kind == TEXT_KIND {
         .Text(text_in(mut tx, place.name, .None)?)
+    } else {
+        xml_root_in(mut tx, place)?
     }
     walk(tx.doc(), root, place.path)?
 }
@@ -157,13 +180,59 @@ priv fn place_of(mut doc: y.Doc, place: Place) -> y.Shared fails { ScriptFailed 
             .Ok(m) => .Map(m),
             .Err(_) => fail ScriptFailed {},
         }
-    } else {
+    } else if place.kind == TEXT_KIND {
         match try doc.text(place.name) {
             .Ok(t) => .Text(t),
             .Err(_) => fail ScriptFailed {},
         }
+    } else {
+        xml_root(mut doc, place)?
     }
     walk(doc, root, place.path)?
+}
+
+/// `xml_root` in the open transaction.
+priv fn xml_root_in(mut tx: y.Txn, place: Place) -> y.Shared fails { ScriptFailed } {
+    if place.kind == XML_FRAGMENT_KIND {
+        match try tx.xml_fragment(place.name) {
+            .Ok(f) => .XmlFragment(f),
+            .Err(_) => fail ScriptFailed {},
+        }
+    } else if place.kind == XML_ELEMENT_KIND {
+        match try tx.xml_element(place.name) {
+            .Ok(e) => .XmlElement(e),
+            .Err(_) => fail ScriptFailed {},
+        }
+    } else if place.kind == XML_TEXT_KIND {
+        match try tx.xml_text(place.name) {
+            .Ok(t) => .XmlText(t),
+            .Err(_) => fail ScriptFailed {},
+        }
+    } else {
+        fail ScriptFailed {}
+    }
+}
+
+/// A hook cannot be a root.
+priv fn xml_root(mut doc: y.Doc, place: Place) -> y.Shared fails { ScriptFailed } {
+    if place.kind == XML_FRAGMENT_KIND {
+        match try doc.xml_fragment(place.name) {
+            .Ok(f) => .XmlFragment(f),
+            .Err(_) => fail ScriptFailed {},
+        }
+    } else if place.kind == XML_ELEMENT_KIND {
+        match try doc.xml_element(place.name) {
+            .Ok(e) => .XmlElement(e),
+            .Err(_) => fail ScriptFailed {},
+        }
+    } else if place.kind == XML_TEXT_KIND {
+        match try doc.xml_text(place.name) {
+            .Ok(t) => .XmlText(t),
+            .Err(_) => fail ScriptFailed {},
+        }
+    } else {
+        fail ScriptFailed {}
+    }
 }
 
 /// `current` is the index of the open transaction's document, whose place in `docs` is empty.
@@ -175,41 +244,15 @@ priv fn apply_nested_operation(
     current: u64,
 ) fails { ScriptFailed } {
     match operation {
-        .InsertType { array, index, kind } => {
+        .InsertType { array, index, made } => {
             let handle = array_in(mut tx, array, target)?
-            let written: Option<()> = try {
-                if kind == ARRAY_KIND {
-                    let _new = handle.insert_array(mut tx, index)?
-                } else if kind == MAP_KIND {
-                    let _new = handle.insert_map(mut tx, index)?
-                } else {
-                    let _new = handle.insert_text(mut tx, index)?
-                }
-            }
+            let written: Option<()> = try insert_new(mut tx, handle, index, made)
             if written.is_none() {
                 fail ScriptFailed {}
             }
         }
-        .PushType { array, kind } => {
-            let handle = array_in(mut tx, array, target)?
-            if kind == ARRAY_KIND {
-                let _new = handle.push_array(mut tx)
-            } else if kind == MAP_KIND {
-                let _new = handle.push_map(mut tx)
-            } else {
-                let _new = handle.push_text(mut tx)
-            }
-        }
-        .SetType { map, key, kind } => {
-            let handle = map_in(mut tx, map, target)?
-            if kind == ARRAY_KIND {
-                let _new = handle.set_array(mut tx, key)
-            } else if kind == MAP_KIND {
-                let _new = handle.set_map(mut tx, key)
-            } else {
-                let _new = handle.set_text(mut tx, key)
-            }
-        }
+        .PushType { array, made } => push_new(mut tx, array_in(mut tx, array, target)?, made),
+        .SetType { map, key, made } => set_new(mut tx, map_in(mut tx, map, target)?, key, made),
         .InsertCopy { array, index, source } => {
             let handle = array_in(mut tx, array, target)?
             if source.doc == current {
@@ -270,6 +313,60 @@ priv fn apply_nested_operation(
     }
 }
 
+priv fn insert_new(mut tx: y.Txn, handle: y.Array, index: u64, made: NewType) fails { y.LengthExceeded } {
+    if made.kind == ARRAY_KIND {
+        let _new = handle.insert_array(mut tx, index)?
+    } else if made.kind == MAP_KIND {
+        let _new = handle.insert_map(mut tx, index)?
+    } else if made.kind == TEXT_KIND {
+        let _new = handle.insert_text(mut tx, index)?
+    } else if made.kind == XML_FRAGMENT_KIND {
+        let _new = handle.insert_xml_fragment(mut tx, index)?
+    } else if made.kind == XML_ELEMENT_KIND {
+        let _new = handle.insert_xml_element(mut tx, index, made.name)?
+    } else if made.kind == XML_TEXT_KIND {
+        let _new = handle.insert_xml_text(mut tx, index)?
+    } else {
+        let _new = handle.insert_xml_hook(mut tx, index, made.name)?
+    }
+}
+
+priv fn push_new(mut tx: y.Txn, handle: y.Array, made: NewType) {
+    if made.kind == ARRAY_KIND {
+        let _new = handle.push_array(mut tx)
+    } else if made.kind == MAP_KIND {
+        let _new = handle.push_map(mut tx)
+    } else if made.kind == TEXT_KIND {
+        let _new = handle.push_text(mut tx)
+    } else if made.kind == XML_FRAGMENT_KIND {
+        let _new = handle.push_xml_fragment(mut tx)
+    } else if made.kind == XML_ELEMENT_KIND {
+        let _new = handle.push_xml_element(mut tx, made.name)
+    } else if made.kind == XML_TEXT_KIND {
+        let _new = handle.push_xml_text(mut tx)
+    } else {
+        let _new = handle.push_xml_hook(mut tx, made.name)
+    }
+}
+
+priv fn set_new(mut tx: y.Txn, handle: y.Map, key: str, made: NewType) {
+    if made.kind == ARRAY_KIND {
+        let _new = handle.set_array(mut tx, key)
+    } else if made.kind == MAP_KIND {
+        let _new = handle.set_map(mut tx, key)
+    } else if made.kind == TEXT_KIND {
+        let _new = handle.set_text(mut tx, key)
+    } else if made.kind == XML_FRAGMENT_KIND {
+        let _new = handle.set_xml_fragment(mut tx, key)
+    } else if made.kind == XML_ELEMENT_KIND {
+        let _new = handle.set_xml_element(mut tx, key, made.name)
+    } else if made.kind == XML_TEXT_KIND {
+        let _new = handle.set_xml_text(mut tx, key)
+    } else {
+        let _new = handle.set_xml_hook(mut tx, key, made.name)
+    }
+}
+
 /// The kind of the type at a place and its value, as a two-element array.
 priv fn nested_read_step(mut r: std.bytes.Reader, mut doc: y.Doc, mut response: std.bytes.Bytes) fails { BadRequest } {
     let place = read_place(mut r)?
@@ -278,11 +375,7 @@ priv fn nested_read_step(mut r: std.bytes.Reader, mut doc: y.Doc, mut response: 
         response.push_byte(ERROR)
         return
     }
-    let kind = match shared {
-        .Array(_) => ARRAY_KIND,
-        .Map(_) => MAP_KIND,
-        .Text(_) => TEXT_KIND,
-    }
+    let kind = kind_of(shared)
     match try shared.to_value(doc) {
         .Ok(value) => push_value_result(mut response, .Array([.Number(kind.to_f64().to_bits()), value_wire(value)])),
         .Err(_) => response.push_byte(ERROR),

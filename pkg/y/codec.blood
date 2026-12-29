@@ -106,17 +106,24 @@ fn UpdateEncoder.write_nested_parent(mut e: UpdateEncoder, id: Id) {
     e.write_left_id(id)
 }
 
-fn UpdateEncoder.write_type(mut e: UpdateEncoder, kind: TypeKind) {
+fn UpdateEncoder.write_type(mut e: UpdateEncoder, kind: TypeKind, tag: str) {
     let type_ref = match kind {
         .Array => ARRAY_TYPE,
         .Map => MAP_TYPE,
         .Text => TEXT_TYPE,
+        .XmlElement => XML_ELEMENT_TYPE,
+        .XmlFragment => XML_FRAGMENT_TYPE,
+        .XmlHook => XML_HOOK_TYPE,
+        .XmlText => XML_TEXT_TYPE,
         .Unfetched => assert false,
     }
     if e.v2 {
         e.type_ref.write(type_ref)
     } else {
         e.rest.write_var_uint(type_ref)
+    }
+    if kind == .XmlElement || kind == .XmlHook {
+        e.write_key(tag)
     }
 }
 

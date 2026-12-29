@@ -363,7 +363,9 @@ priv fn integrate_ref(mut doc: y.Doc, move ref: StructRef) fails { lib0.Malforme
         }
     }
     if ref.holds is .Some(kind) {
-        content = .Type(add_type(mut doc.store, "", kind, .Some(Id { client, clock })))
+        let held = add_type(mut doc.store, "", kind, .Some(Id { client, clock }))
+        doc.store.types[held].tag = ref.tag.clone()
+        content = .Type(held)
     }
     integrate(mut doc.store, mut doc.current.deleted, NewItem {
         id: Id { client, clock },

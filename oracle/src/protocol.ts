@@ -39,6 +39,7 @@ const OP = {
   syncV2: 41,
   textToDelta: 42,
   textAttributes: 43,
+  xmlRead: 105,
   relativePosition: 96,
   readPosition: 97,
   newAwareness: 64,
@@ -58,8 +59,8 @@ const OP = {
   events: 91,
 } as const
 const MODIFICATION = { keep: 0, wrap: 1, null: 2, zero: 3, forget: 4 } as const
-const OPERATION = { set: 1, delete: 2, transact: 3, fail: 4, clear: 5, insert: 16, push: 17, unshift: 18, remove: 19, textInsert: 32, textDelete: 33, textFormat: 34, textInsertWith: 35, textEmbed: 36, textApplyDelta: 37, textSetAttribute: 38, textRemoveAttribute: 39, textInsertInto: 40, within: 48, insertType: 49, pushType: 50, setType: 51, insertCopy: 52, pushCopy: 53, setCopy: 54 } as const
-const TYPE_KIND: Record<TypeKind, number> = { array: 0, map: 1, text: 2 }
+const OPERATION = { set: 1, delete: 2, transact: 3, fail: 4, clear: 5, insert: 16, push: 17, unshift: 18, remove: 19, textInsert: 32, textDelete: 33, textFormat: 34, textInsertWith: 35, textEmbed: 36, textApplyDelta: 37, textSetAttribute: 38, textRemoveAttribute: 39, textInsertInto: 40, within: 48, insertType: 49, pushType: 50, setType: 51, insertCopy: 52, pushCopy: 53, setCopy: 54, xmlInsert: 100, xmlPush: 101, xmlDelete: 102, xmlInsertCopy: 103, xmlPushCopy: 104 } as const
+const TYPE_KIND: Record<TypeKind, number> = { array: 0, map: 1, text: 2, fragment: 3, element: 4, xmltext: 5, hook: 6 }
 const KIND = { nothing: 0, bytes: 1, value: 2, error: 3 } as const
 const TAG = {
   undefined: 0,
@@ -161,6 +162,11 @@ class Writer {
         this.string(segment)
       }
     }
+  }
+  /** A new type: its kind and, for an element or a hook, its name. */
+  made(kind: TypeKind, name = '') {
+    this.u8(TYPE_KIND[kind])
+    if (kind === 'element' || kind === 'hook') this.string(name)
   }
   operations(operations: Operation[]) {
     this.u32(operations.length)
@@ -275,16 +281,41 @@ class Writer {
         case 'insertType':
           this.string(operation.array)
           this.position(operation.index)
-          this.u8(TYPE_KIND[operation.type])
+          this.made(operation.type, operation.name)
           break
         case 'pushType':
           this.string(operation.array)
-          this.u8(TYPE_KIND[operation.type])
+          this.made(operation.type, operation.name)
           break
         case 'setType':
           this.string(operation.map)
           this.string(operation.key)
-          this.u8(TYPE_KIND[operation.type])
+          this.made(operation.type, operation.name)
+          break
+        case 'xmlInsert':
+          this.string(operation.fragment)
+          this.position(operation.index)
+          this.made(operation.node, operation.name)
+          break
+        case 'xmlPush':
+          this.string(operation.fragment)
+          this.made(operation.node, operation.name)
+          break
+        case 'xmlDelete':
+          this.string(operation.fragment)
+          this.position(operation.index)
+          this.position(operation.length)
+          break
+        case 'xmlInsertCopy':
+          this.string(operation.fragment)
+          this.position(operation.index)
+          this.u32(operation.from.doc ?? 0)
+          this.place(operation.from)
+          break
+        case 'xmlPushCopy':
+          this.string(operation.fragment)
+          this.u32(operation.from.doc ?? 0)
+          this.place(operation.from)
           break
         case 'insertCopy':
           this.string(operation.array)
@@ -395,6 +426,11 @@ class Writer {
         this.string(step.array)
         this.u64(BigInt.asUintN(64, BigInt(step.start)))
         this.u64(BigInt.asUintN(64, BigInt(step.end)))
+        break
+      case 'xmlRead':
+        this.u32(step.doc)
+        this.place(step.at)
+        this.string(step.selector)
         break
       case 'textLen':
       case 'textToString':
