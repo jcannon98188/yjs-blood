@@ -1,0 +1,113 @@
+// The steps that call the functions on updates without a document. One opcode serves them all: it
+// says which function, the format, the decode cap, the updates given and, for a diff or a state
+// vector, its bytes. What the function refuses is the error result.
+namespace y.harness
+
+const TOOL_MERGE: u8 = 1
+/// From v1 when the step's format is v1, and from v2 when it is v2.
+const TOOL_CONVERT: u8 = 2
+const TOOL_DIFF: u8 = 3
+const TOOL_STATE_VECTOR: u8 = 4
+const TOOL_META: u8 = 5
+const TOOL_OBFUSCATE: u8 = 6
+/// Takes no update, only the state vector.
+const TOOL_DECODE_STATE_VECTOR: u8 = 7
+
+// request = fn:u8, v2:u8, cap:u64, count:u32, (len:u32, u8*)*, len:u32, u8*
+priv fn tool_step(mut r: std.bytes.Reader, mut response: std.bytes.Bytes) fails { BadRequest } {
+    let kind = read_u8(mut r)?
+    let v2 = read_u8(mut r)? != 0
+    let limits = y.Limits { decode_cap: read_u64(mut r)? }
+    let count = read_u32(mut r)?
+    let updates: Vec<Vec<u8>> = []
+    for _ in 0..count {
+        updates.push(read_blob(mut r)?)
+    }
+    let state = read_blob(mut r)?
+    if kind == TOOL_MERGE {
+        let all = updates[0..updates.len()]
+        let merged = if v2 {
+            try y.merge_updates_v2(all, limits)
+        } else {
+            try y.merge_updates(all, limits)
+        }
+        answer_bytes(mut response, move merged)
+    } else if kind == TOOL_DECODE_STATE_VECTOR {
+        match try y.decode_state_vector(state.view_of(), limits) {
+            .Ok(entries) => push_value_result(mut response, clocks_wire(entries)),
+            .Err(_) => response.push_byte(ERROR),
+        }
+    } else {
+        if updates.len() != 1 {
+            fail BadRequest {}
+        }
+        let one = updates[0].view_of()
+        if kind == TOOL_META {
+            let meta = if v2 {
+                try y.parse_update_meta_v2(one, limits)
+            } else {
+                try y.parse_update_meta(one, limits)
+            }
+            match move meta {
+                .Ok(found) => push_value_result(mut response, .Array([clocks_wire(found.from), clocks_wire(found.to)])),
+                .Err(_) => response.push_byte(ERROR),
+            }
+        } else if kind == TOOL_CONVERT {
+            let converted = if v2 {
+                try y.convert_update_v2_to_v1(one, limits)
+            } else {
+                try y.convert_update_v1_to_v2(one, limits)
+            }
+            answer_bytes(mut response, move converted)
+        } else if kind == TOOL_DIFF {
+            let rest = if v2 {
+                try y.diff_update_v2(one, state.view_of(), limits)
+            } else {
+                try y.diff_update(one, state.view_of(), limits)
+            }
+            answer_bytes(mut response, move rest)
+        } else if kind == TOOL_STATE_VECTOR {
+            let vector = if v2 {
+                try y.encode_state_vector_from_update_v2(one, limits)
+            } else {
+                try y.encode_state_vector_from_update(one, limits)
+            }
+            answer_bytes(mut response, move vector)
+        } else if kind == TOOL_OBFUSCATE {
+            let hidden = if v2 {
+                try y.obfuscate_update_v2(one, limits)
+            } else {
+                try y.obfuscate_update(one, limits)
+            }
+            answer_bytes(mut response, move hidden)
+        } else {
+            fail BadRequest {}
+        }
+    }
+}
+
+priv fn answer_bytes(mut response: std.bytes.Bytes, move done: Result<Vec<u8>, y.Malformed>) {
+    match move done {
+        .Ok(bytes) => push_bytes_result(mut response, bytes),
+        .Err(_) => response.push_byte(ERROR),
+    }
+}
+
+/// Each client and clock as a two-element array, in order.
+priv fn clocks_wire(clocks: Vec<y.ClientClock>) -> Wire {
+    let entries: Vec<Wire> = []
+    for entry in clocks {
+        entries.push(.Array([.Number(entry.client.to_f64().to_bits()), .Number(entry.clock.to_f64().to_bits())]))
+    }
+    .Array(entries)
+}
+
+priv fn read_blob(mut r: std.bytes.Reader) -> Vec<u8> fails { BadRequest } {
+    let len = read_u32(mut r)?.to_u64()
+    let .Some(bytes) = r.take(len) else { fail BadRequest {} }
+    let blob: Vec<u8> = []
+    for byte in bytes {
+        blob.push(byte)
+    }
+    blob
+}

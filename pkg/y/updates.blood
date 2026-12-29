@@ -10,11 +10,36 @@ struct Update {
 }
 
 priv fn decode_update(bytes: [u8], v2: bool) -> Update fails { lib0.Malformed } {
+    // Only the document's own bytes are read here, so there is no cap.
+    decode_capped(bytes, v2, std.u64.MAX)?
+}
+
+/// Reads an update of at most `cap` structs, values and delete ranges. Bytes past its end are
+/// ignored, as in Yjs.
+priv fn decode_capped(bytes: [u8], v2: bool, cap: u64) -> Update fails { lib0.Malformed } {
     let r = std.bytes.Reader.new(bytes)
     let d = if v2 { decoder_v2(mut r)? } else { decoder_v1()? }
-    // Only the document's own bytes are read here, so there is no cap.
-    let uncapped = new_budget(std.u64.MAX)
-    let blocks = read_blocks(mut d, mut r, mut uncapped)?
+    let budget = new_budget(cap)
+    let structs = take_blocks(mut d, mut r, mut budget)?
+    let deletes: Vec<Range> = []
+    read_delete_set(mut d, mut r, mut budget, mut deletes)?
+    Update { structs: move structs, deletes: move deletes }
+}
+
+/// An update's structs alone, in the order they are written.
+priv fn decode_structs(bytes: [u8], v2: bool, cap: u64) -> Vec<StructRef> fails { lib0.Malformed } {
+    let r = std.bytes.Reader.new(bytes)
+    let d = if v2 { decoder_v2(mut r)? } else { decoder_v1()? }
+    let budget = new_budget(cap)
+    take_blocks(mut d, mut r, mut budget)?
+}
+
+priv fn take_blocks(
+    mut d: UpdateDecoder,
+    mut r: std.bytes.Reader,
+    mut budget: Budget,
+) -> Vec<StructRef> fails { lib0.Malformed } {
+    let blocks = read_blocks(mut d, mut r, mut budget)?
     blocks.reverse()
     let structs: Vec<StructRef> = []
     while pop_last(mut blocks) is .Some(block) {
@@ -25,9 +50,7 @@ priv fn decode_update(bytes: [u8], v2: bool) -> Update fails { lib0.Malformed } 
             structs.push(move ref)
         }
     }
-    let deletes: Vec<Range> = []
-    read_delete_set(mut d, mut r, mut uncapped, mut deletes)?
-    Update { structs: move structs, deletes: move deletes }
+    structs
 }
 
 /// The structs of one client that are being written, and the blocks already done: a block starts
@@ -114,6 +137,8 @@ struct Head {
     clock: u64
     end: u64
     skip: bool
+    /// A GC struct.
+    gc: bool
 }
 
 priv fn head(sources: Vec<Source>) -> Option<Head> {
@@ -121,7 +146,7 @@ priv fn head(sources: Vec<Source>) -> Option<Head> {
         return .None
     }
     let ref = sources[0].refs[sources[0].refs.len() - 1]
-    .Some(Head { client: ref.id.client, clock: ref.id.clock, end: ref.id.clock + ref.len, skip: ref.skip })
+    .Some(Head { client: ref.id.client, clock: ref.id.clock, end: ref.id.clock + ref.len, skip: ref.skip, gc: ref.content is .Gc })
 }
 
 priv fn take_head(mut sources: Vec<Source>) -> Option<StructRef> {
@@ -129,21 +154,152 @@ priv fn take_head(mut sources: Vec<Source>) -> Option<StructRef> {
     pop_last(mut all[0].refs)
 }
 
-/// Highest client first, then lowest clock. Ties keep their order, and a finished source comes last.
-priv fn source_order(a: Source, b: Source) -> std.Ordering {
-    if a.refs.is_empty() || b.refs.is_empty() {
-        let x: u64 = if a.refs.is_empty() { 1 } else { 0 }
-        let y: u64 = if b.refs.is_empty() { 1 } else { 0 }
-        return x.cmp(y)
+/// Highest client first, then lowest clock. Of a GC struct and an item with one ID, each counts as
+/// before the other, as Yjs's comparator has it, so what the sort does with them is what decides.
+priv fn head_order(a: Head, b: Head) -> std.Ordering {
+    if a.client != b.client {
+        b.client.cmp(a.client)
+    } else if a.clock != b.clock {
+        a.clock.cmp(b.clock)
+    } else if a.gc == b.gc {
+        .Equal
+    } else {
+        .Less
     }
-    let x = a.refs[a.refs.len() - 1].id
-    let y = b.refs[b.refs.len() - 1].id
-    if x.client != y.client { y.client.cmp(x.client) } else { x.clock.cmp(y.clock) }
+}
+
+priv fn before(heads: Vec<Head>, i: u64, j: u64) -> bool {
+    head_order(heads[i], heads[j]) is .Less
+}
+
+/// Drops the finished sources and sorts the rest as Yjs's `Array.sort` call does.
+priv fn sort_sources(mut sources: Vec<Source>) {
+    let heads: Vec<Head> = []
+    let order: Vec<u64> = []
+    let kept: Vec<u64> = []
+    for i in 0..sources.len() {
+        if !sources[i].refs.is_empty() {
+            let ref = sources[i].refs[sources[i].refs.len() - 1]
+            kept.push(i)
+            order.push(heads.len())
+            heads.push(Head {
+                client: ref.id.client,
+                clock: ref.id.clock,
+                end: ref.id.clock + ref.len,
+                skip: ref.skip,
+                gc: ref.content is .Gc,
+            })
+        }
+    }
+    let sorted = loop (i: u64 = 1) {
+        if i >= heads.len() {
+            break true
+        }
+        if before(heads, i, i - 1) {
+            break false
+        }
+        continue(i + 1)
+    }
+    if sorted && heads.len() == sources.len() {
+        return
+    }
+    if !sorted {
+        // The sort of the V8 the oracle runs on, 14.6. Where no GC struct shares an ID with an
+        // item every stable sort gives this order. From 64 sources on V8 does more than is ported
+        // here, so which of two such structs is kept may differ from Yjs there.
+        if heads.len() < 64 {
+            insertion_sort(heads, mut order)
+        } else {
+            merge_sort(heads, mut order)
+        }
+    }
+    let next: Vec<Source> = []
+    let all = sources.items.slice_mut(0, sources.len())
+    for i in order {
+        next.push(Source { refs: std.mem.replace(mut all[kept[i]].refs, []) })
+    }
+    sources = next
+}
+
+/// V8's sort of fewer than 64 elements. From 8 on it first takes the run the array starts with, and
+/// turns it about if it falls; then it puts in each further element by binary search.
+priv fn insertion_sort(heads: Vec<Head>, mut order: Vec<u64>) {
+    let n = order.len()
+    let run: u64 = 1
+    if n >= 8 {
+        let falling = before(heads, order[1], order[0])
+        run = loop (i: u64 = 2) {
+            if i == n || before(heads, order[i], order[i - 1]) != falling {
+                break i
+            }
+            continue(i + 1)
+        }
+        if falling {
+            for i in 0..run / 2 {
+                let other = order[run - 1 - i]
+                order[run - 1 - i] = order[i]
+                order[i] = other
+            }
+        }
+    }
+    for start in run..n {
+        let pivot = order[start]
+        let at = loop (left: u64 = 0, right: u64 = start) {
+            if left >= right {
+                break left
+            }
+            let mid = left + (right - left) / 2
+            if before(heads, pivot, order[mid]) {
+                continue(left, mid)
+            } else {
+                continue(mid + 1, right)
+            }
+        }
+        loop (i: u64 = start) {
+            if i == at {
+                break
+            }
+            order[i] = order[i - 1]
+            continue(i - 1)
+        }
+        order[at] = pivot
+    }
+}
+
+priv fn merge_sort(heads: Vec<Head>, mut order: Vec<u64>) {
+    let n = order.len()
+    loop (width: u64 = 1) {
+        if width >= n {
+            break
+        }
+        let merged: Vec<u64> = []
+        loop (start: u64 = 0) {
+            if start >= n {
+                break
+            }
+            let middle = std.num.min(start + width, n)
+            let end = std.num.min(middle + width, n)
+            loop (i: u64 = start, j: u64 = middle) {
+                if i < middle && !(j < end && before(heads, order[j], order[i])) {
+                    merged.push(order[i])
+                    continue(i + 1, j)
+                } else if j < end {
+                    merged.push(order[j])
+                    continue(i, j + 1)
+                } else {
+                    break
+                }
+            }
+            continue(end)
+        }
+        order = merged
+        continue(width * 2)
+    }
 }
 
 /// One update that holds what all of `updates` hold. Where they leave a gap in a client's structs,
 /// it has a Skip. Neighbouring GC structs are joined where they overlap or meet between sources.
-priv fn merge_updates(move updates: Vec<Update>) -> Update {
+priv fn merge_decoded(move updates: Vec<Update>) -> Update {
     updates.reverse()
     let sources: Vec<Source> = []
     let deletes: Vec<Range> = []
@@ -166,7 +322,7 @@ priv fn merge_updates(move updates: Vec<Update>) -> Update {
     // The struct to be written next: a later one may still extend or cut what it covers.
     let held: Option<StructRef> = .None
     loop () {
-        sources.sort_by(source_order)
+        sort_sources(mut sources)
         let .Some(first) = head(sources) else { break }
         let client = first.client
         let pending = std.mem.replace(mut held, .None)
@@ -208,23 +364,24 @@ priv fn merge_updates(move updates: Vec<Update>) -> Update {
                 } else {
                     let overlap = end - h.clock
                     let last = write
+                    if overlap > 0 && last.skip {
+                        // The other may say more than the Skip.
+                        last.len -= overlap
+                    }
+                    if last.content is .Gc && h.gc {
+                        // Joined, but left in its source, as Yjs leaves it: it may still decide which
+                        // source is read next.
+                        last.len += h.end - h.clock - overlap
+                        held = .Some(move last)
+                        continue
+                    }
                     let .Some(taken) = take_head(mut sources) else { break }
                     let take = taken
-                    if overlap > 0 {
-                        if last.skip {
-                            // The other may say more than the Skip.
-                            last.len -= overlap
-                        } else {
-                            take = slice_struct(move take, overlap)
-                        }
+                    if overlap > 0 && !last.skip {
+                        take = slice_struct(move take, overlap)
                     }
-                    if last.content is .Gc && take.content is .Gc {
-                        last.len += take.len
-                        held = .Some(move last)
-                    } else {
-                        merged.push(move last)
-                        held = .Some(move take)
-                    }
+                    merged.push(move last)
+                    held = .Some(move take)
                 }
             }
         }
@@ -269,7 +426,7 @@ priv fn gap(id: Id, len: u64) -> StructRef {
 }
 
 /// What of `update` a peer at `state` lacks, with all of its delete set.
-priv fn diff_update(move update: Update, state: std.BTreeMap<u64, u64>) -> Update {
+priv fn diff_decoded(move update: Update, state: std.BTreeMap<u64, u64>) -> Update {
     let all = update
     let refs = std.mem.replace(mut all.structs, [])
     refs.reverse()
@@ -304,6 +461,6 @@ priv fn encode_merged(move update: Update, v2: bool) -> Vec<u8> {
 /// `merge_updates` of two v2 updates.
 priv fn merge_v2(a: Vec<u8>, b: Vec<u8>) -> Vec<u8> fails { lib0.Malformed } {
     let both: Vec<Update> = [decode_update(a.view_of(), true)?, decode_update(b.view_of(), true)?]
-    let merged = merge_updates(move both)
+    let merged = merge_decoded(move both)
     encode_merged(move merged, true)
 }

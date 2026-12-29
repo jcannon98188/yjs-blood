@@ -55,10 +55,14 @@ const OP = {
   syncStep1: 80,
   syncUpdate: 81,
   syncRead: 82,
+  tool: 112,
   observe: 90,
   events: 91,
   react: 92,
 } as const
+const TOOL = { merge: 1, convert: 2, diff: 3, stateVector: 4, meta: 5, obfuscate: 6, decodeStateVector: 7 } as const
+/** The document's default, which Yjs has no counterpart of. */
+const DECODE_CAP = 10_000_000n
 const MODIFICATION = { keep: 0, wrap: 1, null: 2, zero: 3, forget: 4 } as const
 const OPERATION = { set: 1, delete: 2, transact: 3, fail: 4, clear: 5, insert: 16, push: 17, unshift: 18, remove: 19, textInsert: 32, textDelete: 33, textFormat: 34, textInsertWith: 35, textEmbed: 36, textApplyDelta: 37, textSetAttribute: 38, textRemoveAttribute: 39, textInsertInto: 40, within: 48, insertType: 49, pushType: 50, setType: 51, insertCopy: 52, pushCopy: 53, setCopy: 54, xmlInsert: 100, xmlPush: 101, xmlDelete: 102, xmlInsertCopy: 103, xmlPushCopy: 104 } as const
 const TYPE_KIND: Record<TypeKind, number> = { array: 0, map: 1, text: 2, fragment: 3, element: 4, xmltext: 5, hook: 6 }
@@ -344,6 +348,15 @@ class Writer {
     this.u8(options ? OP.newDocWith : v2 ? OP[`${step.op}V2`] : OP[step.op])
     switch (step.op) {
       case 'reportV2':
+        break
+      case 'tool':
+        this.u8(TOOL[step.fn])
+        this.u8(step.v2 ? 1 : 0)
+        this.u64(DECODE_CAP)
+        // Still open in a script that has not been run on Yjs.
+        this.u32(step.updates!.length)
+        for (const update of step.updates!) this.bytes(update)
+        this.bytes(step.state!)
         break
       case 'newDoc':
         this.u64(BigInt(step.clientID))
