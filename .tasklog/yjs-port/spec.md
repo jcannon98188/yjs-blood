@@ -403,6 +403,11 @@ The one-hour deep run is not a condition for each milestone. It is run once, on 
 
 - Rejected as malformed: zero-length structs, clocks past 2^53-1, origin neighbours in two different types, a later neighbour from the same client, and nesting deeper than 512.
 
+### Update tools (found in "Tools that work without a document")
+
+- Merging 64 or more updates that hold a collected range and an item under one ID may keep a different one than Yjs, whose result there follows V8's sort (matched below 64 on V8 14.6).
+- Obfuscating takes no option switches (formatting, subdocs, yxml).
+
 ## Out of scope
 
 - A JavaScript package wrapping the wasm build to replace `yjs` in apps.

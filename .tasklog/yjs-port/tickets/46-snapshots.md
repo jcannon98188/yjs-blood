@@ -26,3 +26,5 @@ Milestone 7. Read the spec (`yjs-port/spec`): "Snapshots and relative positions"
 ## Comments
 
 From yjs-port/56: the snapshot decoder needs the same rule as relative positions for numbers above 2^53-1 (refuse them), and the same oracle handling, so the oracle expects the refusal as an intended difference.
+
+From yjs-port/39: the other functions that need no document are in `pkg/y/update_tools.blood`; `snapshot_contains_update` is left to this ticket.
