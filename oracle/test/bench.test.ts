@@ -4,8 +4,9 @@ import { check } from '../src/bench/check.ts'
 import { grows } from '../src/bench/growth.ts'
 import { buildForBench, measure, type Plant } from '../src/bench/measure.ts'
 // Before anything that loads lib0, as it sets the clock.
-import { runOnYjs } from '../src/yjs.ts'
-import { WORKLOADS } from '../src/bench/workloads.ts'
+import { runKeeping, runOnYjs } from '../src/yjs.ts'
+import type * as Y from 'yjs'
+import { emptied, WORKLOADS } from '../src/bench/workloads.ts'
 import type { Step } from '../src/script.ts'
 
 test('growth from N to 4N fails only when it is more than twice Yjs’s', () => {
@@ -54,6 +55,22 @@ test('every text workload of B1 writes what it says, with no transaction failing
     // All but the two that delete leave at least a unit for each of the 100.
     if (!workload.name.includes('delete')) assert.ok(last.value.length >= 100, workload.name)
   }
+})
+
+test('the sync workload reads every kind of message, refusing none, and its empty replay writes nothing', () => {
+  const sync = WORKLOADS.find((workload) => workload.name === 'sync')!
+  const steps = sync.steps(100)
+  const results = runOnYjs(steps)
+  const types = steps.flatMap((step, i) => {
+    const result = results[i]
+    return step.op === 'syncRead' && result.kind === 'value' ? [(result.value as unknown[])[0]] : []
+  })
+  // Both ask and are answered, then the peer's 100 later transactions come one message each.
+  assert.deepEqual(types, [0, 1, 0, 1, ...Array(100).fill(2)])
+
+  const docs: Y.Doc[] = []
+  runKeeping(emptied(steps), docs)
+  assert.ok(docs.every((doc) => doc.store.clients.size === 0))
 })
 
 /** The port alone writes the whole document after every transaction: N of them cost N squared. */
