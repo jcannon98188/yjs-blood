@@ -30,6 +30,15 @@ function floor(quantity: Verdict['quantity'], big: Measured[Verdict['target']]):
   }
 }
 
+/**
+ * The same for Yjs. Its encoding and load are timed inside its process, not taken as the difference of
+ * two runs, so they mean something far sooner: raised to the port's floor, a short one that grew with
+ * the document would read as not having grown at all.
+ */
+function yjsFloor(quantity: Verdict['quantity'], big: Measured[Verdict['target']]): number {
+  return quantity === 'encode' || quantity === 'load' ? 0.01 : floor(quantity, big)
+}
+
 export function check(small: Measured, big: Measured): Verdict[] {
   return TARGET_NAMES.flatMap((target) =>
     QUANTITIES.map((quantity) => ({
@@ -39,6 +48,7 @@ export function check(small: Measured, big: Measured): Verdict[] {
         { small: small[target][quantity], big: big[target][quantity] },
         { small: small.yjs[quantity], big: big.yjs[quantity] },
         floor(quantity, big[target]),
+        yjsFloor(quantity, big[target]),
       ),
     })),
   )

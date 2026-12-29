@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { check } from '../src/bench/check.ts'
 import { grows } from '../src/bench/growth.ts'
-import { buildForBench, measure, type Plant } from '../src/bench/measure.ts'
+import { buildForBench, measure, type Measured, type Plant } from '../src/bench/measure.ts'
 // Before anything that loads lib0, as it sets the clock.
 import { runKeeping, runOnYjs } from '../src/yjs.ts'
 import type * as Y from 'yjs'
@@ -18,6 +18,19 @@ test('growth from N to 4N fails only when it is more than twice Yjs’s', () => 
 test('a time lost in the noise of a subtraction is read as the smallest one that counts', () => {
   const judged = grows({ small: -0.4, big: 3 }, { small: 1, big: 4 }, 2)
   assert.deepEqual(judged, { port: 1.5, yjs: 2, failed: false })
+})
+
+test('Yjs’s short times are not raised to what the port’s are out by', () => {
+  // B1.2 at N and 4N: both sides are linear, and Yjs's encoding and load take well under the port's floors.
+  const at = (encode: number, load: number, yjsEncode: number, yjsLoad: number): Measured => {
+    const port = { apply: 1, encode, load, memory: 1, replay: 1 }
+    return { yjs: { apply: 1, encode: yjsEncode, load: yjsLoad, memory: 1 }, native: port, wasm: port }
+  }
+  const small = at(0.59, 0.666, 0.0558, 0.0757)
+  const failed = (big: Measured) => check(small, big).filter((verdict) => verdict.failed)
+  assert.deepEqual(failed(at(2.29, 2.3, 0.232, 0.247)), [])
+  // A port that grows with the square still fails.
+  assert.equal(failed(at(9.44, 10.7, 0.232, 0.247)).length, 4)
 })
 
 test('Yjs’s memory grows with the document, not with what V8 sets aside for any run', () => {
