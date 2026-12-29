@@ -11,7 +11,7 @@ import type { Script } from '../src/script.ts'
 import { faultsOf, save, search } from '../src/search.ts'
 
 // A seed whose first failures shrink all the way: a script of several peers does not.
-const SEARCH = { seed: 26, count: 100 }
+const SEARCH = { seed: 5, count: 100 }
 
 let real: Port
 
@@ -83,7 +83,7 @@ test('shrinking keeps the clash that lets a twin write', async () => {
         return writes ? { kind: 'value' as const, value: [] } : result
       }),
     )
-  const { found } = await search([{ target: 'native', port: wrong }], { seed: 1, count: 1 }, fc.constant(script))
+  const { found } = await search([{ target: 'native', port: wrong }], { seed: 5, count: 1 }, fc.constant(script))
   assert.ok(found?.fault, 'the smallest script no longer fails')
   assert.deepStrictEqual(found.script, script)
 })

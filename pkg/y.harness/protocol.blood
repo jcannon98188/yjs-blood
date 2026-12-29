@@ -181,6 +181,8 @@ priv fn step(
         text_utf16_index_step(mut r, mut docs[doc], mut response)?
     } else if op >= SYNC_STEP1 && op <= SYNC_READ {
         push_value_result(mut response, sync_message_step(op, mut r, mut docs, filters, peers)?)
+    } else if op >= RELATIVE_POSITION {
+        position_step(op, mut r, mut docs, mut response)?
     } else {
         awareness_step(op, mut r, mut awareness, mut response)?
     }

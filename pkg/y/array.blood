@@ -4,7 +4,7 @@
 namespace y
 
 /// An array in one document. It holds no borrow of the document.
-@derive(Copy)
+@derive(Copy, Eq)
 pub struct Array {
     priv index: u64
 }
