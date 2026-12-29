@@ -2,7 +2,7 @@
 // First, as it sets the clock before lib0 loads.
 import { awarenessOracle } from './awareness.ts'
 import * as Y from 'yjs'
-import type { ArrayOperation, GcFilter, Operation, Pick, Result, Script, Step, TextOperation, Value } from './script.ts'
+import type { ArrayOperation, GcFilter, NestedOperation, Operation, Pick, Place, Result, Script, Source, Step, TextOperation, TypeKind, Value } from './script.ts'
 
 class ScriptFailed extends Error {}
 
@@ -18,11 +18,11 @@ function expected(error: unknown): boolean {
 }
 
 /** Turns a position left open into one in an array or text of `length` units. */
-function resolve(operation: (ArrayOperation | TextOperation) & { pick?: Pick }, length: number) {
+function resolve(operation: (ArrayOperation | TextOperation | NestedOperation) & { pick?: Pick }, length: number) {
   const { pick } = operation
   if (!pick) return
   delete operation.pick
-  if (operation.op === 'insert' || operation.op === 'textInsert') {
+  if (operation.op === 'insert' || operation.op === 'textInsert' || operation.op === 'insertType' || operation.op === 'insertCopy') {
     operation.index = pick.over ? length + 1 + (pick.at % 2) : pick.at % (length + 1)
   } else if (operation.op === 'remove' || operation.op === 'textDelete') {
     const index = pick.at % (length + 1)
@@ -32,31 +32,33 @@ function resolve(operation: (ArrayOperation | TextOperation) & { pick?: Pick }, 
   }
 }
 
-function applyArray(doc: Y.Doc, operation: ArrayOperation) {
-  const array = doc.getArray(operation.array)
-  resolve(operation, array.length)
-  // Yjs moves its search markers before it writes, and leaves them as they are when a call fails part
-  // way, so later positions would be wrong. The port has none to leave.
-  const forget = <T>(call: () => T): T => {
-    try {
-      return call()
-    } catch (error) {
-      ;(array as unknown as { _searchMarker: unknown[] })._searchMarker.length = 0
-      throw error
-    }
+/**
+ * Runs a write on `array`, having filled in its position. Yjs moves its search markers before it writes, and leaves them as they are when a call fails part
+ * way, so later positions would be wrong. The port has none to leave.
+ */
+function forget(array: Y.Array<unknown>, call: () => void) {
+  try {
+    call()
+  } catch (error) {
+    ;(array as unknown as { _searchMarker: unknown[] })._searchMarker.length = 0
+    throw error
   }
+}
+
+function applyArray(array: Y.Array<unknown>, operation: ArrayOperation) {
+  resolve(operation, array.length)
   switch (operation.op) {
     case 'insert':
-      forget(() => array.insert(operation.index!, operation.values))
+      forget(array, () => array.insert(operation.index!, operation.values))
       break
     case 'push':
-      forget(() => array.push(operation.values))
+      forget(array, () => array.push(operation.values))
       break
     case 'unshift':
-      forget(() => array.unshift(operation.values))
+      forget(array, () => array.unshift(operation.values))
       break
     case 'remove':
-      forget(() => array.delete(operation.index!, operation.length!))
+      forget(array, () => array.delete(operation.index!, operation.length!))
       break
   }
 }
@@ -65,8 +67,7 @@ function applyArray(doc: Y.Doc, operation: ArrayOperation) {
  * The port refuses a write past the end where Yjs appends, truncates or ignores it: an insert there
  * is never made, and a delete that starts inside the text is made and then fails.
  */
-function applyText(doc: Y.Doc, operation: TextOperation) {
-  const text = doc.getText(operation.text)
+function applyText(text: Y.Text, operation: TextOperation) {
   resolve(operation, text.length)
   const index = operation.index!
   switch (operation.op) {
@@ -130,20 +131,35 @@ function readText(text: Y.Text, step: TextRead): unknown {
  */
 const wellFormed = (value: unknown): unknown => (typeof value === 'string' ? value.toWellFormed() : value)
 
+/** The port's value reads answer undefined for a shared type. */
+const plain = (value: unknown): unknown => (value instanceof Y.AbstractType ? undefined : wellFormed(value))
+
+/** The same of a whole JSON value. */
+function deepWellFormed(value: unknown): unknown {
+  if (typeof value !== 'object' || value === null || value instanceof Uint8Array) return wellFormed(value)
+  if (Array.isArray(value)) return value.map(deepWellFormed)
+  return Object.fromEntries(
+    Object.entries(value)
+      // The port's maps drop it, as its values do.
+      .filter(([key]) => key !== '__proto__')
+      .map(([key, item]) => [key, deepWellFormed(item)]),
+  )
+}
+
 type ArrayRead = Extract<Step, { op: 'arrayGet' | 'arrayLen' | 'arraySlice' | 'arrayToVec' | 'arrayToValue' }>
 
 function readArray(array: Y.Array<unknown>, step: ArrayRead): unknown {
   switch (step.op) {
     case 'arrayGet':
-      return wellFormed(array.get(step.index))
+      return plain(array.get(step.index))
     case 'arrayLen':
       return array.length
     case 'arraySlice':
-      return array.slice(step.start, step.end).map(wellFormed)
+      return array.slice(step.start, step.end).map(plain)
     case 'arrayToVec':
-      return array.toArray().map(wellFormed)
+      return array.toArray().map(plain)
     case 'arrayToValue':
-      return array.toJSON().map(wellFormed)
+      return deepWellFormed(array.toJSON())
   }
 }
 
@@ -157,30 +173,171 @@ function read(value: () => unknown): Result {
   }
 }
 
-function apply(doc: Y.Doc, operations: Operation[]) {
-  for (const operation of operations) {
-    switch (operation.op) {
-      case 'set':
-        doc.getMap(operation.map).set(operation.key, operation.value)
-        break
-      case 'delete':
-        doc.getMap(operation.map).delete(operation.key)
-        break
-      case 'transact':
-        doc.transact(() => apply(doc, operation.ops))
-        break
-      case 'clear':
-        doc.getMap(operation.map).clear()
-        break
-      case 'fail':
-        throw new ScriptFailed()
-      case 'textInsert':
-      case 'textDelete':
-        applyText(doc, operation)
-        break
-      default:
-        applyArray(doc, operation)
+type Shared = Y.Array<unknown> | Y.Map<unknown> | Y.Text
+
+const KINDS = { array: Y.Array, map: Y.Map, text: Y.Text }
+
+const kindOf = (type: Shared): TypeKind => (type instanceof Y.Array ? 'array' : type instanceof Y.Map ? 'map' : 'text')
+
+const isShared = (value: unknown): value is Shared => Object.values(KINDS).some((kind) => value instanceof kind)
+
+/** The index or key of each type directly inside `type`. */
+function children(type: Shared): [number | string, Shared][] {
+  const found: [number | string, Shared][] = []
+  if (type instanceof Y.Array) {
+    type.toArray().forEach((value, index) => isShared(value) && found.push([index, value]))
+  } else if (type instanceof Y.Map) {
+    for (const [key, value] of type.entries()) if (isShared(value)) found.push([key, value])
+  }
+  return found
+}
+
+/**
+ * The type at a place, filling in its path from the picks. A root that is another kind of type
+ * throws, as does a path that leads nowhere.
+ */
+function find(doc: Y.Doc, place: Place): Shared {
+  let type: Shared =
+    place.kind === 'array' ? doc.getArray(place.root) : place.kind === 'map' ? doc.getMap(place.root) : doc.getText(place.root)
+  if (place.path === undefined) {
+    const path: (number | string)[] = []
+    for (const pick of place.picks ?? []) {
+      const found = children(type)
+      if (found.length === 0) break
+      const [segment, child] = found[pick % found.length]
+      path.push(segment)
+      type = child
     }
+    place.path = path
+    delete place.picks
+    return type
+  }
+  for (const segment of place.path) {
+    const next: unknown =
+      type instanceof Y.Array && typeof segment === 'number'
+        ? type.get(segment)
+        : type instanceof Y.Map && typeof segment === 'string'
+          ? type.get(segment)
+          : undefined
+    if (!isShared(next)) throw new ScriptFailed()
+    type = next
+  }
+  return type
+}
+
+/** Whether a text anywhere in `type` holds a type. */
+function textHoldsTypes(type: Shared): boolean {
+  const left = [type]
+  while (left.length > 0) {
+    const next = left.pop()!
+    if (next instanceof Y.Text) {
+      for (let item = next._start; item !== null; item = item.right) {
+        if (!item.deleted && item.content instanceof Y.ContentType) return true
+      }
+    } else {
+      for (const [, child] of children(next)) left.push(child)
+    }
+  }
+  return false
+}
+
+/** The documents of a script, and the one a transaction is on. */
+type Docs = { all: Y.Doc[]; current: number }
+
+/** Yjs's `clone` of the type to copy, not yet in any document. */
+function clone(docs: Docs, source: Source): Shared {
+  source.doc = (source.doc ?? docs.current) % docs.all.length
+  return find(docs.all[source.doc], source).clone() as Shared
+}
+
+/**
+ * Yjs's `clone` puts the same instance of a type held by a text into both texts, where the port
+ * copies it, which a Blood test covers. Such a copy becomes a failed body on both sides.
+ */
+function refuseBrokenClone(docs: Docs, operation: Operation & { from: Source }) {
+  const doc = (operation.from.doc ?? docs.current) % docs.all.length
+  if (textHoldsTypes(find(docs.all[doc], operation.from))) {
+    Object.assign(operation, { op: 'fail' })
+    throw new ScriptFailed()
+  }
+}
+
+function apply(docs: Docs, operations: Operation[]) {
+  for (const operation of operations) applyOne(docs, operation)
+}
+
+/** `target` is the type a `within` around the operation named. */
+function applyOne(docs: Docs, operation: Operation, target?: Shared) {
+  const doc = docs.all[docs.current]
+  const to = <T extends Shared>(kind: abstract new () => T, root: () => T): T => {
+    if (target === undefined) return root()
+    if (!(target instanceof kind)) throw new ScriptFailed()
+    return target
+  }
+  const map = (name: string) => to<Y.Map<unknown>>(Y.Map, () => doc.getMap(name))
+  const array = (name: string) => to<Y.Array<unknown>>(Y.Array, () => doc.getArray(name))
+  switch (operation.op) {
+    case 'set':
+      map(operation.map).set(operation.key, operation.value)
+      break
+    case 'delete':
+      map(operation.map).delete(operation.key)
+      break
+    case 'transact':
+      doc.transact(() => apply(docs, operation.ops))
+      break
+    case 'clear':
+      map(operation.map).clear()
+      break
+    case 'fail':
+      throw new ScriptFailed()
+    case 'textInsert':
+    case 'textDelete':
+      applyText(to<Y.Text>(Y.Text, () => doc.getText(operation.text)), operation)
+      break
+    case 'within': {
+      const found = find(doc, operation.at)
+      if (operation.choices) {
+        operation.inner = operation.choices[kindOf(found)]
+        delete operation.choices
+      }
+      applyOne(docs, operation.inner!, found)
+      break
+    }
+    case 'insertType': {
+      const into = array(operation.array)
+      resolve(operation, into.length)
+      forget(into, () => into.insert(operation.index!, [new KINDS[operation.type]()]))
+      break
+    }
+    case 'pushType':
+      array(operation.array).push([new KINDS[operation.type]()])
+      break
+    case 'setType':
+      map(operation.map).set(operation.key, new KINDS[operation.type]())
+      break
+    case 'insertCopy': {
+      const into = array(operation.array)
+      resolve(operation, into.length)
+      refuseBrokenClone(docs, operation)
+      const copy = clone(docs, operation.from)
+      forget(into, () => into.insert(operation.index!, [copy]))
+      break
+    }
+    case 'pushCopy': {
+      const into = array(operation.array)
+      refuseBrokenClone(docs, operation)
+      into.push([clone(docs, operation.from)])
+      break
+    }
+    case 'setCopy': {
+      const into = map(operation.map)
+      refuseBrokenClone(docs, operation)
+      into.set(operation.key, clone(docs, operation.from))
+      break
+    }
+    default:
+      applyArray(array(operation.array), operation)
   }
 }
 
@@ -205,13 +362,14 @@ function parseJson(text: string): Value {
 }
 
 /** The updates the document reports for one transaction. A body that fails keeps what it wrote. */
-function transact(doc: Y.Doc, operations: Operation[]): (Uint8Array | null)[] {
+function transact(docs: Docs, operations: Operation[]): (Uint8Array | null)[] {
+  const doc = docs.all[docs.current]
   const updates: (Uint8Array | null)[] = []
   let failed = false
   const collect = (update: Uint8Array) => updates.push(update)
   doc.on('update', collect)
   try {
-    doc.transact(() => apply(doc, operations))
+    doc.transact(() => apply(docs, operations))
   } catch (error) {
     if (!expected(error)) throw error
     failed = true
@@ -277,7 +435,7 @@ export function runKeeping(script: Script, docs: Y.Doc[]): Result[] {
       case 'trap':
         throw new Error('Yjs has no trap step')
       case 'transact': {
-        const updates = transact(docs[step.doc], step.ops)
+        const updates = transact({ all: docs, current: step.doc }, step.ops)
         log.push(...updates.filter((update) => update !== null))
         return { kind: 'value', value: updates }
       }
@@ -287,18 +445,25 @@ export function runKeeping(script: Script, docs: Y.Doc[]): Result[] {
         delivered[step.to] = next + due.length
         return { kind: 'value', value: due.flatMap((update) => deliver(docs[step.to], update)) }
       }
+      case 'applyUpdate':
+        return { kind: 'value', value: deliver(docs[step.doc], step.update) }
       case 'sync': {
         const update = Y.encodeStateAsUpdate(docs[step.from], Y.encodeStateVector(docs[step.to]))
         return { kind: 'value', value: [update, ...deliver(docs[step.to], update)] }
       }
       case 'mapGet':
-        return read(() => docs[step.doc].getMap(step.map).get(step.key))
+        return read(() => plain(docs[step.doc].getMap(step.map).get(step.key)))
       case 'mapHas':
         return read(() => docs[step.doc].getMap(step.map).has(step.key))
       case 'mapSize':
         return read(() => docs[step.doc].getMap(step.map).size)
       case 'mapEntries':
-        return read(() => [...docs[step.doc].getMap(step.map).entries()])
+        return read(() => [...docs[step.doc].getMap(step.map).entries()].map(([key, value]) => [key, plain(value)]))
+      case 'nestedRead':
+        return read(() => {
+          const found = find(docs[step.doc], step.at)
+          return [['array', 'map', 'text'].indexOf(kindOf(found)), deepWellFormed(found.toJSON())]
+        })
       case 'arrayGet':
       case 'arrayLen':
       case 'arraySlice':

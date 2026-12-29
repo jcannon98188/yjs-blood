@@ -5,6 +5,7 @@
 //           | NESTED count:u32, operation* | FAIL | CLEAR map:string
 //           | an array operation (see array_steps.blood)
 //           | a text operation (see text_steps.blood)
+//           | a nested operation (see nested_steps.blood)
 namespace y.harness
 
 const SET: u8 = 1
@@ -24,19 +25,28 @@ enum Operation {
     Clear { map: str }
     Array(ArrayOperation)
     Text(TextOperation)
+    Nest(NestedOperation)
+    /// The one operation, on the type at the place instead of on a root.
+    Within { place: Place, inner: Vec<Operation> }
 }
 
 /// What a script's `fail` operation raises, and a value the document cannot hold.
 @derive(Copy)
 struct ScriptFailed {}
 
-/// Runs one transaction and answers the updates it reported, then null if its body failed.
-priv fn transact_step(mut r: std.bytes.Reader, mut doc: y.Doc, filter: u8) -> Wire fails { BadRequest } {
+/// Runs one transaction on document `current` and answers the updates it reported, then null if its
+/// body failed.
+priv fn transact_step(mut r: std.bytes.Reader, mut docs: Vec<y.Doc>, current: u64, filter: u8) -> Wire fails { BadRequest } {
     let operations = read_operations(mut r, 0)?
     let updates: Vec<Wire> = []
-    let outcome = try doc.transact_filtered(.{}, { item => collects(filter, item) }, { mut tx => apply(mut tx, operations)? }, { mut d, event =>
+    // Out of the list, so that a copy can read the others.
+    let doc = std.mem.replace(mut docs[current], y.Doc.new(0, 0))
+    let outcome = try doc.transact_filtered(.{}, { item => collects(filter, item) }, { mut tx =>
+        apply(mut tx, operations, mut docs, current)?
+    }, { mut d, event =>
         if event == .Update { updates.push(.Binary(d.update_v1())) }
     })
+    let _placeholder = std.mem.replace(mut docs[current], move doc)
     if outcome.is_err() {
         updates.push(.Null)
     }
@@ -50,64 +60,100 @@ priv fn read_operations(mut r: std.bytes.Reader, depth: u64) -> Vec<Operation> f
     let count = read_u32(mut r)?
     let operations: Vec<Operation> = []
     for _ in 0..count {
+        operations.push(read_operation(mut r, depth)?)
+    }
+    operations
+}
+
+priv fn read_operation(mut r: std.bytes.Reader, depth: u64) -> Operation fails { BadRequest } {
         let op = read_u8(mut r)?
         if op == SET {
             let map = read_str(mut r)?
             let key = read_str(mut r)?
             let value = plain(read_value(mut r)?)
-            operations.push(.Set { map, key, value })
+            .Set { map, key, value }
         } else if op == DELETE {
             let map = read_str(mut r)?
             let key = read_str(mut r)?
-            operations.push(.Delete { map, key })
+            .Delete { map, key }
         } else if op == NESTED {
-            operations.push(.Nested(read_operations(mut r, depth + 1)?))
+            .Nested(read_operations(mut r, depth + 1)?)
         } else if op == FAIL {
-            operations.push(.Fail)
+            .Fail
         } else if op == CLEAR {
-            operations.push(.Clear { map: read_str(mut r)? })
+            .Clear { map: read_str(mut r)? }
         } else if op == TEXT_INSERT || op == TEXT_DELETE {
-            operations.push(.Text(read_text_operation(mut r, op)?))
+            .Text(read_text_operation(mut r, op)?)
+        } else if op == WITHIN {
+            if depth >= MAX_NESTING {
+                fail BadRequest {}
+            }
+            let place = read_place(mut r)?
+            let inner: Vec<Operation> = [read_operation(mut r, depth + 1)?]
+            .Within { place, inner }
+        } else if op >= INSERT_TYPE && op <= SET_COPY {
+            .Nest(read_nested_operation(mut r, op)?)
         } else {
-            operations.push(.Array(read_array_operation(mut r, op)?))
+            .Array(read_array_operation(mut r, op)?)
         }
-    }
-    operations
 }
 
-priv fn apply(mut tx: y.Txn, operations: Vec<Operation>) fails { ScriptFailed } {
+priv fn apply(mut tx: y.Txn, operations: Vec<Operation>, mut docs: Vec<y.Doc>, current: u64) fails { ScriptFailed } {
     for operation in operations {
-        match operation {
-            .Set { map, key, value } => {
-                let handle = map_in(mut tx, map)?
-                if (try handle.set(mut tx, key, value.clone())).is_err() {
-                    fail ScriptFailed {}
-                }
+        apply_one(mut tx, operation, .None, mut docs, current)?
+    }
+}
+
+/// `target` is the type a `Within` around the operation named.
+priv fn apply_one(
+    mut tx: y.Txn,
+    operation: Operation,
+    target: Option<y.Shared>,
+    mut docs: Vec<y.Doc>,
+    current: u64,
+) fails { ScriptFailed } {
+    match operation {
+        .Set { map, key, value } => {
+            let handle = map_in(mut tx, map, target)?
+            if (try handle.set(mut tx, key, value.clone())).is_err() {
+                fail ScriptFailed {}
             }
-            .Delete { map, key } => {
-                let handle = map_in(mut tx, map)?
-                handle.delete(mut tx, key)
+        }
+        .Delete { map, key } => {
+            let handle = map_in(mut tx, map, target)?
+            handle.delete(mut tx, key)
+        }
+        .Nested(inner) => apply_nested(mut tx, inner, mut docs, current)?,
+        .Fail => fail ScriptFailed {},
+        .Clear { map } => {
+            let handle = map_in(mut tx, map, target)?
+            handle.clear(mut tx)
+        }
+        .Array(inner) => apply_array(mut tx, inner, target)?,
+        .Text(inner) => apply_text(mut tx, inner, target)?,
+        .Nest(inner) => apply_nested_operation(mut tx, inner, target, mut docs, current)?,
+        .Within { place, inner } => {
+            let found = place_in(mut tx, place)?
+            for one in inner {
+                apply_one(mut tx, one, .Some(found), mut docs, current)?
             }
-            .Nested(inner) => apply_nested(mut tx, inner)?,
-            .Fail => fail ScriptFailed {},
-            .Clear { map } => {
-                let handle = map_in(mut tx, map)?
-                handle.clear(mut tx)
-            }
-            .Array(inner) => apply_array(mut tx, inner)?,
-            .Text(inner) => apply_text(mut tx, inner)?,
         }
     }
 }
 
-priv fn map_in(mut tx: y.Txn, name: str) -> y.Map fails { ScriptFailed } {
+/// The map an operation writes: the one it was given, or the root it names.
+priv fn map_in(mut tx: y.Txn, name: str, target: Option<y.Shared>) -> y.Map fails { ScriptFailed } {
+    if target is .Some(shared) {
+        let .Map(map) = shared else { fail ScriptFailed {} }
+        return map
+    }
     tx.map(name) catch {
         y.TypeMismatch {} => fail ScriptFailed {}
     }
 }
 
-priv fn apply_nested(mut tx: y.Txn, operations: Vec<Operation>) fails { ScriptFailed } {
-    tx.transact({ mut nested => apply(mut nested, operations)? })?
+priv fn apply_nested(mut tx: y.Txn, operations: Vec<Operation>, mut docs: Vec<y.Doc>, current: u64) fails { ScriptFailed } {
+    tx.transact({ mut nested => apply(mut nested, operations, mut docs, current)? })?
 }
 
 /// UTF-16 units as the library takes them: a lone surrogate becomes U+FFFD.

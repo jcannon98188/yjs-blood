@@ -19,6 +19,10 @@ function name(step: Step): string {
       return `parseJson ${inspect(step.text)}`
     case 'trap':
       return 'trap'
+    case 'nestedRead':
+      return `nestedRead ${inspect(step.at, { breakLength: Infinity })} of doc ${step.doc}`
+    case 'applyUpdate':
+      return `an update of ${step.update.length} bytes applied to doc ${step.doc}`
     case 'deliver':
       return `delivery of ${step.count} updates to doc ${step.to}`
     case 'sync':

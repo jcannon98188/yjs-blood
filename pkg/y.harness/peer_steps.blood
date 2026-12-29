@@ -64,6 +64,23 @@ priv fn deliver_step(
     .Array(results)
 }
 
+/// `doc:u32, update:bytes`: applies an update the script holds, and answers what the document reported.
+priv fn apply_update_step(
+    mut r: std.bytes.Reader,
+    mut docs: Vec<y.Doc>,
+    filters: Vec<u8>,
+) -> Wire fails { BadRequest } {
+    let doc = read_doc(mut r, docs)?
+    let count = read_u32(mut r)?.to_u64()
+    let update: Vec<u8> = []
+    for _ in 0..count {
+        update.push(read_u8(mut r)?)
+    }
+    let results: Vec<Wire> = []
+    apply_step(mut docs[doc], filters[doc], update.view_of(), mut results)
+    .Array(results)
+}
+
 /// `from:u32, to:u32`: applies to `to` what `from` says its state vector lacks. Answers that update,
 /// then what `to` reported.
 priv fn sync_step(

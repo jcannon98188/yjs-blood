@@ -50,31 +50,31 @@ priv fn read_values(mut r: std.bytes.Reader) -> Vec<y.Value> fails { BadRequest 
     values
 }
 
-priv fn apply_array(mut tx: y.Txn, operation: ArrayOperation) fails { ScriptFailed } {
+priv fn apply_array(mut tx: y.Txn, operation: ArrayOperation, target: Option<y.Shared>) fails { ScriptFailed } {
     match operation {
         .Insert { array, index, values } => {
-            let handle = array_in(mut tx, array)?
+            let handle = array_in(mut tx, array, target)?
             let written: Option<()> = try handle.insert(mut tx, index, values.clone())
             if written.is_none() {
                 fail ScriptFailed {}
             }
         }
         .Push { array, values } => {
-            let handle = array_in(mut tx, array)?
+            let handle = array_in(mut tx, array, target)?
             let written: Option<()> = try handle.push(mut tx, values.clone())
             if written.is_none() {
                 fail ScriptFailed {}
             }
         }
         .Unshift { array, values } => {
-            let handle = array_in(mut tx, array)?
+            let handle = array_in(mut tx, array, target)?
             let written: Option<()> = try handle.unshift(mut tx, values.clone())
             if written.is_none() {
                 fail ScriptFailed {}
             }
         }
         .Delete { array, index, length } => {
-            let handle = array_in(mut tx, array)?
+            let handle = array_in(mut tx, array, target)?
             handle.delete(mut tx, index, length) catch {
                 y.LengthExceeded {} => fail ScriptFailed {}
             }
@@ -82,7 +82,11 @@ priv fn apply_array(mut tx: y.Txn, operation: ArrayOperation) fails { ScriptFail
     }
 }
 
-priv fn array_in(mut tx: y.Txn, name: str) -> y.Array fails { ScriptFailed } {
+priv fn array_in(mut tx: y.Txn, name: str, target: Option<y.Shared>) -> y.Array fails { ScriptFailed } {
+    if target is .Some(shared) {
+        let .Array(array) = shared else { fail ScriptFailed {} }
+        return array
+    }
     tx.array(name) catch {
         y.TypeMismatch {} => fail ScriptFailed {}
     }
