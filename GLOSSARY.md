@@ -22,6 +22,14 @@ The mark a transaction carries to say who or what caused it.
 The application's function that a transaction reports its events to. It is passed with the call that starts the transaction, not registered on the document.
 _Avoid_: listener, subscription
 
+**Awareness**:
+What peers tell each other about themselves while connected, such as a name or a cursor position. It is not part of any document and is not kept.
+_Avoid_: presence
+
+**Awareness state**:
+What one client is currently telling its peers through awareness. A client without one is offline.
+_Avoid_: presence, user state
+
 **Wire-compatible**:
 A Blood peer and a Yjs peer can exchange updates in either direction and end up with the same document.
 _Avoid_: compatible, interoperable

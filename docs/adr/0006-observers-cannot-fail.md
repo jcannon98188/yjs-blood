@@ -1,0 +1,3 @@
+# Observers cannot fail
+
+The observer passed to `transact` and `apply_update` has no `fails` row; it handles its own errors, for example by recording them for the app to check after the call. Blood cannot catch a failure row forwarded from a callback, only pass it on, so the library could not hold an observer's error, finish reporting to the queued observers, and then raise it: the first failure would skip the rest, whereas Yjs still runs them all. The `transact` body may fail, because cleanup runs from a `defer`. The cost is that an app whose observer does fallible work, such as saving each update, has to carry the error out itself.

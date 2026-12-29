@@ -1,0 +1,3 @@
+# Awareness returns its changes instead of taking an observer
+
+Yjs's awareness emits `change` and `update` events to registered listeners. We decided instead that each call that can change awareness (`set_local_state`, `apply_update`, `remove_states`, `tick`) returns what changed. Passing an observer, as `transact` and `apply_update` do on a document (ADR 0002), was rejected: that exists because document observers run in the middle of transaction cleanup and can change the bytes, and awareness has no transaction. The cost is that the app has to act on the result, for example by broadcasting it, and an ignored result is a change that peers may not hear about until the next renewal.

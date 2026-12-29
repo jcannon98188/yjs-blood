@@ -42,6 +42,8 @@ A spec and architecture for a wire-compatible implementation of Yjs 13 in Blood,
 - [Package layout and build order](tickets/09-package-layout-and-build-order.md): Packages are `lib0`, `y` (one namespace), `y.protocols` and an `ffi`-only `y.harness`, plus a TypeScript `oracle/`; eight vertical milestones, skeleton first and v2 before the later features, each closed by byte-for-byte agreement on all three targets.
 - [UndoManager: handle, tracked origins and time](tickets/11-undomanager-handle-tracked-origins-and-time.md): A `Copy` handle with state held in the document; origins tracked exactly or by `kind`; filters are non-capturing functions; the app sets the time (ADR 0003); stack events go to the per-call observer; bytes follow Yjs exactly.
 - [Subdocuments under Blood ownership](tickets/12-subdocuments-under-blood-ownership.md): The app owns subdocuments and the containing document holds only an entry (ADR 0004); GUIDs come from seed plus client ID; `load`/`destroy` are writes on the parent; provider state is omitted.
+- [Shape of sync and awareness](tickets/13-shape-of-sync-and-awareness.md): Awareness returns its changes (ADR 0005), takes its time from the app and holds no document; states are `y.Value` written as `JSON.stringify` would; sync mirrors `sync.js` and reports errors; auth and the envelope are out.
+- [How a transaction owns the document](tickets/14-how-a-transaction-owns-the-document.md): `transact` moves the document into the `Txn` and a `defer` moves it back and runs cleanup; the body may fail, the observer may not (ADR 0006), and the document inside `Txn` is private.
 
 ## Not yet specified
 
@@ -59,3 +61,4 @@ A spec and architecture for a wire-compatible implementation of Yjs 13 in Blood,
 - Network providers (WebSocket, WebRTC and the like).
 - Yjs 14.
 - A formal proof of the implementation with an external prover.
+- The `y-protocols` auth message and the sync/awareness message envelope: the map names only sync and awareness, and only providers implement the envelope ([Shape of sync and awareness](tickets/13-shape-of-sync-and-awareness.md)).
