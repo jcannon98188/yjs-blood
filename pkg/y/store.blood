@@ -91,6 +91,8 @@ struct Store {
     /// What the open transaction found already deleted inside the types it deleted, which cleanup
     /// joins with the splits.
     revisit: Vec<Id>
+    /// What the open transaction changed.
+    changed: Changes
     pending_structs: Option<PendingStructs>
     /// Deletes of units the document does not have yet, as a v2 update.
     pending_deletes: Option<Vec<u8>>
@@ -113,6 +115,7 @@ priv fn new_store() -> Store {
         types: [],
         roots: std.BTreeMap.new(),
         revisit: [],
+        changed: no_changes(),
         pending_structs: .None,
         pending_deletes: .None,
     }

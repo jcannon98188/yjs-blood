@@ -19,8 +19,10 @@ pub struct Doc {
     /// Transactions waiting for cleanup, and whether cleanup is running.
     priv queue: Vec<Pending>
     priv cleaning: bool
+    /// Whether a transaction is open while its observer runs.
+    priv open: bool
     /// What the observer reads while it runs.
-    priv origin: y.Origin
+    priv reporting: Pending
     priv update: Vec<u8>
     priv reported: Option<Reported>
     priv update_v2: Vec<u8>
@@ -37,7 +39,8 @@ pub fn Doc.new(client_id: u64, seed: u64) -> Doc {
         current: empty_pending(),
         queue: [],
         cleaning: false,
-        origin: .{},
+        open: false,
+        reporting: empty_pending(),
         update: [],
         reported: .None,
         update_v2: [],

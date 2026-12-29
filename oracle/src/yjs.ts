@@ -2,6 +2,7 @@
 // First, as it sets the clock before lib0 loads.
 import { awarenessOracle } from './awareness.ts'
 import * as Y from 'yjs'
+import { observerOracle } from './observe.ts'
 import { syncOracle } from './sync.ts'
 import { positionOracle } from './positions.ts'
 import type { ArrayOperation, GcFilter, NestedOperation, Operation, Pick, Place, Result, Script, Source, Step, TextOperation, TypeKind, Value } from './script.ts'
@@ -476,11 +477,14 @@ export function runKeeping(script: Script, docs: Y.Doc[]): Result[] {
   // The client ID each twin started with, by its index.
   const twins = new Map<number, number>()
   const sync = syncOracle(docs, log)
+  const observer = observerOracle(docs, { find, expected, wellFormed: deepWellFormed })
+  const apply = (doc: Y.Doc, update: Uint8Array, v2: boolean) =>
+    observer.during(doc, () => deliver(doc, update, v2, reportV2))
   /** Applies the logged updates at `indexes`, in v1 or v2. */
   const give = (to: number, indexes: number[], v2 = false): Report[] =>
     indexes.flatMap((i) => {
       const update = v2 ? logV2[i] : log[i]
-      return update === undefined ? [] : deliver(docs[to], update, v2, reportV2)
+      return update === undefined ? [] : apply(docs[to], update, v2)
     })
   const position = positionOracle(docs, find, deepWellFormed)
   const run = () => script.map((step): Result => {
@@ -513,7 +517,7 @@ export function runKeeping(script: Script, docs: Y.Doc[]): Result[] {
       case 'transact': {
         // Written into the script, so that the port is given the same.
         if (twins.get(step.doc) === docs[step.doc].clientID) step.ops = []
-        const updates = transact({ all: docs, current: step.doc }, step.ops, reportV2)
+        const updates = observer.during(docs[step.doc], () => transact({ all: docs, current: step.doc }, step.ops, reportV2))
         for (const update of updates) {
           if (update instanceof Uint8Array) logV2[log.push(update) - 1] = undefined
           else if (update !== null) logV2[log.length - 1] = update[0]
@@ -527,7 +531,7 @@ export function runKeeping(script: Script, docs: Y.Doc[]): Result[] {
         return { kind: 'value', value: give(step.to, due, step.v2) }
       }
       case 'apply':
-        return { kind: 'value', value: deliver(docs[step.doc], step.update, false, reportV2) }
+        return { kind: 'value', value: apply(docs[step.doc], step.update, false) }
       case 'redeliver': {
         const due = log.length === 0 ? [] : [step.at % log.length]
         return { kind: 'value', value: give(step.to, due, step.v2) }
@@ -535,8 +539,13 @@ export function runKeeping(script: Script, docs: Y.Doc[]): Result[] {
       case 'sync': {
         const encode = step.v2 ? Y.encodeStateAsUpdateV2 : Y.encodeStateAsUpdate
         const update = encode(docs[step.from], Y.encodeStateVector(docs[step.to]))
-        return { kind: 'value', value: [update, ...deliver(docs[step.to], update, step.v2 ?? false, reportV2)] }
+        return { kind: 'value', value: [update, ...apply(docs[step.to], update, step.v2 ?? false)] }
       }
+      case 'observe':
+        observer.observe(step.doc, step.within)
+        return { kind: 'nothing' }
+      case 'events':
+        return { kind: 'value', value: observer.events(step.doc) }
       case 'mapGet':
         return read(() => plain(docs[step.doc].getMap(step.map).get(step.key)))
       case 'mapHas':
@@ -571,8 +580,9 @@ export function runKeeping(script: Script, docs: Y.Doc[]): Result[] {
         }
       case 'syncStep1':
       case 'syncUpdate':
-      case 'syncRead':
         return sync(step)
+      case 'syncRead':
+        return observer.during(docs[step.doc], () => sync(step))
       default:
         return awareness(step)
     }

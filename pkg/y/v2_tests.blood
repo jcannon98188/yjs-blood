@@ -76,7 +76,9 @@ test "each transaction is reported in v2 after v1, with Yjs's bytes" {
         m.set(mut tx, "k", .Number(1.0))?
         t.insert(mut tx, 0, "a😀b")?
     }, { mut d, event =>
-        kinds.push(event)
+        if event == .Update || event == .UpdateV2 {
+            kinds.push(event)
+        }
         collect_v2(mut d, event, mut updates)
     })?
     doc.transact(.{}, { mut tx =>
@@ -204,10 +206,12 @@ test "a document whose client ID a peer turns out to use takes a new one from it
     let doc = Doc.new(1, 0)
     let seen: Vec<u64> = []
     let theirs = peer(1, 1)?
-    doc.apply_update(theirs.view_of(), .{}, { mut d, _ => seen.push(d.client_id) })?
+    doc.apply_update(theirs.view_of(), .{}, { mut d, event =>
+        if event == .Update { seen.push(d.client_id) }
+    })?
     assert doc.client_id == 0xE220A839
     // The observers of the update that showed it already see the new ID.
-    assert seen.len() == 2 && seen[0] == 0xE220A839
+    assert seen.len() == 1 && seen[0] == 0xE220A839
     doc.apply_update_v2(peer_v2(0xE220A839)?.view_of(), .{}, { _, _ => })?
     assert doc.client_id == 0x6E789E6A
 }

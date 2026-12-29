@@ -13,6 +13,7 @@ priv fn sync_message_step(
     mut docs: Vec<y.Doc>,
     filters: Vec<u8>,
     peers: Peers,
+    mut watches: Vec<Watch>,
 ) -> Wire fails { BadRequest } {
     if op == SYNC_STEP1 {
         let doc = read_doc(mut r, docs)?
@@ -30,11 +31,11 @@ priv fn sync_message_step(
     } else {
         let doc = read_doc(mut r, docs)?
         let message = read_update_bytes(mut r)?
-        sync_read_step(mut docs[doc], filters[doc], message.view_of())
+        sync_read_step(mut docs[doc], filters[doc], message.view_of(), mut watches[doc])
     }
 }
 
-priv fn sync_read_step(mut doc: y.Doc, filter: u8, message: [u8]) -> Wire {
+priv fn sync_read_step(mut doc: y.Doc, filter: u8, message: [u8], mut watch: Watch) -> Wire {
     let input = std.bytes.Reader.new(message)
     let reply = lib0.Encoder.new()
     let updates: Vec<Wire> = []
@@ -47,6 +48,7 @@ priv fn sync_read_step(mut doc: y.Doc, filter: u8, message: [u8]) -> Wire {
             { item => collects(filter, item) },
             { mut d, event =>
                 if event == .Update { updates.push(.Binary(d.update_v1())) }
+                note_event(mut watch, mut d, event)
             },
         )?
         let type_number: f64 = match message_type {

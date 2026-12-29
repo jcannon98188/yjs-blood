@@ -52,6 +52,8 @@ const OP = {
   syncStep1: 80,
   syncUpdate: 81,
   syncRead: 82,
+  observe: 90,
+  events: 91,
 } as const
 const MODIFICATION = { keep: 0, wrap: 1, null: 2, zero: 3, forget: 4 } as const
 const OPERATION = { set: 1, delete: 2, transact: 3, fail: 4, clear: 5, insert: 16, push: 17, unshift: 18, remove: 19, textInsert: 32, textDelete: 33, within: 48, insertType: 49, pushType: 50, setType: 51, insertCopy: 52, pushCopy: 53, setCopy: 54 } as const
@@ -291,6 +293,14 @@ class Writer {
         break
       case 'parseJson':
         this.string(step.text)
+        break
+      case 'observe':
+        this.u32(step.doc)
+        this.u32(step.within.length)
+        for (const place of step.within) this.place(place)
+        break
+      case 'events':
+        this.u32(step.doc)
         break
       case 'nestedRead':
         this.u32(step.doc)
