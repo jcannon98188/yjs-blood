@@ -22,3 +22,7 @@ Milestone 7. Read the spec (`yjs-port/spec`): "Undo manager".
 - [ ] #2 Kept content, `redone` and merge blocking follow Yjs, so later bytes match.
 - [ ] #3 Scope, tracked origins, `stopCapturing`, `clear` and `destroy` work; `blood test` cases cover the listed differences.
 - [ ] #4 The operations are in the script generator; `blood check` and `blood lint` are clean.
+
+## Comments
+
+From ticket 29: Blood 0.0.26 refused valid programs once `Doc` held a function field (repro in the run's notes, `ticket-29.md`). `captureTransaction` and `deleteFilter` are planned as stored functions, so check this first.

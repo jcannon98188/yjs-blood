@@ -1,4 +1,6 @@
 // The oracle: the same script on Yjs.
+// First, as it sets the clock before lib0 loads.
+import { awarenessOracle } from './awareness.ts'
 import * as Y from 'yjs'
 import type { ArrayOperation, GcFilter, Operation, Pick, Result, Script, Step, Value } from './script.ts'
 
@@ -167,6 +169,7 @@ export function runOnYjs(script: Script): Result[] {
 
 /** `docs` collects the documents the script makes, for a caller that wants them afterwards. */
 export function runKeeping(script: Script, docs: Y.Doc[]): Result[] {
+  const awareness = awarenessOracle()
   return script.map((step): Result => {
     switch (step.op) {
       case 'newDoc': {
@@ -203,6 +206,8 @@ export function runKeeping(script: Script, docs: Y.Doc[]): Result[] {
       case 'arrayToVec':
       case 'arrayToValue':
         return read(() => readArray(docs[step.doc].getArray(step.array), step))
+      default:
+        return awareness(step)
     }
   })
 }

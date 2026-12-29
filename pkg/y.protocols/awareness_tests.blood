@@ -1,0 +1,274 @@
+namespace y.protocols
+
+// Expected bytes and results come from y-protocols 1.0.7 on Yjs 13.6.33.
+
+test "a new awareness holds an empty object at clock 0" {
+    let a = y.protocols.Awareness.new(7)
+    assert a.encode_update([7])? == [0x01, 0x07, 0x00, 0x02, '{', '}']
+}
+
+test "setting the local state raises the clock and returns what changed" {
+    let a = y.protocols.Awareness.new(7)
+    let o = y.Object.new()
+    o.set("user", .Str("ann"))
+    let change = a.set_local_state(.Some(.Object(o.clone())))?
+    assert change.added.is_empty() && change.removed.is_empty()
+    assert change.updated == [7] && change.changed == [7]
+    assert a.encode_update([7])?.view_of()[0..4] == [0x01, 0x07, 0x01, 0x0e]
+    // The same state again: the clock moves, and nothing really changed.
+    let again = a.set_local_state(.Some(.Object(o)))?
+    assert again.updated == [7] && again.changed.is_empty()
+
+    let gone = a.set_local_state(.None)?
+    assert gone.removed == [7] && gone.updated.is_empty()
+    assert a.local_state().is_none() && a.clients().is_empty()
+    assert a.encode_update([7])? == [0x01, 0x07, 0x03, 0x04, 'n', 'u', 'l', 'l']
+
+    let back = a.set_local_state(.Some(.Bool(true)))?
+    assert back.added == [7] && back.updated.is_empty()
+}
+
+test "a falsy state is kept, read as no local state and sent as null" {
+    let falsy: Vec<y.Value> = [
+        .Number(0.0),
+        .Number(-0.0),
+        .Str(""),
+        .Bool(false),
+        y.Value.number(std.f64.from_bits(0x7ff8_0000_0000_0000)),
+        .Undefined,
+    ]
+    for value in falsy {
+        let a = y.protocols.Awareness.new(7)
+        let _ = a.set_local_state(.Some(value.clone()))?
+        assert a.clients() == [7]
+        assert a.local_state().is_none()
+        assert a.encode_update([7])? == [0x01, 0x07, 0x01, 0x04, 'n', 'u', 'l', 'l']
+    }
+}
+
+test "a bigint state is rejected and changes nothing" {
+    // Yjs takes it and throws when the update is encoded.
+    let a = y.protocols.Awareness.new(7)
+    assert (try a.set_local_state(.Some(.Bigint(1)))).is_err()
+    assert (try a.set_local_state(.Some(.Array([.Bigint(0)])))).is_err()
+    assert (try a.set_local_state(.Some(.Bigint(0)))).is_err()
+    assert a.encode_update([7])? == [0x01, 0x07, 0x00, 0x02, '{', '}']
+}
+
+/// An update of the entries (client, clock, JSON text).
+priv fn update(entries: Vec<(u64, u64, str)>) -> Vec<u8> {
+    let e = lib0.Encoder.new()
+    e.write_var_uint(entries.len())
+    for entry in entries {
+        e.write_var_uint(entry.0)
+        e.write_var_uint(entry.1)
+        e.write_var_string(entry.2)
+    }
+    e.into_bytes()
+}
+
+test "a peer's states are added, updated and removed by their clocks" {
+    let a = y.protocols.Awareness.new(1)
+    // Clock 0 from a client never heard of is ignored.
+    let none = a.apply_update(update([(2, 0, "{}")]))?
+    assert none.added.is_empty() && none.updated.is_empty() && a.clients() == [1]
+
+    let added = a.apply_update(update([(2, 1, "{\"n\":1}"), (3, 4, "false")]))?
+    assert added.added == [2, 3] && added.updated.is_empty() && a.clients() == [1, 2, 3]
+    assert a.state(3) == .Some(.Bool(false)) && a.clock(3) == .Some(4)
+
+    let same = a.apply_update(update([(2, 2, "{\"n\":1}")]))?
+    assert same.updated == [2] && same.changed.is_empty()
+    let changed = a.apply_update(update([(2, 3, "{\"n\":2}")]))?
+    assert changed.updated == [2] && changed.changed == [2]
+
+    let stale = a.apply_update(update([(2, 3, "{\"n\":9}"), (2, 1, "null")]))?
+    assert stale.updated.is_empty() && stale.removed.is_empty()
+
+    // `null` at the clock already held removes the state.
+    let removed = a.apply_update(update([(2, 3, "null")]))?
+    assert removed.removed == [2] && a.clients() == [1, 3] && a.state(2).is_none()
+    // A later `null` is reported again, though the state is gone.
+    let again = a.apply_update(update([(2, 4, "null")]))?
+    assert again.removed == [2]
+    // A state after that is an update, not an addition, and goes last.
+    let back = a.apply_update(update([(2, 5, "1")]))?
+    assert back.added.is_empty() && back.updated == [2] && back.changed == [2]
+    assert a.clients() == [1, 3, 2]
+
+    // A first `null` is remembered and not reported.
+    let unknown = a.apply_update(update([(4, 7, "null")]))?
+    assert unknown.removed.is_empty() && a.clock(4) == .Some(7)
+}
+
+test "a peer cannot remove the local state" {
+    let a = y.protocols.Awareness.new(1)
+    let change = a.apply_update(update([(1, 0, "null")]))?
+    // Yjs reports it removed all the same, and keeps it at a higher clock.
+    assert change.removed == [1] && a.local_state().is_some() && a.clock(1) == .Some(1)
+    let _ = a.apply_update(update([(1, 5, "null")]))?
+    assert a.clock(1) == .Some(6)
+}
+
+test "a malformed update changes nothing" {
+    // Yjs keeps what it applied before the fault.
+    let good = update([(2, 1, "{}"), (3, 1, "{}")])
+    let bad: Vec<Vec<u8>> = [
+        [],
+        [0x80],
+        // Two entries announced, one sent.
+        [0x02, 0x02, 0x01, 0x02, '{', '}'],
+        // Cut inside the second state.
+        good.slice(0, good.len() - 1),
+        update([(2, 1, "{}"), (3, 1, "{")]),
+        update([(2, 1, "{}"), (3, 1, "")]),
+        // Not UTF-8.
+        [0x01, 0x02, 0x01, 0x03, '"', 0xff, '"'],
+        // A string longer than any input.
+        [0x01, 0x02, 0x01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x0f],
+        // A clock no integer of JavaScript holds exactly, which Yjs rounds.
+        [0x01, 0x02, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x10, 0x02, '{', '}'],
+    ]
+    for bytes in bad {
+        let a = y.protocols.Awareness.new(1)
+        assert (try a.apply_update(bytes.view_of())).is_err()
+        assert a.clients() == [1] && a.clock(2).is_none()
+    }
+    // Bytes after the last entry are ignored.
+    let a = y.protocols.Awareness.new(1)
+    let tail = good.clone()
+    tail.push(0xff)
+    let change = a.apply_update(tail.view_of())?
+    assert change.added == [2, 3]
+}
+
+test "a lone surrogate and a state nested too deep differ from Yjs" {
+    let a = y.protocols.Awareness.new(1)
+    let _ = a.apply_update(update([(2, 1, "\"\\ud800\"")]))?
+    // Yjs sends the escape back.
+    assert a.encode_update([2])? == update([(2, 1, "\"\u{fffd}\"")])
+
+    let deep = ""
+    for _ in 0..513 {
+        deep.push("[")
+    }
+    for _ in 0..513 {
+        deep.push("]")
+    }
+    assert (try a.apply_update(update([(3, 1, deep)]))).is_err()
+}
+
+test "tick renews the local state after 15 s" {
+    let a = y.protocols.Awareness.new(1)
+    a.set_time(1_000_000)
+    let _ = a.set_local_state(.Some(.Str("here")))?
+    a.set_time(1_014_999)
+    let early = a.tick()
+    assert early.updated.is_empty() && a.clock(1) == .Some(1)
+    a.set_time(1_015_000)
+    let due = a.tick()
+    assert due.updated == [1] && due.changed.is_empty() && due.added.is_empty()
+    assert a.clock(1) == .Some(2) && a.local_state() == .Some(.Str("here"))
+    // A time that goes back renews nothing.
+    a.set_time(0)
+    assert a.tick().updated.is_empty()
+}
+
+test "tick does not bring back a local state that is gone or falsy" {
+    let a = y.protocols.Awareness.new(1)
+    let _ = a.set_local_state(.Some(.Number(0.0)))?
+    a.set_time(60_000)
+    assert a.tick().updated.is_empty()
+    let _ = a.set_local_state(.None)?
+    a.set_time(120_000)
+    assert a.tick().updated.is_empty() && a.clock(1) == .Some(2)
+}
+
+test "tick removes remote states after 30 s" {
+    let a = y.protocols.Awareness.new(1)
+    a.set_time(100_000)
+    let _ = a.apply_update(update([(3, 1, "{}"), (2, 1, "{}")]))?
+    a.set_time(101_000)
+    let _ = a.apply_update(update([(4, 1, "{}")]))?
+    a.set_time(129_999)
+    assert a.tick().removed.is_empty()
+    a.set_time(130_000)
+    let change = a.tick()
+    // In the order first heard of.
+    assert change.removed == [3, 2] && change.updated.is_empty()
+    assert a.clients() == [1, 4] && a.clock(3) == .Some(1)
+    // One call renews and removes.
+    a.set_time(145_000)
+    let both = a.tick()
+    assert both.removed == [4] && both.updated == [1]
+}
+
+test "removing states reports those that were there, and raises the local clock" {
+    let a = y.protocols.Awareness.new(1)
+    let _ = a.apply_update(update([(2, 3, "{}")]))?
+    let change = a.remove_states([2, 9, 1, 2])
+    assert change.removed == [2, 1] && change.updated.is_empty()
+    assert a.clients().is_empty() && a.clock(2) == .Some(3) && a.clock(1) == .Some(1)
+    assert a.encode_update([1, 2])? == update([(1, 1, "null"), (2, 3, "null")])
+    assert (try a.encode_update([9])).is_err()
+}
+
+test "a field is set on a copy of the local state, as JavaScript spreads it" {
+    let a = y.protocols.Awareness.new(1)
+    let change = a.set_local_state_field("name", .Str("ann"))?
+    assert change.updated == [1] && change.changed == [1]
+    assert a.encode_update([1])? == update([(1, 1, "{\"name\":\"ann\"}")])
+
+    let _ = a.set_local_state(.Some(.Str("é😀")))?
+    let _ = a.set_local_state_field("z", .Null)?
+    assert a.encode_update([1])? == update([(1, 3, "{\"0\":\"é\",\"1\":\"\u{fffd}\",\"2\":\"\u{fffd}\",\"z\":null}")])
+    let _ = a.set_local_state(.Some(.Array([.Bool(true)])))?
+    let _ = a.set_local_state_field("z", .Null)?
+    assert a.encode_update([1])? == update([(1, 5, "{\"0\":true,\"z\":null}")])
+
+    assert (try a.set_local_state_field("n", .Bigint(1))).is_err()
+    // Without a local state nothing happens.
+    let _ = a.set_local_state(.None)?
+    let none = a.set_local_state_field("name", .Str("ann"))?
+    assert none.updated.is_empty() && none.added.is_empty() && a.clock(1) == .Some(6)
+}
+
+test "a state is compared as lib0 compares it" {
+    let a = y.protocols.Awareness.new(1)
+    // A `constructor` property makes an object unequal even to itself.
+    let _ = a.apply_update(update([(2, 1, "{\"constructor\":1}")]))?
+    let quirk = a.apply_update(update([(2, 2, "{\"constructor\":1}")]))?
+    assert quirk.changed == [2]
+    // A key the other side lacks reads as undefined there.
+    let _ = a.apply_update(update([(3, 1, "{\"a\":1,\"b\":[2]}")]))?
+    assert a.apply_update(update([(3, 2, "{\"b\":[2],\"a\":1}")]))?.changed.is_empty()
+    assert a.apply_update(update([(3, 3, "{\"a\":1,\"c\":[2]}")]))?.changed == [3]
+}
+
+test "a state set again is compared by value, not by identity" {
+    // Yjs calls a part two states share equal to itself, so setting one field twice can report no
+    // change where lib0 would compare unequal. Values here have no identity.
+    let a = y.protocols.Awareness.new(1)
+    let inner = y.Object.new()
+    inner.set("constructor", .Number(1.0))
+    let _ = a.set_local_state_field("inner", .Object(inner))?
+    let _ = a.set_local_state_field("n", .Number(1.0))?
+    assert a.set_local_state_field("n", .Number(1.0))?.changed == [1]
+}
+
+test "other states can be encoded for a client, and an update rewritten" {
+    let a = y.protocols.Awareness.new(1)
+    let states: std.BTreeMap<u64, y.Value> = std.BTreeMap.new()
+    states.insert(1, .Str("other"))
+    assert a.encode_update_with([1], states)? == update([(1, 0, "\"other\"")])
+
+    let given = update([(2, 1, "{\"n\":1}"), (3, 1, "null")])
+    // Unlike encoding, rewriting sends a falsy state as it is.
+    let zero = y.protocols.modify_awareness_update(given.view_of(), { _ => y.Value.Number(0.0) })?
+    assert zero == update([(2, 1, "0"), (3, 1, "0")])
+    let same = y.protocols.modify_awareness_update(given.view_of(), { state => state.clone() })?
+    assert same == given
+    let unwritable: Option<Vec<u8>> = try y.protocols.modify_awareness_update(given.view_of(), { _ => y.Value.Undefined })
+    let malformed: Option<Vec<u8>> = try y.protocols.modify_awareness_update([0x01], { state => state.clone() })
+    assert unwritable.is_none() && malformed.is_none()
+}

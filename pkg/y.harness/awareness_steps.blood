@@ -1,0 +1,208 @@
+// The steps on awareness instances, named by index in creation order. A change is answered as the
+// arrays of added, updated, removed and really changed clients; a call that was refused as false.
+namespace y.harness
+
+const NEW_AWARENESS: u8 = 64 // client_id:u64
+const AWARENESS_SET_TIME: u8 = 65 // awareness:u32, ms:u64
+const AWARENESS_TICK: u8 = 66 // awareness:u32
+const AWARENESS_SET_STATE: u8 = 67 // awareness:u32, value, where null takes the client offline
+const AWARENESS_SET_FIELD: u8 = 68 // awareness:u32, field:string, value
+const AWARENESS_REMOVE: u8 = 69 // awareness:u32, clients
+const AWARENESS_APPLY: u8 = 70 // awareness:u32, update
+const AWARENESS_ENCODE: u8 = 71 // awareness:u32, clients, others:u8, (count:u32, (client:u64, value)*)?
+const AWARENESS_MODIFY: u8 = 72 // update, how:u8
+const AWARENESS_STATES: u8 = 73 // awareness:u32, clients
+// clients = count:u32, u64*
+// update  = len:u32, u8*
+
+// What AWARENESS_MODIFY does to each state.
+const KEEP: u8 = 0
+const WRAP: u8 = 1
+const TO_NULL: u8 = 2
+const TO_ZERO: u8 = 3
+const FORGET: u8 = 4
+
+priv fn awareness_step(
+    op: u8,
+    mut r: std.bytes.Reader,
+    mut all: Vec<y.protocols.Awareness>,
+    mut response: std.bytes.Bytes,
+) fails { BadRequest } {
+    if op == NEW_AWARENESS {
+        let client_id = read_u64(mut r)?
+        all.push(y.protocols.Awareness.new(client_id))
+        response.push_byte(NOTHING)
+    } else if op == AWARENESS_SET_TIME {
+        let i = read_awareness(mut r, all)?
+        let ms = read_u64(mut r)?
+        all[i].set_time(ms)
+        response.push_byte(NOTHING)
+    } else if op == AWARENESS_TICK {
+        let i = read_awareness(mut r, all)?
+        let change = all[i].tick()
+        push_value_result(mut response, change_wire(change))
+    } else if op == AWARENESS_SET_STATE {
+        let i = read_awareness(mut r, all)?
+        let value = plain(read_value(mut r)?)
+        let state: Option<y.Value> = if value is .Null { .None } else { .Some(value) }
+        push_change(mut response, try all[i].set_local_state(state))
+    } else if op == AWARENESS_SET_FIELD {
+        let i = read_awareness(mut r, all)?
+        let field = read_str(mut r)?
+        let value = plain(read_value(mut r)?)
+        push_change(mut response, try all[i].set_local_state_field(field, value))
+    } else if op == AWARENESS_REMOVE {
+        let i = read_awareness(mut r, all)?
+        let clients = read_clients(mut r)?
+        let change = all[i].remove_states(clients.view_of())
+        push_value_result(mut response, change_wire(change))
+    } else if op == AWARENESS_APPLY {
+        let i = read_awareness(mut r, all)?
+        let update = read_update_bytes(mut r)?
+        push_change(mut response, try all[i].apply_update(update.view_of()))
+    } else if op == AWARENESS_ENCODE {
+        let i = read_awareness(mut r, all)?
+        encode_step(mut r, all[i], mut response)?
+    } else if op == AWARENESS_MODIFY {
+        modify_step(mut r, mut response)?
+    } else if op == AWARENESS_STATES {
+        let i = read_awareness(mut r, all)?
+        let clients = read_clients(mut r)?
+        push_value_result(mut response, states_wire(all[i], clients))
+    } else {
+        fail BadRequest {}
+    }
+}
+
+priv fn encode_step(
+    mut r: std.bytes.Reader,
+    a: y.protocols.Awareness,
+    mut response: std.bytes.Bytes,
+) fails { BadRequest } {
+    let clients = read_clients(mut r)?
+    if read_u8(mut r)? == 0 {
+        match try a.encode_update(clients.view_of()) {
+            .Ok(bytes) => push_bytes_result(mut response, bytes.view_of()),
+            .Err(_) => push_value_result(mut response, .Bool(false)),
+        }
+    } else {
+        let states: std.BTreeMap<u64, y.Value> = std.BTreeMap.new()
+        let count = read_u32(mut r)?
+        for _ in 0..count {
+            let client = read_u64(mut r)?
+            let value = plain(read_value(mut r)?)
+            states.insert(client, value)
+        }
+        let bytes: Option<Vec<u8>> = try a.encode_update_with(clients.view_of(), states)
+        match bytes {
+            .Some(bytes) => push_bytes_result(mut response, bytes.view_of()),
+            .None => push_value_result(mut response, .Bool(false)),
+        }
+    }
+}
+
+priv fn modify_step(mut r: std.bytes.Reader, mut response: std.bytes.Bytes) fails { BadRequest } {
+    let update = read_update_bytes(mut r)?
+    let how = read_u8(mut r)?
+    if how > FORGET {
+        fail BadRequest {}
+    }
+    let bytes: Option<Vec<u8>> = try y.protocols.modify_awareness_update(
+        update.view_of(),
+        { state => modified(how, state.clone()) },
+    )
+    match bytes {
+        .Some(bytes) => push_bytes_result(mut response, bytes.view_of()),
+        .None => push_value_result(mut response, .Bool(false)),
+    }
+}
+
+priv fn modified(how: u8, move state: y.Value) -> y.Value {
+    if how == KEEP {
+        state
+    } else if how == WRAP {
+        .Array([state])
+    } else if how == TO_NULL {
+        .Null
+    } else if how == TO_ZERO {
+        .Number(0.0)
+    } else {
+        .Undefined
+    }
+}
+
+priv fn read_awareness(mut r: std.bytes.Reader, all: Vec<y.protocols.Awareness>) -> u64 fails { BadRequest } {
+    let i = read_u32(mut r)?.to_u64()
+    if i >= all.len() {
+        fail BadRequest {}
+    }
+    i
+}
+
+priv fn read_clients(mut r: std.bytes.Reader) -> Vec<u64> fails { BadRequest } {
+    let count = read_u32(mut r)?
+    let clients: Vec<u64> = []
+    for _ in 0..count {
+        clients.push(read_u64(mut r)?)
+    }
+    clients
+}
+
+priv fn read_update_bytes(mut r: std.bytes.Reader) -> Vec<u8> fails { BadRequest } {
+    let len = read_u32(mut r)?.to_u64()
+    let .Some(bytes) = r.take(len) else { fail BadRequest {} }
+    let update: Vec<u8> = []
+    for byte in bytes {
+        update.push(byte)
+    }
+    update
+}
+
+priv fn push_change<E>(mut response: std.bytes.Bytes, change: Result<y.protocols.AwarenessChange, E>) {
+    match change {
+        .Ok(made) => push_value_result(mut response, change_wire(made)),
+        .Err(_) => push_value_result(mut response, .Bool(false)),
+    }
+}
+
+priv fn change_wire(change: y.protocols.AwarenessChange) -> Wire {
+    .Array([
+        clients_wire(change.added),
+        clients_wire(change.updated),
+        clients_wire(change.removed),
+        clients_wire(change.changed),
+    ])
+}
+
+priv fn clients_wire(clients: Vec<u64>) -> Wire {
+    let items: Vec<Wire> = []
+    for client in clients {
+        items.push(number_wire(client))
+    }
+    .Array(items)
+}
+
+priv fn number_wire(n: u64) -> Wire {
+    .Number(n.to_f64().to_bits())
+}
+
+/// The local state, the states in order, and the clock of each of `clients`.
+priv fn states_wire(a: y.protocols.Awareness, clients: Vec<u64>) -> Wire {
+    let states: Vec<Wire> = []
+    for client in a.clients() {
+        let .Some(state) = a.state(client) else { assert false }
+        states.push(.Array([number_wire(client), value_wire(state)]))
+    }
+    let clocks: Vec<Wire> = []
+    for client in clients {
+        clocks.push(match a.clock(client) {
+            .Some(clock) => number_wire(clock),
+            .None => Wire.Null,
+        })
+    }
+    let local = match a.local_state() {
+        .Some(state) => value_wire(state),
+        .None => Wire.Null,
+    }
+    .Array([local, .Array(states), .Array(clocks)])
+}

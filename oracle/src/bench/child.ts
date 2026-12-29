@@ -4,6 +4,8 @@
 //   node child.ts yjs-time <workload> <n>
 //   node child.ts yjs-memory <workload> <n> <apply|empty>
 //   node child.ts wasm <module.wasm> <request file>
+// First, as the oracle sets its clock before lib0 loads.
+import '../clock.ts'
 import { readFileSync } from 'node:fs'
 import { performance } from 'node:perf_hooks'
 import * as Y from 'yjs'

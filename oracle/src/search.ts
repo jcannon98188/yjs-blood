@@ -45,9 +45,14 @@ export function faultsOf(port: Port, batch: Script[], yjs = batch.map(runOnYjs))
 }
 
 /** Has `fast-check` try `passes` on the scripts of a seed, and answers the smallest that fails it. */
-async function check(seed: number, count: number, passes: (script: Script) => boolean): Promise<Script | undefined> {
+async function check(
+  arbitrary: fc.Arbitrary<Script>,
+  seed: number,
+  count: number,
+  passes: (script: Script) => boolean,
+): Promise<Script | undefined> {
   let smallest: Script | undefined
-  await fc.assert(fc.property(scripts, passes), {
+  await fc.assert(fc.property(arbitrary, passes), {
     seed,
     numRuns: count,
     // A failure is answered here, not thrown.
@@ -58,20 +63,21 @@ async function check(seed: number, count: number, passes: (script: Script) => bo
 }
 
 /** The scripts that `fast-check` tries for a seed, in the order it tries them. */
-async function sample(seed: number, count: number): Promise<Script[]> {
+async function sample(arbitrary: fc.Arbitrary<Script>, seed: number, count: number): Promise<Script[]> {
   const batch: Script[] = []
   // Copies, as `fast-check` keeps its own to shrink, and may hand out one object twice.
-  await check(seed, count, (script) => batch.push(structuredClone(script)) > 0)
+  await check(arbitrary, seed, count, (script) => batch.push(structuredClone(script)) > 0)
   return batch
 }
 
 /**
- * Drops each step the fault does without, last first. Documents stay, as later steps number them, but
- * lose the options it does without.
+ * Drops each step the fault does without, last first. Documents and awareness instances stay, as later
+ * steps number them, but documents lose the options it does without.
  */
 function prune(script: Script, stillWrong: (script: Script) => boolean): Script {
   for (let i = script.length - 1; i >= 0; i--) {
     const step = script[i]
+    if (step.op === 'newAwareness') continue
     const without =
       step.op === 'newDoc'
         ? script.with(i, { op: 'newDoc', clientID: step.clientID, ...(step.seed !== undefined && { seed: step.seed }) })
@@ -84,6 +90,7 @@ function prune(script: Script, stillWrong: (script: Script) => boolean): Script 
 /** `index` is the first script of the seed that goes wrong on `port` in the way `kind` says. */
 async function shrink(
   port: Port,
+  arbitrary: fc.Arbitrary<Script>,
   seed: number,
   count: number,
   index: number,
@@ -93,15 +100,19 @@ async function shrink(
   // `fast-check` shrinks only what it ran itself, so it goes through the seed again. The scripts
   // before the failing one are known to pass.
   let run = 0
-  const smallest = await check(seed, count, (script) => run++ < index || !stillWrong(structuredClone(script)))
+  const smallest = await check(arbitrary, seed, count, (script) => run++ < index || !stillWrong(structuredClone(script)))
   if (!smallest) throw new Error(`script ${index} of seed ${seed} went right the second time`)
   const resolved = structuredClone(smallest)
   runOnYjs(resolved)
   return prune(resolved, stillWrong)
 }
 
-export async function search(builds: Build[], { seed, count }: { seed: number; count: number }): Promise<Search> {
-  const batch = await sample(seed, count)
+export async function search(
+  builds: Build[],
+  { seed, count }: { seed: number; count: number },
+  arbitrary = scripts,
+): Promise<Search> {
+  const batch = await sample(arbitrary, seed, count)
   const yjs = batch.map(runOnYjs)
   const differing: Search['differing'] = {}
   let first: { target: Target; port: Port; index: number; kind: Fault['kind'] } | undefined
@@ -114,7 +125,7 @@ export async function search(builds: Build[], { seed, count }: { seed: number; c
   if (!first) return { differing }
 
   const { target, port, index, kind } = first
-  const script = await shrink(port, seed, count, index, kind)
+  const script = await shrink(port, arbitrary, seed, count, index, kind)
   return { differing, found: { target, index, script, fault: faultsOf(port, [script])[0]! } }
 }
 
