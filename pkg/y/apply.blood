@@ -381,17 +381,17 @@ priv fn integrate_ref(mut doc: y.Doc, move ref: StructRef) fails { lib0.Malforme
 }
 
 priv fn is_gc(store: Store, key: Option<std.SlotMap.Key<Item>>) -> bool {
-    match key {
-        .Some(k) => item(store, k).content is .Gc,
-        .None => false,
-    }
+    let .Some(k) = key else { return false }
+    // Bound first: testing the content of a call's result copies it, the whole of a merged run.
+    let found = item(store, k)
+    found.content is .Gc
 }
 
 /// The struct that starts at `id`, cutting one in two if need be.
 priv fn clean_start(mut doc: y.Doc, id: Id) -> std.SlotMap.Key<Item> {
     let key = struct_at(doc.store, id)
     let start = item(doc.store, key).id.clock
-    if start < id.clock && !(item(doc.store, key).content is .Gc) {
+    if start < id.clock && !is_gc(doc.store, .Some(key)) {
         return split(mut doc, key, id.clock - start)
     }
     key

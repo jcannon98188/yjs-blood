@@ -2,10 +2,11 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { check } from '../src/bench/check.ts'
 import { grows } from '../src/bench/growth.ts'
-import { buildForBench, measure, type Plant } from '../src/bench/measure.ts'
+import { buildForBench, measure, type Measured, type Plant } from '../src/bench/measure.ts'
 // Before anything that loads lib0, as it sets the clock.
-import { runOnYjs } from '../src/yjs.ts'
-import { WORKLOADS } from '../src/bench/workloads.ts'
+import { runKeeping, runOnYjs } from '../src/yjs.ts'
+import type * as Y from 'yjs'
+import { emptied, WORKLOADS } from '../src/bench/workloads.ts'
 import type { Step } from '../src/script.ts'
 
 test('growth from N to 4N fails only when it is more than twice Yjs’s', () => {
@@ -17,6 +18,22 @@ test('growth from N to 4N fails only when it is more than twice Yjs’s', () => 
 test('a time lost in the noise of a subtraction is read as the smallest one that counts', () => {
   const judged = grows({ small: -0.4, big: 3 }, { small: 1, big: 4 }, 2)
   assert.deepEqual(judged, { port: 1.5, yjs: 2, failed: false })
+})
+
+test('Yjs’s short times are not raised to what the port’s are out by', () => {
+  // B1.2 at N and 4N: both sides are linear, and Yjs's encoding and load take well under the port's floors.
+  const at = (encode: number, load: number, yjsEncode: number, yjsLoad: number, apply = 1, yjsApply = 1): Measured => {
+    const port = { apply, encode, load, memory: 1, replay: 1 }
+    return { yjs: { apply: yjsApply, encode: yjsEncode, load: yjsLoad, memory: 1 }, native: port, wasm: port }
+  }
+  const small = at(0.59, 0.666, 0.0558, 0.0757)
+  const failed = (big: Measured) => check(small, big).filter((verdict) => verdict.failed)
+  assert.deepEqual(failed(at(2.29, 2.3, 0.232, 0.247)), [])
+  // A port that grows with the square still fails.
+  assert.equal(failed(at(9.44, 10.7, 0.232, 0.247)).length, 4)
+  // B1.6: the apply grows less than the document does, and Yjs's is under the port's floor at both sizes.
+  const apply = (port: number, yjs: number) => at(1, 1, 1, 1, port, yjs)
+  assert.deepEqual(check(apply(4.65, 0.669), apply(12.8, 1.04)).filter((verdict) => verdict.failed), [])
 })
 
 test('Yjs’s memory grows with the document, not with what V8 sets aside for any run', () => {
@@ -54,6 +71,22 @@ test('every text workload of B1 writes what it says, with no transaction failing
     // All but the two that delete leave at least a unit for each of the 100.
     if (!workload.name.includes('delete')) assert.ok(last.value.length >= 100, workload.name)
   }
+})
+
+test('the sync workload reads every kind of message, refusing none, and its empty replay writes nothing', () => {
+  const sync = WORKLOADS.find((workload) => workload.name === 'sync')!
+  const steps = sync.steps(100)
+  const results = runOnYjs(steps)
+  const types = steps.flatMap((step, i) => {
+    const result = results[i]
+    return step.op === 'syncRead' && result.kind === 'value' ? [(result.value as unknown[])[0]] : []
+  })
+  // Both ask and are answered, then the peer's 100 later transactions come one message each.
+  assert.deepEqual(types, [0, 1, 0, 1, ...Array(100).fill(2)])
+
+  const docs: Y.Doc[] = []
+  runKeeping(emptied(steps), docs)
+  assert.ok(docs.every((doc) => doc.store.clients.size === 0))
 })
 
 /** The port alone writes the whole document after every transaction: N of them cost N squared. */

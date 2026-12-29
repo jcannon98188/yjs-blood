@@ -183,7 +183,8 @@ pub fn Map.get_shared(m: y.Map, doc: y.Doc, key: str) -> Option<y.Shared> {
 
 /// The type an item holds, if it holds one.
 priv fn held_by(store: Store, key: std.SlotMap.Key<Item>) -> Option<y.Shared> {
-    match item(store, key).content {
+    let found = item(store, key)
+    match found.content {
         .Type(index) => .Some(shared_at(store, index)),
         _ => .None,
     }
