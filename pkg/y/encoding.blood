@@ -1,17 +1,209 @@
+// The v1 format. Ported from yjs 13.6.33, `utils/encoding.js`, `utils/UpdateEncoder.js` and the
+// `write` methods of `structs/Item.js`, `ContentAny.js` and `ContentDeleted.js` (MIT, (c) Kevin
+// Jahns and contributors).
 namespace y
 
+// The content's kind, in the low five bits of an item's info byte.
+const DELETED_REF: u8 = 1
+const ANY_REF: u8 = 8
+// The rest of the info byte.
+const HAS_ORIGIN: u8 = 0x80
+const HAS_RIGHT_ORIGIN: u8 = 0x40
+const HAS_SUB: u8 = 0x20
+
+/// What the store is written through: v2 will differ only behind these methods.
+struct UpdateEncoder {
+    rest: lib0.Encoder
+}
+
+priv fn UpdateEncoder.write_count(mut e: UpdateEncoder, n: u64) {
+    e.rest.write_var_uint(n)
+}
+
+priv fn UpdateEncoder.write_client(mut e: UpdateEncoder, client: u64) {
+    e.rest.write_var_uint(client)
+}
+
+priv fn UpdateEncoder.write_clock(mut e: UpdateEncoder, clock: u64) {
+    e.rest.write_var_uint(clock)
+}
+
+priv fn UpdateEncoder.write_info(mut e: UpdateEncoder, info: u8) {
+    e.rest.write_u8(info)
+}
+
+priv fn UpdateEncoder.write_id(mut e: UpdateEncoder, id: Id) {
+    e.rest.write_var_uint(id.client)
+    e.rest.write_var_uint(id.clock)
+}
+
+/// The parent is a root, named by the string that follows.
+priv fn UpdateEncoder.write_root_parent(mut e: UpdateEncoder, name: str) {
+    e.rest.write_var_uint(1)
+    e.rest.write_var_string(name)
+}
+
+priv fn UpdateEncoder.write_string(mut e: UpdateEncoder, s: str) {
+    e.rest.write_var_string(s)
+}
+
+priv fn UpdateEncoder.write_len(mut e: UpdateEncoder, len: u64) {
+    e.rest.write_var_uint(len)
+}
+
+/// lib0's `writeAny`: a tag, then the value.
+priv fn UpdateEncoder.write_any(mut e: UpdateEncoder, value: y.Value) {
+    match value {
+        .Null => e.rest.write_u8(126),
+        .Bool(b) => e.rest.write_u8(if b { 120 } else { 121 }),
+        .Number(x) => e.write_any_number(x),
+        .Str(s) => {
+            e.rest.write_u8(119)
+            e.rest.write_var_string(s)
+        }
+    }
+}
+
+/// The smallest of an integer of up to 31 bits, a 32-bit float and a 64-bit float that holds `x`.
+/// NaN equals nothing, so it takes the last.
+priv fn UpdateEncoder.write_any_number(mut e: UpdateEncoder, x: f64) {
+    if x.abs() <= 2147483647.0 && x.to_i64().to_f64() == x {
+        e.rest.write_u8(125)
+        e.rest.write_var_int(x.to_bits() >> 63 == 1, x.abs().to_u64())
+    } else if x.to_f32().to_f64() == x {
+        e.rest.write_u8(124)
+        e.rest.write_f32(x.to_f32())
+    } else {
+        e.rest.write_u8(123)
+        e.rest.write_f64(x)
+    }
+}
+
+/// Writes the item from unit `offset` on.
+priv fn write_item(mut e: UpdateEncoder, store: Store, key: std.SlotMap.Key<Item>, offset: u64) {
+    let it = item(store, key)
+    let origin: Option<Id> = if offset > 0 {
+        .Some(Id { client: it.id.client, clock: it.id.clock + offset - 1 })
+    } else {
+        it.origin
+    }
+    let kind = match it.content {
+        .Any(_) => ANY_REF,
+        .Deleted => DELETED_REF,
+    }
+    let info = kind
+        | (if origin.is_some() { HAS_ORIGIN } else { 0 })
+        | (if it.right_origin.is_some() { HAS_RIGHT_ORIGIN } else { 0 })
+        | (if it.sub.is_some() { HAS_SUB } else { 0 })
+    e.write_info(info)
+    if origin is .Some(id) {
+        e.write_id(id)
+    }
+    if it.right_origin is .Some(id) {
+        e.write_id(id)
+    }
+    // With a neighbour to copy them from, a reader needs neither the parent nor the key.
+    if origin.is_none() && it.right_origin.is_none() {
+        e.write_root_parent(store.types[it.parent].name)
+        if it.sub is .Some(sub) {
+            e.write_string(sub)
+        }
+    }
+    match it.content {
+        .Any(values) => {
+            e.write_len(values.len() - offset)
+            for i in offset..values.len() {
+                e.write_any(values[i])
+            }
+        }
+        .Deleted => e.write_len(it.len - offset),
+    }
+}
+
+priv fn write_delete_set(mut e: UpdateEncoder, ranges: Vec<Range>) {
+    let clients: u64 = 0
+    for i in 0..ranges.len() {
+        if i == 0 || ranges[i].client != ranges[i - 1].client {
+            clients += 1
+        }
+    }
+    e.write_count(clients)
+    loop (start: u64 = 0) {
+        if start == ranges.len() {
+            break
+        }
+        let client = ranges[start].client
+        let end = start + 1
+        while end < ranges.len() && ranges[end].client == client {
+            end += 1
+        }
+        e.write_client(client)
+        e.write_count(end - start)
+        for i in start..end {
+            e.write_clock(ranges[i].clock)
+            e.write_len(ranges[i].len)
+        }
+        continue(end)
+    }
+}
+
+/// Client indexes, highest client ID first.
+priv fn clients_by_id_descending(store: Store) -> Vec<u64> {
+    let order: Vec<u64> = []
+    store.client_index.for_each({ _, index => order.push(index) })
+    order.reverse()
+    order
+}
+
+/// Every struct past `since`, a clock by client index with 0 for those past its end.
+priv fn write_structs(mut e: UpdateEncoder, store: Store, since: Vec<u64>) {
+    let fresh: Vec<u64> = []
+    for client in clients_by_id_descending(store) {
+        let from = if client < since.len() { since[client] } else { 0 }
+        if client_state(store, client) > from {
+            fresh.push(client)
+        }
+    }
+    e.write_count(fresh.len())
+    for client in fresh {
+        let from = if client < since.len() { since[client] } else { 0 }
+        let n = store.clients[client].structs.len()
+        let clock = std.num.max(from, item(store, store.clients[client].structs[0]).id.clock)
+        let start = find_index(store, client, clock)
+        e.write_count(n - start)
+        e.write_client(store.clients[client].id)
+        e.write_clock(clock)
+        let first = store.clients[client].structs[start]
+        write_item(mut e, store, first, clock - item(store, first).id.clock)
+        for i in (start + 1)..n {
+            write_item(mut e, store, store.clients[client].structs[i], 0)
+        }
+    }
+}
+
+/// What a transaction added since `before`.
+priv fn encode_transaction(store: Store, before: Vec<u64>, deleted: Vec<Range>) -> Vec<u8> {
+    let e = UpdateEncoder { rest: lib0.Encoder.new() }
+    write_structs(mut e, store, before)
+    write_delete_set(mut e, deleted)
+    e.rest.into_bytes()
+}
+
 /// The clocks this document has seen, in the v1 format.
-pub fn Doc.encode_state_vector(doc: Doc) -> Vec<u8> {
+pub fn Doc.encode_state_vector(doc: y.Doc) -> Vec<u8> {
     let e = lib0.Encoder.new()
-    // No document holds structs yet, so no client has a clock.
-    e.write_var_uint(0)
+    e.write_var_uint(doc.store.clients.len())
+    for client in clients_by_id_descending(doc.store) {
+        e.write_var_uint(doc.store.clients[client].id)
+        e.write_var_uint(client_state(doc.store, client))
+    }
     e.into_bytes()
 }
 
 /// The whole document as one v1 update.
-pub fn Doc.encode_state_as_update(doc: Doc) -> Vec<u8> {
-    let e = lib0.Encoder.new()
-    e.write_var_uint(0) // clients with structs
-    e.write_var_uint(0) // clients with deletes
-    e.into_bytes()
+pub fn Doc.encode_state_as_update(doc: y.Doc) -> Vec<u8> {
+    let e = UpdateEncoder { rest: lib0.Encoder.new() }
+    write_structs(mut e, doc.store, [])
+    write_delete_set(mut e, deletes_in(doc.store))
+    e.rest.into_bytes()
 }

@@ -1,0 +1,110 @@
+// A shared map. Ported from yjs 13.6.33, `types/AbstractType.js` (MIT, (c) Kevin Jahns and
+// contributors).
+namespace y
+
+/// A map in one document. It holds no borrow of the document.
+@derive(Copy)
+pub struct Map {
+    priv index: u64
+}
+
+/// The root map called `name`, created if missing.
+pub fn Doc.map(mut doc: y.Doc, name: str) -> y.Map {
+    y.Map { index: root_type(mut doc.store, name) }
+}
+
+pub fn Map.set(m: y.Map, mut tx: y.Txn, key: str, move value: y.Value) {
+    let left = tx.doc.store.types[m.index].map.get_cloned(key)
+    let origin: Option<Id> = match left {
+        .Some(k) => .Some(last_id(item(tx.doc.store, k))),
+        .None => .None,
+    }
+    let client = tx.doc.client_id
+    let id = Id { client, clock: state(tx.doc.store, client) }
+    integrate(mut tx.doc.store, mut tx.doc.current.deleted, NewItem {
+        id,
+        origin,
+        right_origin: .None,
+        left,
+        right: .None,
+        parent: m.index,
+        sub: .Some(key.clone()),
+        content: .Any([value]),
+    })
+}
+
+/// Deletes the entry under `key`, if there is one.
+pub fn Map.delete(m: y.Map, mut tx: y.Txn, key: str) {
+    if tx.doc.store.types[m.index].map.get_cloned(key) is .Some(current) {
+        delete_item(mut tx.doc.store, mut tx.doc.current.deleted, current)
+    }
+}
+
+/// The value under `key`.
+pub fn Map.get(m: y.Map, doc: y.Doc, key: str) -> Option<y.Value> {
+    match doc.store.types[m.index].map.get_cloned(key) {
+        .Some(current) => entry_value(doc.store, current),
+        .None => .None,
+    }
+}
+
+pub fn Map.has(m: y.Map, doc: y.Doc, key: str) -> bool {
+    match doc.store.types[m.index].map.get_cloned(key) {
+        .Some(current) => !item(doc.store, current).deleted,
+        .None => false,
+    }
+}
+
+/// One entry of a map.
+pub struct MapEntry {
+    pub key: str
+    pub value: y.Value
+}
+
+/// The entries in the order their keys were first set.
+pub fn Map.entries(m: y.Map, doc: y.Doc) -> Vec<y.MapEntry> {
+    let entries: Vec<y.MapEntry> = []
+    for key in doc.store.types[m.index].keys {
+        if m.get(doc, key) is .Some(value) {
+            entries.push(y.MapEntry { key: key.clone(), value })
+        }
+    }
+    entries
+}
+
+/// The number of entries.
+pub fn Map.size(m: y.Map, doc: y.Doc) -> u64 {
+    let size: u64 = 0
+    for key in doc.store.types[m.index].keys {
+        if m.has(doc, key) {
+            size += 1
+        }
+    }
+    size
+}
+
+pub fn Map.keys(m: y.Map, doc: y.Doc) -> Vec<str> {
+    let keys: Vec<str> = []
+    for entry in m.entries(doc) {
+        keys.push(entry.key.clone())
+    }
+    keys
+}
+
+pub fn Map.values(m: y.Map, doc: y.Doc) -> Vec<y.Value> {
+    let values: Vec<y.Value> = []
+    for entry in m.entries(doc) {
+        values.push(entry.value.clone())
+    }
+    values
+}
+
+/// What an entry's item holds, unless it is deleted: the last of its units.
+priv fn entry_value(store: Store, key: std.SlotMap.Key<Item>) -> Option<y.Value> {
+    let it = item(store, key)
+    if it.deleted {
+        return .None
+    }
+    let .Any(values) = it.content else { assert false }
+    .Some(values[it.len - 1].clone())
+}

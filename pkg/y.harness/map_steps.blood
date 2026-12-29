@@ -1,0 +1,150 @@
+// The steps that write and read maps. A transaction's operations are all read before it opens, so a
+// request that is not the protocol changes nothing.
+//
+// operation = SET map:string, key:string, value | DELETE map:string, key:string
+//           | NESTED count:u32, operation* | FAIL
+namespace y.harness
+
+const SET: u8 = 1
+const DELETE: u8 = 2
+const NESTED: u8 = 3 // a transaction inside this one
+const FAIL: u8 = 4 // the body fails here
+
+/// How far transactions may nest: reading one recurses, and a wasm stack is small.
+const MAX_NESTING: u64 = 32
+
+enum Operation {
+    Set { map: str, key: str, value: y.Value }
+    Delete { map: str, key: str }
+    Nested(Vec<Operation>)
+    Fail
+}
+
+/// What a script's `fail` operation raises.
+@derive(Copy)
+struct ScriptFailed {}
+
+/// Runs one transaction and answers the updates it reported.
+priv fn transact_step(mut r: std.bytes.Reader, mut doc: y.Doc) -> Wire fails { BadRequest } {
+    let operations = read_operations(mut r, 0)?
+    let updates: Vec<Wire> = []
+    // Yjs reports a body that threw too, so the answer is the same either way.
+    let _outcome = try doc.transact(.{}, { mut tx => apply(mut tx, operations)? }, { mut d, event =>
+        if event == .Update { updates.push(.Binary(d.update_v1())) }
+    })
+    .Array(updates)
+}
+
+priv fn read_operations(mut r: std.bytes.Reader, depth: u64) -> Vec<Operation> fails { BadRequest } {
+    if depth > MAX_NESTING {
+        fail BadRequest {}
+    }
+    let count = read_u32(mut r)?
+    let operations: Vec<Operation> = []
+    for _ in 0..count {
+        let op = read_u8(mut r)?
+        if op == SET {
+            let map = read_str(mut r)?
+            let key = read_str(mut r)?
+            let value = read_plain(mut r)?
+            operations.push(.Set { map, key, value })
+        } else if op == DELETE {
+            let map = read_str(mut r)?
+            let key = read_str(mut r)?
+            operations.push(.Delete { map, key })
+        } else if op == NESTED {
+            operations.push(.Nested(read_operations(mut r, depth + 1)?))
+        } else if op == FAIL {
+            operations.push(.Fail)
+        } else {
+            fail BadRequest {}
+        }
+    }
+    operations
+}
+
+priv fn apply(mut tx: y.Txn, operations: Vec<Operation>) fails { ScriptFailed } {
+    for operation in operations {
+        match operation {
+            .Set { map, key, value } => {
+                let handle = tx.map(map)
+                handle.set(mut tx, key, value.clone())
+            }
+            .Delete { map, key } => {
+                let handle = tx.map(map)
+                handle.delete(mut tx, key)
+            }
+            .Nested(inner) => apply_nested(mut tx, inner)?,
+            .Fail => fail ScriptFailed {},
+        }
+    }
+}
+
+priv fn apply_nested(mut tx: y.Txn, operations: Vec<Operation>) fails { ScriptFailed } {
+    tx.transact({ mut nested => apply(mut nested, operations)? })?
+}
+
+/// UTF-16 units as the library takes them: a lone surrogate becomes U+FFFD.
+priv fn read_str(mut r: std.bytes.Reader) -> str fails { BadRequest } {
+    let units = read_units(mut r)?
+    std.utf16.utf16_to_utf8_lossy(units.view_of())
+}
+
+priv fn read_plain(mut r: std.bytes.Reader) -> y.Value fails { BadRequest } {
+    let wire = read_value(mut r)?
+    match wire {
+        .Null => .Null,
+        .Bool(b) => .Bool(b),
+        .Number(bits) => .Number(std.f64.from_bits(bits)),
+        .String(units) => .Str(std.utf16.utf16_to_utf8_lossy(units.view_of())),
+        _ => fail BadRequest {},
+    }
+}
+
+priv fn string_wire(s: str) -> Wire {
+    .String(std.utf16.utf8_to_utf16(s))
+}
+
+priv fn value_wire(value: y.Value) -> Wire {
+    match value {
+        .Null => .Null,
+        .Bool(b) => .Bool(b),
+        .Number(x) => .Number(x.to_bits()),
+        .Str(s) => string_wire(s),
+    }
+}
+
+/// The value under a key, or undefined.
+priv fn map_get_step(mut r: std.bytes.Reader, mut doc: y.Doc) -> Wire fails { BadRequest } {
+    let name = read_str(mut r)?
+    let key = read_str(mut r)?
+    let map = doc.map(name)
+    match map.get(doc, key) {
+        .Some(value) => value_wire(value),
+        .None => .Undefined,
+    }
+}
+
+priv fn map_has_step(mut r: std.bytes.Reader, mut doc: y.Doc) -> Wire fails { BadRequest } {
+    let name = read_str(mut r)?
+    let key = read_str(mut r)?
+    let map = doc.map(name)
+    .Bool(map.has(doc, key))
+}
+
+priv fn map_size_step(mut r: std.bytes.Reader, mut doc: y.Doc) -> Wire fails { BadRequest } {
+    let name = read_str(mut r)?
+    let map = doc.map(name)
+    .Number(map.size(doc).to_f64().to_bits())
+}
+
+/// The entries as an array of [key, value] pairs, which keeps their order.
+priv fn map_entries_step(mut r: std.bytes.Reader, mut doc: y.Doc) -> Wire fails { BadRequest } {
+    let name = read_str(mut r)?
+    let map = doc.map(name)
+    let pairs: Vec<Wire> = []
+    for entry in map.entries(doc) {
+        pairs.push(.Array([string_wire(entry.key), value_wire(entry.value)]))
+    }
+    .Array(pairs)
+}

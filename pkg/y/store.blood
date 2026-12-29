@@ -1,0 +1,139 @@
+// The struct store: every item of one document in one slot map, and per client a list of keys
+// sorted by clock. Ported from yjs 13.6.33, `utils/StructStore.js` and `structs/Item.js` (MIT, (c)
+// Kevin Jahns and contributors).
+namespace y
+
+/// The `clock`th unit a client wrote.
+@derive(Copy, Eq)
+struct Id {
+    client: u64
+    clock: u64
+}
+
+enum Content {
+    /// One value a unit.
+    Any(Vec<y.Value>)
+    /// The length is the item's.
+    Deleted
+}
+
+struct Item {
+    id: Id
+    len: u64
+    /// The unit this was written after, as the writer saw it.
+    origin: Option<Id>
+    /// The unit this was written before, as the writer saw it.
+    right_origin: Option<Id>
+    left: Option<std.SlotMap.Key<Item>>
+    right: Option<std.SlotMap.Key<Item>>
+    /// Index of the shared type that holds it.
+    parent: u64
+    /// The map key, for an entry.
+    sub: Option<str>
+    deleted: bool
+    content: Content
+}
+
+/// A shared type. Its index never changes.
+struct Ty {
+    /// The root's name.
+    name: str
+    /// The last item written under each key, deleted or not.
+    map: std.BTreeMap<str, std.SlotMap.Key<Item>>
+    /// The keys in the order they were first set, which is Yjs's iteration order.
+    keys: Vec<str>
+}
+
+/// The structs one client wrote, by clock.
+struct Client {
+    id: u64
+    structs: Vec<std.SlotMap.Key<Item>>
+}
+
+struct Store {
+    items: std.SlotMap<Item>
+    clients: Vec<Client>
+    /// Client ID to index in `clients`: IDs are peer data.
+    client_index: std.BTreeMap<u64, u64>
+    types: Vec<Ty>
+    roots: std.BTreeMap<str, u64>
+}
+
+/// Allocates nothing: each transaction makes two empty documents.
+priv fn new_store() -> Store {
+    Store {
+        items: std.SlotMap.new(),
+        clients: [],
+        client_index: std.BTreeMap.new(),
+        types: [],
+        roots: std.BTreeMap.new(),
+    }
+}
+
+/// The index of the root called `name`, which is created if missing.
+priv fn root_type(mut store: Store, name: str) -> u64 {
+    if store.roots.get_cloned(name) is .Some(index) {
+        return index
+    }
+    let index = store.types.len()
+    store.types.push(Ty { name: name.clone(), map: std.BTreeMap.new(), keys: [] })
+    store.roots.insert(name.clone(), index)
+    index
+}
+
+priv fn item(store: Store, key: std.SlotMap.Key<Item>) -> view Item {
+    let .Some(found) = store.items.get_view(key) else { assert false }
+    found
+}
+
+priv fn slot(store: Store, key: std.SlotMap.Key<Item>) -> u64 {
+    let .Some(index) = store.items.index_of(key) else { assert false }
+    index
+}
+
+priv fn last_id(item: Item) -> Id {
+    Id { client: item.id.client, clock: item.id.clock + item.len - 1 }
+}
+
+priv fn client_slot(mut store: Store, id: u64) -> u64 {
+    if store.client_index.get_cloned(id) is .Some(index) {
+        return index
+    }
+    let index = store.clients.len()
+    store.clients.push(Client { id, structs: [] })
+    store.client_index.insert(id, index)
+    index
+}
+
+/// The clock of the next unit `client` writes, as this document knows it.
+priv fn state(store: Store, client: u64) -> u64 {
+    match store.client_index.get_cloned(client) {
+        .Some(index) => client_state(store, index),
+        .None => 0,
+    }
+}
+
+priv fn client_state(store: Store, client: u64) -> u64 {
+    let n = store.clients[client].structs.len()
+    if n == 0 {
+        return 0
+    }
+    let last = item(store, store.clients[client].structs[n - 1])
+    last.id.clock + last.len
+}
+
+/// The position of the struct that holds `clock`, which the client must have written.
+priv fn find_index(store: Store, client: u64, clock: u64) -> u64 {
+    loop (low: u64 = 0, high: u64 = store.clients[client].structs.len()) {
+        assert low < high
+        let mid = low + (high - low) / 2
+        let found = item(store, store.clients[client].structs[mid])
+        if clock < found.id.clock {
+            continue(low, mid)
+        } else if clock >= found.id.clock + found.len {
+            continue(mid + 1, high)
+        } else {
+            return mid
+        }
+    }
+}

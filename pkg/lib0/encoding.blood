@@ -21,6 +21,43 @@ pub fn Encoder.write_var_uint(mut e: Encoder, n: u64) {
     }
 }
 
+pub fn Encoder.write_u8(mut e: Encoder, byte: u8) {
+    e.bytes.push(byte)
+}
+
+/// The length in bytes, then the UTF-8.
+pub fn Encoder.write_var_string(mut e: Encoder, s: str) {
+    e.write_var_uint(s.len())
+    e.bytes.push_str(s)
+}
+
+/// A signed integer as its sign and magnitude, so that -0 stays apart from 0: six bits and the sign
+/// in the first byte, then seven bits a byte.
+pub fn Encoder.write_var_int(mut e: Encoder, negative: bool, magnitude: u64) {
+    let first = (magnitude & 0x3f) | (if negative { 0x40 } else { 0 })
+    let above = magnitude >> 6
+    e.bytes.push((first | (if above > 0 { 0x80 } else { 0 })).to_u8())
+    if above > 0 {
+        e.write_var_uint(above)
+    }
+}
+
+/// Big-endian.
+pub fn Encoder.write_f32(mut e: Encoder, x: f32) {
+    let bits = x.to_bits()
+    for i in 0..4 {
+        e.bytes.push((bits >> (24 - 8 * i.to_u32())).to_u8())
+    }
+}
+
+/// Big-endian.
+pub fn Encoder.write_f64(mut e: Encoder, x: f64) {
+    let bits = x.to_bits()
+    for i in 0..8 {
+        e.bytes.push((bits >> (56 - 8 * i)).to_u8())
+    }
+}
+
 pub fn Encoder.into_bytes(move e: Encoder) -> Vec<u8> {
     e.bytes
 }

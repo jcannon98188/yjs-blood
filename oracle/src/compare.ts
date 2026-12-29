@@ -15,6 +15,14 @@ function name(step: Step): string {
       return 'echo'
     case 'trap':
       return 'trap'
+    case 'transact':
+      return `updates of a transaction on doc ${step.doc}`
+    case 'mapGet':
+    case 'mapHas':
+      return `${step.op} ${inspect(step.map)} ${inspect(step.key)} of doc ${step.doc}`
+    case 'mapSize':
+    case 'mapEntries':
+      return `${step.op} ${inspect(step.map)} of doc ${step.doc}`
   }
 }
 
@@ -25,7 +33,7 @@ function show(result: Result): string {
     case 'bytes':
       return Buffer.from(result.bytes).toString('hex')
     case 'value':
-      return inspect(result.value, { depth: null, breakLength: Infinity })
+      return inspect(result.value, { depth: null, breakLength: Infinity, compact: true, maxArrayLength: null })
   }
 }
 

@@ -1,0 +1,50 @@
+// Which units are deleted. A set is a list of ranges, sorted by client ID highest first and then by
+// clock, which is the order the formats write. Ported from yjs 13.6.33, `utils/DeleteSet.js` (MIT,
+// (c) Kevin Jahns and contributors).
+namespace y
+
+@derive(Copy)
+struct Range {
+    client: u64
+    clock: u64
+    len: u64
+}
+
+/// Sorts ranges and joins those that touch.
+priv fn sort_and_merge(mut ranges: Vec<Range>) {
+    ranges.sort_by({ a, b =>
+        if a.client != b.client { b.client.cmp(a.client) } else { a.clock.cmp(b.clock) }
+    })
+    let merged: Vec<Range> = []
+    for range in ranges {
+        push_range(mut merged, range)
+    }
+    ranges = merged
+}
+
+/// Adds a range that does not start before the last one of the same client.
+priv fn push_range(mut ranges: Vec<Range>, range: Range) {
+    let n = ranges.len()
+    if n > 0 {
+        let last = ranges[n - 1]
+        if last.client == range.client && last.clock + last.len >= range.clock {
+            ranges[n - 1].len = std.num.max(last.len, range.clock + range.len - last.clock)
+            return
+        }
+    }
+    ranges.push(range)
+}
+
+/// Every deleted unit in the store.
+priv fn deletes_in(store: Store) -> Vec<Range> {
+    let ranges: Vec<Range> = []
+    for client in clients_by_id_descending(store) {
+        for key in store.clients[client].structs {
+            let it = item(store, key)
+            if it.deleted {
+                push_range(mut ranges, Range { client: it.id.client, clock: it.id.clock, len: it.len })
+            }
+        }
+    }
+    ranges
+}

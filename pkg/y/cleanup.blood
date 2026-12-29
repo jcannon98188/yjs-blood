@@ -1,0 +1,131 @@
+// What cleanup does to the store: collect deleted content, then join neighbouring structs, in Yjs's
+// order. Ported from yjs 13.6.33, `tryGcDeleteSet`, `tryMergeDeleteSet` and `tryToMergeWithLefts`
+// in `utils/Transaction.js` and `Item.mergeWith` (MIT, (c) Kevin Jahns and contributors).
+namespace y
+
+/// Drops the content of everything in `deleted`.
+priv fn collect(mut store: Store, deleted: Vec<Range>) {
+    for i in 0..deleted.len() {
+        let range = deleted[deleted.len() - 1 - i]
+        let client = client_slot(mut store, range.client)
+        let start = find_index(store, client, range.clock)
+        for at in start..store.clients[client].structs.len() {
+            let key = store.clients[client].structs[at]
+            let it = item(store, key)
+            if it.id.clock >= range.clock + range.len {
+                break
+            }
+            if it.deleted {
+                let slot = slot(store, key)
+                let items = store.items.values_mut()
+                items[slot].content = .Deleted
+            }
+        }
+    }
+}
+
+/// Joins the structs around everything in `deleted`.
+priv fn merge_deleted(mut store: Store, deleted: Vec<Range>) {
+    for i in 0..deleted.len() {
+        let range = deleted[deleted.len() - 1 - i]
+        let client = client_slot(mut store, range.client)
+        let last = find_index(store, client, range.clock + range.len - 1)
+        let at = std.num.min(store.clients[client].structs.len() - 1, last + 1)
+        while at > 0 && item(store, store.clients[client].structs[at]).id.clock >= range.clock {
+            let step = 1 + merge_with_lefts(mut store, client, at)
+            if step > at {
+                break
+            }
+            at -= step
+        }
+    }
+}
+
+/// Joins the structs written since `before`.
+priv fn merge_new(mut store: Store, before: Vec<u64>) {
+    for client in 0..store.clients.len() {
+        let was = if client < before.len() { before[client] } else { 0 }
+        if client_state(store, client) == was {
+            continue
+        }
+        let first = std.num.max(find_index(store, client, was), 1)
+        let at = store.clients[client].structs.len() - 1
+        while at >= first {
+            let step = 1 + merge_with_lefts(mut store, client, at)
+            if step > at {
+                break
+            }
+            at -= step
+        }
+    }
+}
+
+/// Joins the struct at `pos` into the one before it for as long as they fit, and says how many
+/// structs that removed.
+priv fn merge_with_lefts(mut store: Store, client: u64, pos: u64) -> u64 {
+    let into = pos
+    while into > 0 {
+        let left = store.clients[client].structs[into - 1]
+        let right = store.clients[client].structs[into]
+        if !mergeable(store, left, right) {
+            break
+        }
+        merge(mut store, left, right)
+        into -= 1
+    }
+    let merged = pos - into
+    if merged > 0 {
+        let n = store.clients[client].structs.len()
+        for at in (pos + 1)..n {
+            store.clients[client].structs[at - merged] = store.clients[client].structs[at]
+        }
+        store.clients[client].structs.truncate(n - merged)
+    }
+    merged
+}
+
+/// Whether one struct can stand for both: `right` was written straight after `left`, and nothing
+/// has come between them.
+priv fn mergeable(store: Store, left_key: std.SlotMap.Key<Item>, right_key: std.SlotMap.Key<Item>) -> bool {
+    let left = item(store, left_key)
+    let right = item(store, right_key)
+    let same_kind = match left.content {
+        .Any(_) => right.content is .Any(_),
+        .Deleted => right.content is .Deleted,
+    }
+    same_kind
+        && left.deleted == right.deleted
+        && right.origin == Option.Some(last_id(left))
+        && left.right == Option.Some(right_key)
+        && left.right_origin == right.right_origin
+        && left.id.client == right.id.client
+        && left.id.clock + left.len == right.id.clock
+}
+
+priv fn merge(mut store: Store, left: std.SlotMap.Key<Item>, right: std.SlotMap.Key<Item>) {
+    let .Some(gone) = store.items.remove(right) else { assert false }
+    if gone.sub is .Some(sub) {
+        if store.types[gone.parent].map.get_cloned(sub) == Option.Some(right) {
+            store.types[gone.parent].map.insert(sub.clone(), left)
+        }
+    }
+    let after = gone.right
+    let len = gone.len
+    let more = std.mem.replace(mut gone.content, .Deleted)
+    let at = slot(store, left)
+    let items = store.items.values_mut()
+    items[at].len += len
+    items[at].right = after
+    let content = std.mem.replace(mut items[at].content, .Deleted)
+    match move content {
+        .Any(values) => {
+            let .Any(tail) = move more else { assert false }
+            values.append_move(tail)
+            items[at].content = .Any(move values)
+        }
+        .Deleted => {}
+    }
+    if after is .Some(r) {
+        set_left(mut store, r, .Some(left))
+    }
+}

@@ -1,9 +1,21 @@
 // The test protocol, little-endian. It has its own format and never goes through lib0.
 // `pkg/y.harness` is the other end and documents the layout.
-import type { Result, Script, Step, Value } from './script.ts'
+import type { Operation, Result, Script, Step, Value } from './script.ts'
 
 const VERSION = 1
-const OP = { newDoc: 1, stateVector: 2, updateV1: 3, echo: 4, trap: 5 } as const
+const OP = {
+  newDoc: 1,
+  stateVector: 2,
+  updateV1: 3,
+  echo: 4,
+  trap: 5,
+  transact: 6,
+  mapGet: 7,
+  mapHas: 8,
+  mapSize: 9,
+  mapEntries: 10,
+} as const
+const OPERATION = { set: 1, delete: 2, transact: 3, fail: 4 } as const
 const KIND = { nothing: 0, bytes: 1, value: 2 } as const
 const TAG = {
   undefined: 0,
@@ -79,6 +91,28 @@ class Writer {
       }
     }
   }
+  operations(operations: Operation[]) {
+    this.u32(operations.length)
+    for (const operation of operations) {
+      this.u8(OPERATION[operation.op])
+      switch (operation.op) {
+        case 'set':
+          this.string(operation.map)
+          this.string(operation.key)
+          this.value(operation.value)
+          break
+        case 'delete':
+          this.string(operation.map)
+          this.string(operation.key)
+          break
+        case 'transact':
+          this.operations(operation.ops)
+          break
+        case 'fail':
+          break
+      }
+    }
+  }
   step(step: Step) {
     this.u8(OP[step.op])
     switch (step.op) {
@@ -94,6 +128,21 @@ class Writer {
         this.value(step.value)
         break
       case 'trap':
+        break
+      case 'transact':
+        this.u32(step.doc)
+        this.operations(step.ops)
+        break
+      case 'mapGet':
+      case 'mapHas':
+        this.u32(step.doc)
+        this.string(step.map)
+        this.string(step.key)
+        break
+      case 'mapSize':
+      case 'mapEntries':
+        this.u32(step.doc)
+        this.string(step.map)
         break
     }
   }

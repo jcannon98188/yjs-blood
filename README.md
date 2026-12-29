@@ -17,7 +17,7 @@ blood toolchain install 0.0.26
 
 | Command | What it does |
 | --- | --- |
-| `node oracle/src/run.ts` | Builds the port for native, `wasm32-wasip1` and `wasm32-unknown-unknown`, and compares each byte for byte with Yjs on the saved scripts |
+| `node oracle/src/run.ts` | Builds the port for native, `wasm32-wasip1` and `wasm32-unknown-unknown`, and compares each byte for byte with Yjs on the saved scripts and on 200 generated from a fixed seed |
 | `(cd oracle && npm test && npm run typecheck)` | Tests of the driver and the harness protocol |
 | `blood test && blood check && blood lint` | The Blood packages |
 

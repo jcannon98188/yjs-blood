@@ -1,0 +1,171 @@
+namespace y
+
+// Expected bytes come from Yjs 13.6.33 with `doc.clientID = 7`, on the map `doc.getMap('m')`.
+test "setting a map key reports one update with Yjs's bytes" {
+    let doc = Doc.new(7, 0)
+    let m = doc.map("m")
+    let updates: Vec<Vec<u8>> = []
+    doc.transact(.{}, { mut tx => m.set(mut tx, "k", .Str("v")) }, { mut d, event =>
+        if event == .Update { updates.push(d.update_v1()) }
+    })
+    assert updates.len() == 1
+    assert updates[0].view_of() == [1, 1, 7, 0, 40, 1, 1, 109, 1, 107, 1, 119, 1, 118, 0]
+}
+
+test "overwriting a key deletes the old value, collects it and merges the runs" {
+    let doc = Doc.new(7, 0)
+    let m = doc.map("m")
+    let updates: Vec<Vec<u8>> = []
+    for word in ["v", "w", "x"] {
+        doc.transact(.{}, { mut tx => m.set(mut tx, "k", .Str(word.clone())) }, { mut d, event =>
+            if event == .Update { updates.push(d.update_v1()) }
+        })
+    }
+    assert updates.len() == 3
+    assert updates[1].view_of() == [1, 1, 7, 1, 168, 7, 0, 1, 119, 1, 119, 1, 7, 1, 0, 1]
+    assert updates[2].view_of() == [1, 1, 7, 2, 168, 7, 1, 1, 119, 1, 120, 1, 7, 1, 1, 1]
+    let sv = doc.encode_state_vector()
+    assert sv.view_of() == [1, 7, 3]
+    let full = doc.encode_state_as_update()
+    assert full.view_of() == [1, 2, 7, 0, 33, 1, 1, 109, 1, 107, 2, 168, 7, 1, 1, 119, 1, 120, 1, 7, 1, 0, 2]
+}
+
+priv fn collect_into(mut doc: y.Doc, mut updates: Vec<Vec<u8>>, body: (mut y.Txn) -> ()) {
+    doc.transact(.{}, body, { mut d, event =>
+        if event == .Update { updates.push(d.update_v1()) }
+    })
+}
+
+test "deleting a key writes only a delete set, and setting it again follows the old value" {
+    let doc = Doc.new(7, 0)
+    let m = doc.map("m")
+    let updates: Vec<Vec<u8>> = []
+    collect_into(mut doc, mut updates, { mut tx => m.set(mut tx, "k", .Str("v")) })
+    collect_into(mut doc, mut updates, { mut tx => m.delete(mut tx, "k") })
+    // Neither a key that is deleted nor one never set says anything.
+    collect_into(mut doc, mut updates, { mut tx => m.delete(mut tx, "k") })
+    collect_into(mut doc, mut updates, { mut tx => m.delete(mut tx, "nothing") })
+    collect_into(mut doc, mut updates, { mut tx => m.set(mut tx, "k", .Str("z")) })
+    assert updates.len() == 3
+    assert updates[1].view_of() == [0, 1, 7, 1, 0, 1]
+    assert updates[2].view_of() == [1, 1, 7, 1, 168, 7, 0, 1, 119, 1, 122, 0]
+    let full = doc.encode_state_as_update()
+    assert full.view_of() == [1, 2, 7, 0, 33, 1, 1, 109, 1, 107, 1, 168, 7, 0, 1, 119, 1, 122, 1, 7, 1, 0, 1]
+}
+
+test "several writes to one map in a transaction are reported as one update" {
+    let doc = Doc.new(7, 0)
+    let m = doc.map("m")
+    let updates: Vec<Vec<u8>> = []
+    collect_into(mut doc, mut updates, { mut tx =>
+        m.set(mut tx, "a", .Null)
+        m.set(mut tx, "a", .Bool(true))
+        m.set(mut tx, "b", .Bool(false))
+        m.delete(mut tx, "b")
+    })
+    assert updates.len() == 1
+    assert updates[0].view_of() == [1, 3, 7, 0, 33, 1, 1, 109, 1, 97, 1, 168, 7, 0, 1, 120, 33, 1, 1, 109, 1, 98, 1, 1, 7, 2, 0, 1, 2, 1]
+}
+
+test "neighbouring deleted entries merge into one struct only when one followed the other" {
+    let doc = Doc.new(7, 0)
+    let m = doc.map("m")
+    let updates: Vec<Vec<u8>> = []
+    collect_into(mut doc, mut updates, { mut tx =>
+        m.set(mut tx, "a", .Null)
+        m.set(mut tx, "b", .Null)
+        m.set(mut tx, "c", .Null)
+    })
+    collect_into(mut doc, mut updates, { mut tx =>
+        m.delete(mut tx, "a")
+        m.delete(mut tx, "b")
+        m.delete(mut tx, "c")
+    })
+    assert updates[1].view_of() == [0, 1, 7, 1, 0, 3]
+    let full = doc.encode_state_as_update()
+    assert full.view_of() == [1, 3, 7, 0, 33, 1, 1, 109, 1, 97, 1, 33, 1, 1, 109, 1, 98, 1, 33, 1, 1, 109, 1, 99, 1, 1, 7, 1, 0, 3]
+}
+
+test "reads see the last value of each key that is not deleted, in the order keys were first set" {
+    let doc = Doc.new(7, 0)
+    let m = doc.map("m")
+    let updates: Vec<Vec<u8>> = []
+    assert m.size(doc) == 0 && !m.has(doc, "b")
+    collect_into(mut doc, mut updates, { mut tx =>
+        m.set(mut tx, "b", .Number(1.0))
+        m.set(mut tx, "a", .Number(2.0))
+        m.set(mut tx, "c", .Number(3.0))
+        m.delete(mut tx, "b")
+        m.set(mut tx, "a", .Str("two"))
+        // Reads work inside the transaction.
+        assert m.size(tx.doc()) == 2 && !m.has(tx.doc(), "b")
+    })
+    assert m.get(doc, "a") == Option.Some(Value.Str("two"))
+    assert m.get(doc, "b") == Option.None
+    assert m.get(doc, "never") == Option.None
+    assert m.has(doc, "c") && !m.has(doc, "b")
+    assert m.size(doc) == 2
+    let keys = m.keys(doc)
+    assert keys.len() == 2 && keys[0] == "a" && keys[1] == "c"
+    let values = m.values(doc)
+    assert values[0] == .Str("two") && values[1] == .Number(3.0)
+    // A key set again keeps its first place.
+    collect_into(mut doc, mut updates, { mut tx => m.set(mut tx, "b", .Null) })
+    let entries = m.entries(doc)
+    assert entries.len() == 3 && entries[0].key == "b" && entries[0].value == .Null
+    assert entries[1].key == "a" && entries[2].key == "c"
+}
+
+test "every scalar is written as lib0's writeAny writes it" {
+    let doc = Doc.new(7, 0)
+    let m = doc.map("m")
+    let updates: Vec<Vec<u8>> = []
+    let values: Vec<y.Value> = [
+        .Null,
+        .Bool(true),
+        .Bool(false),
+        .Number(0.0),
+        .Number(std.f64.from_bits(0x8000_0000_0000_0000)),
+        .Number(1.0),
+        .Number(-1.0),
+        .Number(63.0),
+        .Number(64.0),
+        .Number(-8192.0),
+        .Number(2147483647.0),
+        .Number(-2147483647.0),
+        .Number(2147483648.0),
+        .Number(1.5),
+        .Number(0.1),
+        .Number(-2.5),
+        .Number(9007199254740991.0),
+        .Number(std.f64.from_bits(0x7e37_e43c_8800_759c)),
+        .Number(std.f64.from_bits(0x7ff0_0000_0000_0000)),
+        .Number(std.f64.from_bits(0xfff0_0000_0000_0000)),
+        .Number(std.f64.from_bits(0x7ff8_0000_0000_0000)),
+        .Str("héllo €😀"),
+        .Str(""),
+    ]
+    collect_into(mut doc, mut updates, { mut tx =>
+        for i in 0..values.len() {
+            m.set(mut tx, "k${i}", values[i].clone())
+        }
+    })
+    assert updates[0].view_of() == [
+        1, 23, 7, 0, 40, 1, 1, 109, 2, 107, 48, 1, 126, 40, 1, 1, 109, 2, 107, 49,
+        1, 120, 40, 1, 1, 109, 2, 107, 50, 1, 121, 40, 1, 1, 109, 2, 107, 51, 1, 125,
+        0, 40, 1, 1, 109, 2, 107, 52, 1, 125, 64, 40, 1, 1, 109, 2, 107, 53, 1, 125,
+        1, 40, 1, 1, 109, 2, 107, 54, 1, 125, 65, 40, 1, 1, 109, 2, 107, 55, 1, 125,
+        63, 40, 1, 1, 109, 2, 107, 56, 1, 125, 128, 1, 40, 1, 1, 109, 2, 107, 57, 1,
+        125, 192, 128, 1, 40, 1, 1, 109, 3, 107, 49, 48, 1, 125, 191, 255, 255, 255, 15, 40,
+        1, 1, 109, 3, 107, 49, 49, 1, 125, 255, 255, 255, 255, 15, 40, 1, 1, 109, 3, 107,
+        49, 50, 1, 124, 79, 0, 0, 0, 40, 1, 1, 109, 3, 107, 49, 51, 1, 124, 63, 192,
+        0, 0, 40, 1, 1, 109, 3, 107, 49, 52, 1, 123, 63, 185, 153, 153, 153, 153, 153, 154,
+        40, 1, 1, 109, 3, 107, 49, 53, 1, 124, 192, 32, 0, 0, 40, 1, 1, 109, 3, 107,
+        49, 54, 1, 123, 67, 63, 255, 255, 255, 255, 255, 255, 40, 1, 1, 109, 3, 107, 49, 55,
+        1, 123, 126, 55, 228, 60, 136, 0, 117, 156, 40, 1, 1, 109, 3, 107, 49, 56, 1, 124,
+        127, 128, 0, 0, 40, 1, 1, 109, 3, 107, 49, 57, 1, 124, 255, 128, 0, 0, 40, 1,
+        1, 109, 3, 107, 50, 48, 1, 123, 127, 248, 0, 0, 0, 0, 0, 0, 40, 1, 1, 109,
+        3, 107, 50, 49, 1, 119, 14, 104, 195, 169, 108, 108, 111, 32, 226, 130, 172, 240, 159, 152,
+        128, 40, 1, 1, 109, 3, 107, 50, 50, 1, 119, 0, 0,
+    ]
+}
