@@ -14,8 +14,18 @@ pub struct Array {
 pub struct LengthExceeded {}
 
 /// The root array called `name`, created if missing.
+///
+/// The first call for a name in an observer runs an empty transaction, as Yjs's `getArray` does,
+/// whose update holds what is written before it is reported. Its `BeforeTransaction` is told when
+/// the observer returns, or before the next transaction it starts. Outside any transaction and
+/// observer there is no one to tell, and nothing happens.
 pub fn Doc.array(mut doc: y.Doc, name: str) -> y.Array fails { y.TypeMismatch } {
-    y.Array { index: root_type(mut doc.store, name, .Array)? }
+    let new = unfetched(doc.store, name)
+    let index = root_type(mut doc.store, name, .Array)?
+    if new && !doc.open && (doc.cleaning || doc.after_all) {
+        queue_empty(mut doc)
+    }
+    y.Array { index }
 }
 
 /// Puts `values` before the value at `index`: after the value before it, and so before anything

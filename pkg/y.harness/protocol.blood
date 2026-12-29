@@ -158,6 +158,9 @@ priv fn step(
     } else if op == OBSERVE {
         observe_step(mut r, mut docs, mut watches)?
         response.push_byte(NOTHING)
+    } else if op == REACT {
+        react_step(mut r, docs, mut watches)?
+        response.push_byte(NOTHING)
     } else if op == EVENTS {
         push_value_result(mut response, events_step(mut r, docs, mut watches)?)
     } else if op == NESTED_READ {

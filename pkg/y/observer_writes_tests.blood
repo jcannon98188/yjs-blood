@@ -1,0 +1,200 @@
+namespace y
+
+// Observers that write. Expected orders and bytes come from Yjs 13.6.33.
+
+/// What one call was told, and the v1 updates.
+struct Heard {
+    events: Vec<str>
+    updates: Vec<Vec<u8>>
+}
+
+priv fn hear(mut heard: Heard, mut doc: y.Doc, event: y.Event) {
+    heard.events.push(match event {
+        .BeforeAllTransactions => "beforeAll",
+        .BeforeTransaction => "before",
+        .BeforeObserverCalls => "beforeCalls",
+        .Changed(_) => "changed",
+        .AfterTransaction => "after",
+        .AfterTransactionCleanup => "cleanup",
+        .Update => "update",
+        .UpdateV2 => "updateV2",
+        .AfterAllTransactions => "afterAll",
+    })
+    if event == .Update {
+        heard.updates.push(doc.update_v1())
+    }
+}
+
+priv fn said(heard: Heard, want: str) -> bool {
+    let got = std.text.join(heard.events, " ")
+    if got != want {
+        dbg(got.clone())
+    }
+    got == want
+}
+
+// Yjs's first `getArray` of a root runs a transaction of its own, which here is queued before the
+// one the observer then starts. Its update repeats what that one wrote.
+test "a root array created in an observer queues an empty transaction" {
+    let doc = Doc.new(1, 0)
+    let m = doc.map("m")?
+    let heard = Heard { events: [], updates: [] }
+    let done = Vec.new()
+    doc.transact(.{}, { mut tx => m.set(mut tx, "a", .Number(1.0))? }, { mut d, event =>
+        hear(mut heard, mut d, event)
+        if event is .Changed(_) && done.is_empty() {
+            done.push(true)
+            let .Ok(_x) = try d.array("x") else { assert false }
+            d.transact(.{}, { mut tx =>
+                let .Ok(_) = try m.set(mut tx, "b", .Number(2.0)) else { assert false }
+            }, { mut d2, e => hear(mut heard, mut d2, e) })
+        }
+    })?
+    assert said(heard, "beforeAll before beforeCalls changed before before after cleanup update updateV2 beforeCalls after cleanup update updateV2 beforeCalls changed after cleanup update updateV2 afterAll")
+    assert heard.updates.len() == 3
+    assert heard.updates[0].view_of() == [1, 2, 1, 0, 40, 1, 1, 109, 1, 97, 1, 125, 1, 40, 1, 1, 109, 1, 98, 1, 125, 2, 0]
+    assert heard.updates[1].view_of() == [1, 1, 1, 1, 40, 1, 1, 109, 1, 98, 1, 125, 2, 0]
+    assert heard.updates[2].view_of() == heard.updates[1].view_of()
+}
+
+// Yjs runs the empty transaction inside `getArray`: it opens, and takes what its observer writes,
+// before the next transaction does.
+test "an array's empty transaction opens before the next one the observer starts" {
+    let doc = Doc.new(1, 0)
+    let m = doc.map("m")?
+    let heard = Heard { events: [], updates: [] }
+    let done = Vec.new()
+    let opened = Vec.new()
+    doc.transact(.{}, { mut tx => m.set(mut tx, "a", .Number(1.0))? }, { mut d, event =>
+        hear(mut heard, mut d, event)
+        if event is .Changed(_) && done.is_empty() {
+            done.push(true)
+            let .Ok(_x) = try d.array("x") else { assert false }
+            d.transact(.{}, { mut tx =>
+                let .Ok(_) = try m.set(mut tx, "b", .Number(2.0)) else { assert false }
+            }, { mut d2, e =>
+                hear(mut heard, mut d2, e)
+                if e == .BeforeTransaction && opened.is_empty() {
+                    opened.push(true)
+                    d2.transact(.{}, { mut tx =>
+                        let .Ok(_) = try m.set(mut tx, "c", .Number(3.0)) else { assert false }
+                    }, { _, _ => })
+                }
+            })
+        }
+    })?
+    assert said(heard, "beforeAll before beforeCalls changed before before after cleanup update updateV2 beforeCalls changed after cleanup update updateV2 beforeCalls changed after cleanup update updateV2 afterAll")
+    assert heard.updates.len() == 3
+    assert heard.updates[0].view_of() == [1, 3, 1, 0, 40, 1, 1, 109, 1, 97, 1, 125, 1, 40, 1, 1, 109, 1, 99, 1, 125, 3, 40, 1, 1, 109, 1, 98, 1, 125, 2, 0]
+    assert heard.updates[1].view_of() == [1, 2, 1, 1, 40, 1, 1, 109, 1, 99, 1, 125, 3, 40, 1, 1, 109, 1, 98, 1, 125, 2, 0]
+    assert heard.updates[2].view_of() == [1, 1, 1, 2, 40, 1, 1, 109, 1, 98, 1, 125, 2, 0]
+}
+
+// A root a peer filled is untyped when the update is reported, so no one is told that it changed,
+// though an observer has fetched it by then.
+test "a peer's root first fetched from an observer queues an empty transaction and is not reported" {
+    let doc = Doc.new(1, 0)
+    let m = doc.map("m")?
+    let heard = Heard { events: [], updates: [] }
+    let done = Vec.new()
+    let update: [u8; 12] = [1, 1, 2, 0, 8, 1, 1, 112, 1, 125, 1, 0]
+    doc.transact(.{}, { mut tx => m.set(mut tx, "a", .Number(1.0))? }, { mut d, event =>
+        hear(mut heard, mut d, event)
+        if event is .AfterTransaction && done.is_empty() {
+            done.push(true)
+            let .Ok(_) = try d.apply_update(update[0..update.len()], .{}, { mut d2, e => hear(mut heard, mut d2, e) }) else { assert false }
+            let .Ok(_p) = try d.array("p") else { assert false }
+        }
+    })?
+    assert said(heard, "beforeAll before beforeCalls changed after before before cleanup update updateV2 beforeCalls after cleanup update updateV2 beforeCalls after cleanup afterAll")
+    assert heard.updates.len() == 2
+    assert heard.updates[0].view_of() == [2, 1, 2, 0, 8, 1, 1, 112, 1, 125, 1, 1, 1, 0, 40, 1, 1, 109, 1, 97, 1, 125, 1, 0]
+    assert heard.updates[1].view_of() == update[0..update.len()]
+}
+
+// The writes delete and add to what the update delivered, before it is reported.
+test "an observer writes while a remote update is being reported" {
+    let doc = Doc.new(1, 0)
+    let m = doc.map("m")?
+    let x = doc.array("x")?
+    let heard = Heard { events: [], updates: [] }
+    let done = Vec.new()
+    let update: [u8; 25] = [1, 2, 2, 0, 40, 1, 1, 109, 1, 97, 1, 125, 1, 8, 1, 1, 120, 3, 125, 1, 125, 2, 125, 3, 0]
+    doc.apply_update(update[0..update.len()], .{}, { mut d, event =>
+        hear(mut heard, mut d, event)
+        if event is .Changed(_) && done.is_empty() {
+            done.push(true)
+            d.transact(.{}, { mut tx =>
+                let .Ok(_) = try m.set(mut tx, "a", .Number(9.0)) else { assert false }
+                let .Ok(_) = try x.delete(mut tx, 1, 1) else { assert false }
+                let .Ok(_) = try x.push(mut tx, [.Number(4.0)]) else { assert false }
+            }, { mut d2, e => hear(mut heard, mut d2, e) })
+        }
+    })?
+    assert said(heard, "beforeAll before beforeCalls changed before changed after cleanup update updateV2 beforeCalls changed changed after cleanup update updateV2 afterAll")
+    assert heard.updates.len() == 2
+    assert heard.updates[0].view_of() == [2, 4, 2, 0, 40, 1, 1, 109, 1, 97, 1, 125, 1, 8, 1, 1, 120, 1, 125, 1, 136, 2, 1, 1, 125, 2, 136, 2, 2, 1, 125, 3, 2, 1, 0, 168, 2, 0, 1, 125, 9, 136, 2, 3, 1, 125, 4, 0]
+    assert heard.updates[1].view_of() == [1, 2, 1, 0, 168, 2, 0, 1, 125, 9, 136, 2, 3, 1, 125, 4, 1, 2, 2, 0, 1, 2, 1]
+    assert doc.client_id == 1
+}
+
+// Outside an observer chain nothing else would run the empty transaction.
+test "a root array created after the last transaction runs before the next one" {
+    let doc = Doc.new(1, 0)
+    let m = doc.map("m")?
+    let heard = Heard { events: [], updates: [] }
+    let done = Vec.new()
+    doc.transact(.{}, { mut tx => m.set(mut tx, "a", .Number(1.0))? }, { mut d, event =>
+        hear(mut heard, mut d, event)
+        if event is .AfterAllTransactions && done.is_empty() {
+            done.push(true)
+            let .Ok(_x) = try d.array("x") else { assert false }
+            d.transact(.{}, { mut tx =>
+                let .Ok(_) = try m.set(mut tx, "b", .Number(2.0)) else { assert false }
+            }, { mut d2, e => hear(mut heard, mut d2, e) })
+        }
+    })?
+    assert said(heard, "beforeAll before beforeCalls changed after cleanup update updateV2 afterAll beforeAll before beforeCalls after cleanup afterAll beforeAll before beforeCalls changed after cleanup update updateV2 afterAll")
+}
+
+// As Yjs's `applyUpdate`, which marks the transaction it joins as remote: a transaction in which
+// this client wrote is then taken for one another peer wrote its ID in, and the ID changes.
+test "an update applied from BeforeTransaction makes the transaction remote" {
+    let doc = Doc.new(1, 0)
+    let m = doc.map("m")?
+    let done = Vec.new()
+    let update: [u8; 12] = [1, 1, 2, 0, 8, 1, 1, 112, 1, 125, 1, 0]
+    doc.transact(.{}, { mut tx => m.set(mut tx, "a", .Number(1.0))? }, { mut d, event =>
+        if event == .BeforeTransaction && done.is_empty() {
+            done.push(true)
+            let .Ok(_) = try d.apply_update(update[0..update.len()], .{}, { _, _ => }) else { assert false }
+            // As `transaction.local` reads in Yjs from here on.
+            assert !d.is_local()
+        }
+    })?
+    assert doc.client_id != 1
+}
+
+// Yjs registers a new root only after its empty transaction, so an observer of that transaction that
+// fetches the same name is given a second array, and Yjs can then no longer encode the document.
+test "the observer of a new array's empty transaction fetches the same array" {
+    let doc = Doc.new(1, 0)
+    let m = doc.map("m")?
+    let done = Vec.new()
+    let wrote = Vec.new()
+    doc.transact(.{}, { mut tx => m.set(mut tx, "a", .Number(1.0))? }, { mut d, event =>
+        if event is .AfterTransaction && done.is_empty() {
+            done.push(true)
+            let .Ok(_x) = try d.array("x") else { assert false }
+        } else if event == .BeforeTransaction && !done.is_empty() && wrote.is_empty() {
+            wrote.push(true)
+            let .Ok(again) = try d.array("x") else { assert false }
+            d.transact(.{}, { mut tx =>
+                let .Ok(_) = try again.push(mut tx, [.Number(2.0)]) else { assert false }
+            }, { _, _ => })
+        }
+    })?
+    let x = doc.array("x")?
+    assert x.len(doc) == 1
+    check_store(doc.store)
+}

@@ -1,6 +1,6 @@
 // The test protocol, little-endian. It has its own format and never goes through lib0.
 // `pkg/y.harness` is the other end and documents the layout.
-import { GC_FILTERS } from './script.ts'
+import { EVENTS, GC_FILTERS } from './script.ts'
 import type { Operation, Place, Result, Script, Step, TypeKind, Value } from './script.ts'
 
 const VERSION = 1
@@ -54,6 +54,7 @@ const OP = {
   syncRead: 82,
   observe: 90,
   events: 91,
+  react: 92,
 } as const
 const MODIFICATION = { keep: 0, wrap: 1, null: 2, zero: 3, forget: 4 } as const
 const OPERATION = { set: 1, delete: 2, transact: 3, fail: 4, clear: 5, insert: 16, push: 17, unshift: 18, remove: 19, textInsert: 32, textDelete: 33, within: 48, insertType: 49, pushType: 50, setType: 51, insertCopy: 52, pushCopy: 53, setCopy: 54 } as const
@@ -301,6 +302,24 @@ class Writer {
         break
       case 'events':
         this.u32(step.doc)
+        break
+      case 'react':
+        this.u32(step.doc)
+        this.u32(step.reactions.length)
+        for (const reaction of step.reactions) {
+          this.u8(EVENTS.indexOf(reaction.on))
+          if ('ops' in reaction) {
+            this.u8(0)
+            this.operations(reaction.ops)
+          } else if ('array' in reaction) {
+            this.u8(1)
+            this.string(reaction.array)
+          } else {
+            this.u8(2)
+            // One no observer made is never read by the port either.
+            this.bytes(reaction.update ?? new Uint8Array([0, 0]))
+          }
+        }
         break
       case 'nestedRead':
         this.u32(step.doc)

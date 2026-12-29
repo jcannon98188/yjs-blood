@@ -51,7 +51,9 @@ priv fn no_changes() -> Changes {
 
 /// Notes that the sequence, or the entry under `sub`, of a type was written to.
 priv fn note_changed(mut store: Store, parent: u64, sub: Option<str>) {
-    if parent_deleted(store, parent) {
+    // A root nobody has fetched has no one to tell, then or later: Yjs keeps what it noted against
+    // the untyped instance that the first fetch replaces.
+    if parent_deleted(store, parent) || store.types[parent].kind == .Unfetched {
         return
     }
     let at: u64 = 0
@@ -78,13 +80,12 @@ priv fn forget_changed(mut store: Store, parent: u64) {
     }
 }
 
-/// The types to send a `Changed` for: not those the transaction made, nor those a peer named and
-/// nothing has fetched.
+/// The types to send a `Changed` for: not those the transaction made.
 priv fn changed_types(store: Store, done: Pending) -> Vec<u64> {
     let types: Vec<u64> = []
     for changed in done.changed.types {
         let ty = changed.index
-        if changed.gone || store.types[ty].kind == .Unfetched {
+        if changed.gone {
             continue
         }
         if store.types[ty].item is .Some(id) && added(store, done, id) {

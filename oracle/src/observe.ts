@@ -1,7 +1,8 @@
-// The observer steps on Yjs, whose own events, `observe` and `observeDeep` say what is reported.
-// `pkg/y.harness/observe_steps.blood` is the other end and documents the records.
+// The observer steps on Yjs, whose own events and `observe` say what is reported.
+// `pkg/y.harness/observe_steps.blood` is the other end and documents the records, and
+// `react_steps.blood` the calls an observer makes.
 import * as Y from 'yjs'
-import type { Place, Value } from './script.ts'
+import type { Place, Reaction, Value } from './script.ts'
 
 export type Shared = Y.Array<unknown> | Y.Map<unknown> | Y.Text
 
@@ -10,9 +11,12 @@ export type Reads = {
   find: (doc: Y.Doc, place: Place) => Shared
   expected: (error: unknown) => boolean
   wellFormed: (value: unknown) => unknown
+  /** Makes one of the calls a `react` step gave the observer of `doc`. */
+  react: (doc: Y.Doc, reaction: Reaction) => void
 }
 
-type Watch = { within: Place[]; log: Value[] }
+/** `within` is undefined until the script watches the document. */
+type Watch = { within?: Place[]; log: Value[]; reactions: Reaction[] }
 type AnyType = Y.AbstractType<any>
 type AnyEvent = Y.YEvent<any>
 
@@ -24,12 +28,18 @@ export function observerOracle(docs: Y.Doc[], reads: Reads) {
   const kind = (type: unknown) => (type instanceof Y.Array ? 0 : type instanceof Y.Map ? 1 : 2)
   const element = (value: unknown): Value =>
     value instanceof Y.AbstractType ? ['type', kind(value)] : ['value', reads.wellFormed(value) as Value]
-  const path = (event: AnyEvent): Value => event.path.map((step) => (typeof step === 'string' ? text(step) : step))
-
-  const rootOf = (type: AnyType): AnyType => {
-    let at = type
-    while (at._item !== null) at = at._item.parent as AnyType
-    return at
+  /** The way from `outer` down to the type of `event`, or null if it is not within it. */
+  const pathFrom = (outer: AnyType, event: AnyEvent, transaction: Y.Transaction): Value => {
+    let at: AnyType = event.target
+    while (at !== outer) {
+      if (at._item === null) return null
+      at = at._item.parent as AnyType
+    }
+    // As `observeDeep` on `outer` would be told it, but now: it is told after every `observe`, which
+    // may have written by then.
+    const seen = new Y.YEvent(event.target, transaction)
+    seen.currentTarget = outer
+    return seen.path.map((step) => (typeof step === 'string' ? text(step) : step))
   }
 
   const changes = (event: AnyEvent): Value => {
@@ -50,68 +60,63 @@ export function observerOracle(docs: Y.Doc[], reads: Reads) {
     return [delta, content(event.changes.added), content(event.changes.deleted)]
   }
 
+  function watchOf(doc: Y.Doc): Watch {
+    let watch = watches.get(doc)
+    if (!watch) {
+      watch = { log: [], reactions: [] }
+      watches.set(doc, watch)
+      attach(doc, watch)
+    }
+    return watch
+  }
+
   function attach(doc: Y.Doc, watch: Watch) {
-    // Yjs also runs an empty transaction when it first creates a root array. The port's
-    // `doc.array` takes no observer, so there is nothing to report that one to.
-    const note = (...record: Value[]) => observed === doc && watch.log.push(record)
-    // What this transaction attached, and the record of each changed type, completed once the deep
-    // observers, which Yjs calls last, have run.
+    // Records the event, then makes the first call that waits for it.
+    const tell = (on: Reaction['on'], record: () => Value[]) => {
+      // Yjs also runs a transaction of its own when a read first creates a root array. The port's
+      // `doc.array` takes no observer, so outside one there is nothing to report that one to.
+      if (observed !== doc) return
+      if (watch.within) watch.log.push(record())
+      const next = watch.reactions.findIndex((reaction) => reaction.on === on)
+      if (next >= 0) reads.react(doc, watch.reactions.splice(next, 1)[0])
+    }
+    const note = (name: Reaction['on'], ...rest: Value[]) => tell(name, () => [name, ...rest])
+    // What this transaction attached to its changed types.
     let detach: (() => void)[] = []
-    let records = new Map<unknown, { root: Value; path: Value; within: [number, Value][]; record: Value[] }>()
 
     doc.on('beforeAllTransactions', () => note('beforeAllTransactions'))
     doc.on('beforeTransaction', (transaction) => note('beforeTransaction', transaction.local))
     doc.on('beforeObserverCalls', (transaction) => {
-      const direct = (event: AnyEvent) => {
-        const record: Value[] = ['changed', null, null, kind(event.target), null, changes(event)]
-        watch.log.push(record)
-        records.set(event.target, { root: null, path: null, within: [], record })
-      }
-      const roots = new Set<AnyType>()
+      const found: [number, AnyType][] = []
+      watch.within?.forEach((place, i) => {
+        try {
+          found.push([i, reads.find(doc, place) as AnyType])
+        } catch (error) {
+          if (!reads.expected(error)) throw error
+        }
+      })
+      const direct = (event: AnyEvent) =>
+        tell('changed', () => {
+          let root: AnyType = event.target
+          while (root._item !== null) root = root._item.parent as AnyType
+          const name = text([...doc.share].find(([, type]) => type === root)![0])
+          const within = found.flatMap(([i, outer]): Value[] => {
+            const path = pathFrom(outer, event, transaction)
+            return path === null ? [] : [[i, path]]
+          })
+          return ['changed', name, pathFrom(root, event, transaction), kind(event.target), within, changes(event)]
+        })
       for (const type of transaction.changed.keys() as Iterable<AnyType>) {
         // A root nobody has fetched has no events.
         if (type.constructor === Y.AbstractType) continue
         type.observe(direct)
         detach.push(() => type.unobserve(direct))
-        roots.add(rootOf(type))
       }
-      for (const root of roots) {
-        const name = text([...doc.share].find(([, type]) => type === root)![0])
-        const deep = (events: AnyEvent[]) => {
-          for (const event of events) {
-            const found = records.get(event.target)!
-            found.root = name
-            found.path = path(event)
-          }
-        }
-        root.observeDeep(deep)
-        detach.push(() => root.unobserveDeep(deep))
-      }
-      watch.within.forEach((place, i) => {
-        let outer: AnyType
-        try {
-          outer = reads.find(doc, place) as AnyType
-        } catch (error) {
-          if (!reads.expected(error)) throw error
-          return
-        }
-        const deep = (events: AnyEvent[]) => {
-          for (const event of events) records.get(event.target)!.within.push([i, path(event)])
-        }
-        outer.observeDeep(deep)
-        detach.push(() => outer.unobserveDeep(deep))
-      })
       note('beforeObserverCalls')
     })
     doc.on('afterTransaction', () => {
-      for (const { root, path, within, record } of records.values()) {
-        record[1] = root
-        record[2] = path
-        record[4] = within.sort(([a], [b]) => a - b)
-      }
       for (const undo of detach) undo()
       detach = []
-      records = new Map()
       note('afterTransaction')
     })
     doc.on('afterTransactionCleanup', () => note('afterTransactionCleanup'))
@@ -142,13 +147,12 @@ export function observerOracle(docs: Y.Doc[], reads: Reads) {
           delete place.picks
         }
       }
-      let watch = watches.get(doc)
-      if (!watch) {
-        watch = { within, log: [] }
-        watches.set(doc, watch)
-        attach(doc, watch)
-      }
-      watch.within = within
+      watchOf(doc).within = within
+    },
+    /** Gives the observer of a document calls to make. */
+    react(index: number, reactions: Reaction[]) {
+      // A copy of the list, which is used up. The calls are the script's own, to fill in.
+      watchOf(docs[index]).reactions.push(...reactions)
     },
     /** What the observer of a document read since the last call. */
     events(index: number): Value {

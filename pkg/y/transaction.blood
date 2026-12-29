@@ -52,11 +52,18 @@ struct Pending {
     deleted: Vec<Range>
     /// The right halves of what was split.
     split: Vec<Id>
+    /// Queued without a call to tell its observer: not yet told that it opened.
+    unannounced: bool
 }
 
 /// Runs `body` as one transaction and tells `observe` what it did. A body that fails keeps its
-/// writes. From an observer the body runs at once and is reported, to the first caller's observer,
-/// after the current transaction.
+/// writes.
+///
+/// From an observer the body runs at once and is queued: `observe` is told only `BeforeTransaction`,
+/// and the rest goes to the observer of the outermost call, after the transaction being reported. So
+/// an app that hears of every transaction passes the same observer to both, and, as in Yjs, sees
+/// structs again: a transaction's update holds everything written before it was reported. An observer
+/// that writes each time it is told never ends.
 pub fn Doc.transact(
     mut doc: y.Doc,
     origin: y.Origin,
@@ -86,6 +93,7 @@ pub fn Doc.transact_filtered(
         body(mut joined)?
         return
     }
+    run_waiting(mut doc, gc_filter, observe)
     begin(mut doc, origin, true, observe)
     let tx = y.Txn { doc: std.mem.replace(mut doc, y.Doc.new(0, 0)) }
     defer finish(mut doc, mut tx, gc_filter, observe)
@@ -147,9 +155,14 @@ priv fn apply_in_transaction(
     observe: (mut y.Doc, y.Event) -> (),
 ) fails { y.Malformed } {
     if doc.open {
+        // As Yjs, whose `applyUpdate` marks the transaction it joins.
+        doc.current.local = false
+        // What the observers read of it, while it is opening.
+        doc.reporting.local = false
         apply(mut doc, update, v2)?
         return
     }
+    run_waiting(mut doc, gc_filter, observe)
     begin(mut doc, origin, false, observe)
     let tx = y.Txn { doc: std.mem.replace(mut doc, y.Doc.new(0, 0)) }
     defer finish(mut doc, mut tx, gc_filter, observe)
@@ -165,20 +178,29 @@ struct Reported {
 
 /// Opens a transaction and tells `observe` so. What the observer writes now is part of it.
 priv fn begin(mut doc: y.Doc, origin: y.Origin, local: bool, observe: (mut y.Doc, y.Event) -> ()) {
+    let pending = empty_pending()
+    pending.origin = origin.clone()
+    pending.local = local
+    pending.before = states(doc.store)
+    let first = doc.queue.is_empty()
+    open_transaction(mut doc, move pending, first, observe)
+}
+
+priv fn open_transaction(
+    mut doc: y.Doc,
+    move pending: Pending,
+    first: bool,
+    observe: (mut y.Doc, y.Event) -> (),
+) {
     // The observer of a v2 update writes: what it reads stays what was reported.
     if std.mem.replace(mut doc.reported, .None) is .Some(reported) {
         doc.update_v2 = encode_transaction(doc.store, reported.before, reported.deleted, true)
     }
-    let first = doc.queue.is_empty()
-    let before = states(doc.store)
-    doc.current = empty_pending()
-    doc.current.origin = origin.clone()
-    doc.current.local = local
-    doc.current.before = before
-    doc.open = true
     let header = empty_pending()
-    header.origin = origin.clone()
-    header.local = local
+    header.origin = pending.origin.clone()
+    header.local = pending.local
+    doc.current = move pending
+    doc.open = true
     let outer = std.mem.replace(mut doc.reporting, header)
     if first {
         observe(mut doc, .BeforeAllTransactions)
@@ -187,6 +209,55 @@ priv fn begin(mut doc: y.Doc, origin: y.Origin, local: bool, observe: (mut y.Doc
     let seen = std.mem.replace(mut doc.reporting, outer)
     for (key, value) in seen.meta {
         set_note(mut doc.current.meta, key, value.clone())
+    }
+}
+
+/// Takes what the open transaction has to say.
+priv fn close_transaction(mut doc: y.Doc) -> Pending {
+    doc.open = false
+    let done = std.mem.replace(mut doc.current, empty_pending())
+    done.split.append_move(std.mem.replace(mut doc.store.revisit, []))
+    done.changed = std.mem.replace(mut doc.store.changed, no_changes())
+    done
+}
+
+/// Queues the empty transaction that Yjs's first fetch of a root array runs. It has no observer
+/// yet: `announce` tells it to the next one there is.
+priv fn queue_empty(mut doc: y.Doc) {
+    let pending = empty_pending()
+    pending.before = states(doc.store)
+    pending.unannounced = true
+    doc.queue.push(move pending)
+}
+
+/// Tells that each transaction queued by `queue_empty` opened. What the observer writes now is part
+/// of it, as it is in Yjs: nothing has been written since it was queued.
+priv fn announce(mut doc: y.Doc, observe: (mut y.Doc, y.Event) -> ()) {
+    let i: u64 = 0
+    while i < doc.queue.len() {
+        if doc.queue[i].unannounced {
+            let pending = std.mem.replace(mut doc.queue[i], empty_pending())
+            pending.unannounced = false
+            open_transaction(mut doc, move pending, i == 0, observe)
+            doc.queue[i] = close_transaction(mut doc)
+        }
+        i += 1
+    }
+}
+
+/// Tells `observe` of an event, then of the root arrays it created.
+priv fn tell(mut doc: y.Doc, event: y.Event, observe: (mut y.Doc, y.Event) -> ()) {
+    observe(mut doc, event)
+    announce(mut doc, observe)
+}
+
+/// Settles what `queue_empty` queued before the next transaction opens: from an observer it has only
+/// to be told it opened; after `AfterAllTransactions` nothing else will run it.
+priv fn run_waiting(mut doc: y.Doc, gc_filter: (y.ItemInfo) -> bool, observe: (mut y.Doc, y.Event) -> ()) {
+    if doc.cleaning {
+        announce(mut doc, observe)
+    } else if !doc.queue.is_empty() {
+        drain(mut doc, gc_filter, observe)
     }
 }
 
@@ -211,11 +282,8 @@ priv fn finish(
     observe: (mut y.Doc, y.Event) -> (),
 ) {
     put_back(mut doc, mut tx)
-    doc.open = false
-    let done = std.mem.replace(mut doc.current, empty_pending())
-    done.split.append_move(std.mem.replace(mut doc.store.revisit, []))
-    done.changed = std.mem.replace(mut doc.store.changed, no_changes())
-    doc.queue.push(done)
+    let done = close_transaction(mut doc)
+    doc.queue.push(move done)
     drain(mut doc, gc_filter, observe)
 }
 
@@ -228,6 +296,7 @@ priv fn empty_pending() -> Pending {
         before: [],
         deleted: [],
         split: [],
+        unannounced: false,
     }
 }
 
@@ -236,16 +305,22 @@ priv fn drain(mut doc: y.Doc, gc_filter: (y.ItemInfo) -> bool, observe: (mut y.D
     if doc.cleaning {
         return
     }
-    doc.cleaning = true
-    let next: u64 = 0
-    while next < doc.queue.len() {
-        let done = std.mem.replace(mut doc.queue[next], empty_pending())
-        clean_up(mut doc, done, gc_filter, observe)
-        next += 1
+    while !doc.queue.is_empty() {
+        doc.cleaning = true
+        // Only one queued after the last batch can be unannounced by now.
+        announce(mut doc, observe)
+        let next: u64 = 0
+        while next < doc.queue.len() {
+            let done = std.mem.replace(mut doc.queue[next], empty_pending())
+            clean_up(mut doc, done, gc_filter, observe)
+            next += 1
+        }
+        doc.queue.clear()
+        doc.cleaning = false
+        let outer = std.mem.replace(mut doc.after_all, true)
+        observe(mut doc, .AfterAllTransactions)
+        doc.after_all = outer
     }
-    doc.queue.clear()
-    doc.cleaning = false
-    observe(mut doc, .AfterAllTransactions)
 }
 
 priv fn clean_up(
@@ -261,15 +336,15 @@ priv fn clean_up(
     let clash = !done.local && wrote_as(doc.store, doc.client_id, done.before)
     let types = changed_types(doc.store, done)
     doc.reporting = move done
-    observe(mut doc, .BeforeObserverCalls)
+    tell(mut doc, .BeforeObserverCalls, observe)
     for index in types {
         // An observer before this one may have deleted it.
         if !parent_deleted(doc.store, index) {
             let shared = shared_at(doc.store, index)
-            observe(mut doc, .Changed(shared))
+            tell(mut doc, .Changed(shared), observe)
         }
     }
-    observe(mut doc, .AfterTransaction)
+    tell(mut doc, .AfterTransaction, observe)
     if doc.gc {
         collect(mut doc.store, doc.reporting.deleted, gc_filter)
     }
@@ -280,17 +355,17 @@ priv fn clean_up(
     if clash {
         doc.client_id = new_client_id(mut doc.seed)
     }
-    observe(mut doc, .AfterTransactionCleanup)
+    tell(mut doc, .AfterTransactionCleanup, observe)
     if report {
         doc.update = encode_transaction(doc.store, doc.reporting.before, doc.reporting.deleted, false)
-        observe(mut doc, .Update)
+        tell(mut doc, .Update, observe)
         doc.update = []
         // After the first observer, as Yjs encodes each format just before its event.
         doc.reported = .Some(Reported {
             before: doc.reporting.before.clone(),
             deleted: doc.reporting.deleted.clone(),
         })
-        observe(mut doc, .UpdateV2)
+        tell(mut doc, .UpdateV2, observe)
         doc.reported = .None
         doc.update_v2 = []
     }
