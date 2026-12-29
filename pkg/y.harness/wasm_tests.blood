@@ -1,0 +1,19 @@
+namespace y.harness
+
+test "the export reports the length it needs and writes only a response that fits" {
+    // Version 1, one step: new document (client 1, seed 0). The response is 6 bytes.
+    let request: Vec<u8> = [1, 1, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let short: Vec<u8> = [9, 9]
+    assert run_export(request.view_of(), mut short) == 6
+    assert short == [9, 9]
+    let long: Vec<u8> = [9, 9, 9, 9, 9, 9, 9, 9]
+    assert run_export(request.view_of(), mut long) == 6
+    assert long == [1, 1, 0, 0, 0, 0, 9, 9]
+}
+
+test "the export answers a refused request with no length and writes nothing" {
+    let request: Vec<u8> = [1, 1, 0, 0, 0, 1, 7]
+    let response: Vec<u8> = [9, 9]
+    assert run_export(request.view_of(), mut response) == 0
+    assert response == [9, 9]
+}
