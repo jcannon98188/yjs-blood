@@ -1,11 +1,12 @@
 ---
 kind: ticket
 title: XML types
-status: open
+status: claimed
+claimed_by: impl-44
 blocked_by: [42]
 tags: [ready-for-agent, enhancement]
 created: 2026-12-29
-updated: 2026-12-29
+updated: 2026-12-29T17:49:00Z
 ---
 
 ## Question
