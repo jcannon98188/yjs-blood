@@ -25,6 +25,7 @@ const OP = {
   arraySlice: 18,
   arrayToVec: 19,
   arrayToValue: 20,
+  redeliver: 32,
   newAwareness: 64,
   awarenessSetTime: 65,
   awarenessTick: 66,
@@ -192,6 +193,10 @@ class Writer {
       case 'deliver':
         this.u32(step.to)
         this.u32(step.count)
+        break
+      case 'redeliver':
+        this.u32(step.to)
+        this.u32(step.at)
         break
       case 'sync':
         this.u32(step.from)

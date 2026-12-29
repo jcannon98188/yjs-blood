@@ -24,6 +24,7 @@ const PARSE_JSON: u8 = 12 // text:string
 const NEW_DOC_WITH: u8 = 13 // client_id:u64, seed:u64, gc:u8, filter:u8 (see gc.blood)
 const DELIVER: u8 = 14 // to:u32, count:u32 (see peer_steps.blood)
 const SYNC: u8 = 15 // from:u32, to:u32
+const REDELIVER: u8 = 32 // to:u32, at:u32
 const ARRAY_GET: u8 = 16 // doc:u32, array:string, index:u64
 const ARRAY_LEN: u8 = 17 // doc:u32, array:string
 const ARRAY_SLICE: u8 = 18 // doc:u32, array:string, start:u64, end:u64 (the bits of an i64)
@@ -104,6 +105,8 @@ priv fn step(
         push_value_result(mut response, outcome)
     } else if op == DELIVER {
         push_value_result(mut response, deliver_step(mut r, mut docs, filters, mut peers)?)
+    } else if op == REDELIVER {
+        push_value_result(mut response, redeliver_step(mut r, mut docs, filters, peers)?)
     } else if op == SYNC {
         push_value_result(mut response, sync_step(mut r, mut docs, filters)?)
     } else if op == MAP_GET {

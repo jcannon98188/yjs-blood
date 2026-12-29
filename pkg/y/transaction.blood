@@ -85,14 +85,15 @@ pub fn Doc.transact_filtered(
 
 /// Applies a v1 update from a peer as one transaction, and tells `observe` what it changed.
 ///
-/// Each struct must come with or after everything it depends on: what does not is left out, and the
-/// call fails with `Missing`. A call that fails is not undone.
+/// An update may come early, late or twice. What builds on structs or units the document lacks is
+/// held as pending and applied by the update that brings them. Bytes that are not an update fail with
+/// `Malformed`, and a call that fails is not undone.
 pub fn Doc.apply_update(
     mut doc: y.Doc,
     update: [u8],
     origin: y.Origin,
     observe: (mut y.Doc, y.Event) -> (),
-) fails { y.Malformed, y.Missing } {
+) fails { y.Malformed } {
     doc.apply_update_filtered(update, origin, { _ => true }, observe)?
 }
 
@@ -103,7 +104,7 @@ pub fn Doc.apply_update_filtered(
     origin: y.Origin,
     gc_filter: (y.ItemInfo) -> bool,
     observe: (mut y.Doc, y.Event) -> (),
-) fails { y.Malformed, y.Missing } {
+) fails { y.Malformed } {
     let tx = y.Txn { doc: std.mem.replace(mut doc, y.Doc.new(0, 0)) }
     begin(mut tx.doc, origin)
     defer finish(mut doc, mut tx, gc_filter, observe)

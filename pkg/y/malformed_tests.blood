@@ -9,7 +9,6 @@ priv fn outcome(mut doc: y.Doc, update: [u8]) -> u64 {
         doc.apply_update(update, .{}, { _, _ => })?
     } catch {
         y.Malformed { .. } => result = REFUSED,
-        y.Missing { .. } => result = MISSING,
     }
     check_store(doc.store)
     result
@@ -17,20 +16,10 @@ priv fn outcome(mut doc: y.Doc, update: [u8]) -> u64 {
 
 const APPLIED: u64 = 0
 const REFUSED: u64 = 1
-const MISSING: u64 = 2
 
 priv fn fresh(update: [u8]) -> u64 {
     let doc = Doc.new(9, 0)
     outcome(mut doc, update)
-}
-
-test "an update that arrives before what it builds on is refused as missing" {
-    // Client 1's second push, without its first.
-    let late: [u8; 14] = [1, 1, 1, 2, 136, 1, 1, 2, 125, 3, 125, 4, 0, 0]
-    assert fresh(late[0..13]) == MISSING
-    // A delete of units that are not here.
-    let delete: [u8; 6] = [0, 1, 1, 1, 0, 2]
-    assert fresh(delete) == MISSING
 }
 
 // Yjs takes a struct of no units.
@@ -60,12 +49,33 @@ test "a struct that names a later struct of its own client as a neighbour is ref
     assert fresh([1, 1, 5, 0, 136, 5, 0, 1, 126, 0]) == REFUSED
 }
 
+// A Skip struct says nothing, so there is nothing to apply or to hold, whatever its length.
+test "a Skip struct on its own changes nothing" {
+    for update in [[1u8, 1, 5, 0, 10, 1, 0], [1, 1, 5, 0, 10, 0, 0]] {
+        let doc = Doc.new(9, 0)
+        assert outcome(mut doc, update) == APPLIED
+        assert doc.encode_state_vector().view_of() == [0]
+        assert doc.store.pending_structs.is_none()
+    }
+}
+
+// The fault shows only once the gap is filled, so it is the update that fills it that fails.
+test "a pending struct that turns out wrong fails the update that reaches it" {
+    let doc = Doc.new(9, 0)
+    // Client 5 writes between client 1's units 0 and 1, which are not here yet.
+    assert outcome(mut doc, [1, 1, 5, 0, 200, 1, 0, 1, 1, 1, 126, 0]) == APPLIED
+    // They are in two types. The update is applied all the same, as far as it goes.
+    assert outcome(mut doc, [1, 2, 1, 0, 8, 1, 1, 97, 1, 126, 8, 1, 1, 98, 1, 126, 0]) == REFUSED
+    assert doc.array("a")?.to_vec(doc) == [.Null]
+    assert doc.array("b")?.to_vec(doc) == [.Null]
+    assert doc.store.pending_structs.is_none()
+    assert outcome(mut doc, [1, 1, 5, 0, 8, 1, 1, 97, 1, 126, 0]) == APPLIED
+}
+
 // Later tickets add these.
-test "collected structs, gaps, strings and nested parents are refused" {
+test "collected structs, strings and nested parents are refused" {
     // A GC struct.
     assert fresh([1, 1, 5, 0, 0, 1, 0]) == REFUSED
-    // A Skip struct.
-    assert fresh([1, 1, 5, 0, 10, 1, 0]) == REFUSED
     // Text content.
     assert fresh([1, 1, 5, 0, 4, 1, 1, 97, 1, 120, 0]) == REFUSED
     // A parent named by ID.
@@ -143,14 +153,20 @@ priv fn samples() -> Vec<Vec<u8>> fails { y.TypeMismatch, y.ValueError, y.Malfor
     samples
 }
 
-/// Applies `update` to an empty document and to one holding `base`, then edits each.
-priv fn survive(update: [u8], base: [u8]) {
-    for held in [false, true] {
+/// Applies `update` to an empty document, to one holding `base`, to one holding `later` as pending
+/// and, before `base`, to an empty one, so that what it leaves pending is retried. Then edits each.
+priv fn survive(update: [u8], base: [u8], later: [u8]) {
+    for held in [0u8, 1, 2, 3] {
         let doc = Doc.new(9, 0)
-        if held {
+        if held == 1 {
             assert outcome(mut doc, base) == APPLIED
+        } else if held == 2 {
+            assert outcome(mut doc, later) == APPLIED
         }
         let _ = outcome(mut doc, update)
+        if held >= 2 {
+            let _ = outcome(mut doc, base)
+        }
         // Editing what a bad update left behind works too. A received root takes its type from the
         // first fetch, so neither fetch can mismatch.
         try {
@@ -175,13 +191,13 @@ priv fn survive(update: [u8], base: [u8]) {
     }
 }
 
-test "every truncation of a valid update is refused or missing, never a trap" {
+test "every truncation of a valid update is refused, never a trap" {
     let all = samples()?
     for sample in all {
         for len in 0..sample.len() {
             let cut = sample.view_of()[0..len]
             assert fresh(cut) != APPLIED
-            survive(cut, all[0].view_of())
+            survive(cut, all[0].view_of(), all[1].view_of())
         }
     }
 }
@@ -194,7 +210,7 @@ test "no single changed byte of a valid update traps" {
             for byte in [0u8, 1, 2, 5, 127, 128, 255, was ^ 1, was ^ 32, was ^ 64, was ^ 128] {
                 let changed = sample.clone()
                 changed[at] = byte
-                survive(changed.view_of(), all[0].view_of())
+                survive(changed.view_of(), all[0].view_of(), all[1].view_of())
             }
         }
     }

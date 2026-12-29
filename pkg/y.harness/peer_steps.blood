@@ -1,7 +1,7 @@
 // The steps that carry updates between documents.
 //
 // Every update a transaction reports goes on one log. A delivery applies the next of them to a
-// document, in the order they were written, so that each comes after what it builds on.
+// document, in the order they were written; a step may also give it any one of them again.
 namespace y.harness
 
 struct Peers {
@@ -31,7 +31,6 @@ priv fn apply_step(mut doc: y.Doc, filter: u8, update: [u8], mut results: Vec<Wi
         })?
     } catch {
         y.Malformed { .. } => failed = true,
-        y.Missing { .. } => failed = true,
     }
     if failed {
         results.push(.Null)
@@ -64,6 +63,24 @@ priv fn deliver_step(
     .Array(results)
 }
 
+/// `to:u32, at:u32`: applies the update of the log that `at` falls on, and leaves what is delivered
+/// next as it is.
+priv fn redeliver_step(
+    mut r: std.bytes.Reader,
+    mut docs: Vec<y.Doc>,
+    filters: Vec<u8>,
+    peers: Peers,
+) -> Wire fails { BadRequest } {
+    let to = read_doc(mut r, docs)?
+    let at = read_u32(mut r)?.to_u64()
+    let results: Vec<Wire> = []
+    if !peers.log.is_empty() {
+        let update = peers.log[at % peers.log.len()].clone()
+        apply_step(mut docs[to], filters[to], update.view_of(), mut results)
+    }
+    .Array(results)
+}
+
 /// `from:u32, to:u32`: applies to `to` what `from` says its state vector lacks. Answers that update,
 /// then what `to` reported.
 priv fn sync_step(
@@ -75,8 +92,8 @@ priv fn sync_step(
     let to = read_doc(mut r, docs)?
     let state = docs[to].encode_state_vector()
     let encoded = try docs[from].encode_state_as_update(state.view_of())
-    // The port wrote the state vector.
-    let .Ok(update) = move encoded else { assert false }
+    // Pending structs that a peer garbled cannot be encoded.
+    let .Ok(update) = move encoded else { return .Array([.Null]) }
     let results: Vec<Wire> = [.Binary(update.clone())]
     apply_step(mut docs[to], filters[to], update.view_of(), mut results)
     .Array(results)
