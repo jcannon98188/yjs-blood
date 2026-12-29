@@ -1,0 +1,3 @@
+# The app owns subdocuments; the containing document holds only an entry
+
+In Yjs a shared type holds the subdocument itself. We decided instead that the containing document holds only an entry (GUID, `gc`, `autoLoad`, `meta`, `should_load`), and the app creates and keeps the `y.Doc` for it. That is all an update carries, so the bytes are the same, and a subdocument can be worked on without borrowing its parent. A parent that owns its subdocuments and lends them out was rejected because it nests documents inside documents. The cost is that reading an entry does not give its contents: the app keeps track of which of its documents belongs to which entry, and drops one when its entry is removed.

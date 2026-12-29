@@ -50,5 +50,13 @@ _Avoid_: history
 One undo or redo step held by an undo manager.
 _Avoid_: undo entry, checkpoint
 
+**Subdocument**:
+A document that another document refers to by GUID. It is synced on its own, and the application holds it.
+_Avoid_: child document, nested document
+
+**Subdocument entry**:
+What the containing document holds for a subdocument: its GUID and how to load it, not its contents.
+_Avoid_: subdocument reference
+
 **Tracked origin**:
 An origin, or a whole kind of origin, whose transactions an undo manager records.
