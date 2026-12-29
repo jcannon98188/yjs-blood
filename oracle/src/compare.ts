@@ -48,6 +48,12 @@ function name(step: Step): string {
       return `${step.op} ${inspect(step.text)} ${step.index} of doc ${step.doc}`
     case 'textUtf16Index':
       return `${step.op} ${inspect(step.text)} ${step.byte} of doc ${step.doc}`
+    case 'syncStep1':
+      return `sync step 1 of doc ${step.doc}`
+    case 'syncUpdate':
+      return `update message of update ${step.at}`
+    case 'syncRead':
+      return `message read by doc ${step.doc}`
     case 'newAwareness':
       return `new awareness, client ${step.clientID}`
     case 'awarenessModify':

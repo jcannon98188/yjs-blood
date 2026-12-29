@@ -1,0 +1,125 @@
+// Sync. Ported from y-protocols 1.0.7, `sync.js` (MIT, (c) Kevin Jahns).
+//
+// A message is its type as a varint, then one byte string: a state vector or a v1 update.
+namespace y.protocols
+
+const SYNC_STEP_1: u64 = 0
+const SYNC_STEP_2: u64 = 1
+const UPDATE: u64 = 2
+
+/// Writes what asks a peer for all that `doc` lacks: its state vector.
+pub fn write_sync_step_1(mut e: lib0.Encoder, doc: y.Doc) {
+    write_message(mut e, SYNC_STEP_1, doc.encode_state_vector().view_of())
+}
+
+/// Which message `read_sync_message` read.
+@derive(Copy, Eq)
+pub enum SyncMessage {
+    /// A peer's state vector, answered with sync step 2.
+    Step1
+    /// What this document lacked of the peer's.
+    Step2
+    /// The change one transaction of the peer's made.
+    Update
+}
+
+/// A message of a type sync does not have.
+@derive(Copy)
+pub struct UnknownSyncMessage {
+    pub message_type: u64
+}
+
+/// Writes what a peer at `state_vector` lacks, and every delete. `[0]` asks for the whole document.
+/// A state vector that is not one writes nothing.
+pub fn write_sync_step_2(mut e: lib0.Encoder, doc: y.Doc, state_vector: [u8]) fails { y.Malformed } {
+    let update = doc.encode_state_as_update(state_vector)?
+    write_message(mut e, SYNC_STEP_2, update.view_of())
+}
+
+/// Writes one update, as a transaction reports it in `doc.update_v1()`.
+pub fn write_sync_update(mut e: lib0.Encoder, update: [u8]) {
+    write_message(mut e, UPDATE, update)
+}
+
+/// Reads the rest of a sync step 1, whose type the caller has read, and writes step 2 as the reply.
+pub fn read_sync_step_1(mut r: std.bytes.Reader, mut e: lib0.Encoder, doc: y.Doc) fails { y.Malformed } {
+    let state_vector = read_payload(mut r)?
+    write_sync_step_2(mut e, doc, state_vector.view_of())?
+}
+
+/// Reads the rest of a sync step 2 and applies it as `apply_update` does. Where `sync.js` logs a
+/// failure to apply and goes on, this returns it.
+pub fn read_sync_step_2(
+    mut r: std.bytes.Reader,
+    mut doc: y.Doc,
+    origin: y.Origin,
+    observe: (mut y.Doc, y.Event) -> (),
+) fails { y.Malformed } {
+    let update = read_payload(mut r)?
+    doc.apply_update(update.view_of(), origin, observe)?
+}
+
+/// Reads the rest of an update message, which holds what a step 2 does.
+pub fn read_sync_update(
+    mut r: std.bytes.Reader,
+    mut doc: y.Doc,
+    origin: y.Origin,
+    observe: (mut y.Doc, y.Event) -> (),
+) fails { y.Malformed } {
+    read_sync_step_2(mut r, mut doc, origin, observe)?
+}
+
+/// Reads the next message of `r`, applies it to `doc` and writes any reply to `e`, which is left as
+/// it is if the message asks for none. `origin` and `observe` are those of `apply_update`.
+///
+/// A type that is not sync's and a failure to apply are returned. Applying is not atomic, so such a
+/// failure can leave the document partly updated.
+pub fn read_sync_message(
+    mut r: std.bytes.Reader,
+    mut e: lib0.Encoder,
+    mut doc: y.Doc,
+    origin: y.Origin,
+    observe: (mut y.Doc, y.Event) -> (),
+) -> y.protocols.SyncMessage fails { y.Malformed, y.protocols.UnknownSyncMessage } {
+    read_sync_message_filtered(mut r, mut e, mut doc, origin, { _ => true }, observe)?
+}
+
+/// `read_sync_message` with a `gc_filter`, as `apply_update_filtered` takes one.
+pub fn read_sync_message_filtered(
+    mut r: std.bytes.Reader,
+    mut e: lib0.Encoder,
+    mut doc: y.Doc,
+    origin: y.Origin,
+    gc_filter: (y.ItemInfo) -> bool,
+    observe: (mut y.Doc, y.Event) -> (),
+) -> y.protocols.SyncMessage fails { y.Malformed, y.protocols.UnknownSyncMessage } {
+    let message_type = read_message_type(mut r)?
+    if message_type == SYNC_STEP_1 {
+        read_sync_step_1(mut r, mut e, doc)?
+        .Step1
+    } else if message_type == SYNC_STEP_2 || message_type == UPDATE {
+        // Both hold an update and nothing else.
+        let update = read_payload(mut r)?
+        doc.apply_update_filtered(update.view_of(), origin, gc_filter, observe)?
+        if message_type == SYNC_STEP_2 { .Step2 } else { .Update }
+    } else {
+        fail y.protocols.UnknownSyncMessage { message_type }
+    }
+}
+
+priv fn read_message_type(mut r: std.bytes.Reader) -> u64 fails { y.Malformed } {
+    let read = try lib0.read_var_uint(mut r)
+    let .Ok(message_type) = move read else { fail y.Malformed {} }
+    message_type
+}
+
+priv fn read_payload(mut r: std.bytes.Reader) -> Vec<u8> fails { y.Malformed } {
+    let read = try lib0.read_var_bytes(mut r)
+    let .Ok(payload) = move read else { fail y.Malformed {} }
+    payload
+}
+
+priv fn write_message(mut e: lib0.Encoder, message_type: u64, payload: [u8]) {
+    e.write_var_uint(message_type)
+    e.write_var_bytes(payload)
+}

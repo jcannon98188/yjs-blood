@@ -76,6 +76,20 @@ export type AwarenessStep =
   /** Answers the local state, the states, and the clock of each of `clients`. */
   | { op: 'awarenessStates'; awareness: number; clients: number[] }
 
+/**
+ * A message the generator leaves open: one an earlier step wrote, perhaps damaged. Running the script
+ * on Yjs turns it into the bytes.
+ */
+export type MessagePick = { from: number; damage: 'none' | 'cut' | 'type' | 'append'; at: number }
+
+export type SyncStep =
+  /** Answers sync step 1 of the document. */
+  | { op: 'syncStep1'; doc: number }
+  /** Answers the update message of one of the updates the script's transactions reported, or null. */
+  | { op: 'syncUpdate'; at: number }
+  /** Reads a message. Answers its type, or null if it was refused, then the reply and the reports. */
+  | { op: 'syncRead'; doc: number; message?: Uint8Array; pick?: MessagePick }
+
 /** `doc` is the index of a document in creation order. */
 export type Step =
   | { op: 'newDoc'; clientID: number; seed?: number; gc?: boolean; gcFilter?: GcFilter }
@@ -116,6 +130,7 @@ export type Step =
   /** Applies to `to` what `from` says its state vector lacks. Answers that update, then the reports. */
   | { op: 'sync'; from: number; to: number }
   | AwarenessStep
+  | SyncStep
   /** Only the port: it traps, which tests the driver. */
   | { op: 'trap' }
 

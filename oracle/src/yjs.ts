@@ -2,6 +2,7 @@
 // First, as it sets the clock before lib0 loads.
 import { awarenessOracle } from './awareness.ts'
 import * as Y from 'yjs'
+import { syncOracle } from './sync.ts'
 import type { ArrayOperation, GcFilter, Operation, Pick, Result, Script, Step, TextOperation, Value } from './script.ts'
 
 class ScriptFailed extends Error {}
@@ -256,6 +257,7 @@ export function runKeeping(script: Script, docs: Y.Doc[]): Result[] {
   // What the transactions reported, and how much of it each document has been given.
   const log: Uint8Array[] = []
   const delivered: number[] = []
+  const sync = syncOracle(docs, log)
   return script.map((step): Result => {
     switch (step.op) {
       case 'newDoc': {
@@ -314,6 +316,10 @@ export function runKeeping(script: Script, docs: Y.Doc[]): Result[] {
       case 'textByteOffset':
       case 'textUtf16Index':
         return read(() => readText(docs[step.doc].getText(step.text), step))
+      case 'syncStep1':
+      case 'syncUpdate':
+      case 'syncRead':
+        return sync(step)
       default:
         return awareness(step)
     }

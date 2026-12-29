@@ -1,0 +1,52 @@
+[
+  { "op": "newDoc", "clientID": 1 },
+  { "op": "newDoc", "clientID": 2 },
+  { "op": "newDoc", "clientID": 3, "gcFilter": "nothing" },
+  { "op": "syncStep1", "doc": 0 },
+  { "op": "transact", "doc": 0, "ops": [{ "op": "push", "array": "a", "values": ["x", "y"] }] },
+  { "op": "transact", "doc": 0, "ops": [{ "op": "remove", "array": "a", "index": 0, "length": 1 }] },
+  { "op": "transact", "doc": 1, "ops": [{ "op": "textInsert", "text": "t", "index": 0, "string": "a😀b" }] },
+  { "op": "syncStep1", "doc": 1 },
+  { "op": "syncRead", "doc": 0, "message": { "$": "binary", "value": [0, 3, 1, 2, 4] } },
+  { "op": "syncRead", "doc": 1, "message": { "$": "binary", "value": [1, 21, 1, 2, 1, 0, 1, 1, 1] } },
+  {
+    "op": "syncRead",
+    "doc": 1,
+    "message": {
+      "$": "binary",
+      "value": [3, 21, 1, 2, 1, 0, 1, 1, 1, 97, 1, 136, 1, 0, 1, 119, 1, 121, 1, 1, 1, 0, 1]
+    }
+  },
+  {
+    "op": "syncRead",
+    "doc": 1,
+    "message": {
+      "$": "binary",
+      "value": [1, 21, 1, 2, 1, 0, 1, 1, 1, 97, 1, 136, 1, 0, 1, 119, 1, 121, 1, 1, 1, 0, 1, 7]
+    }
+  },
+  { "op": "syncStep1", "doc": 0 },
+  { "op": "syncRead", "doc": 1, "message": { "$": "binary", "value": [0, 3, 1, 1, 2] } },
+  {
+    "op": "syncRead",
+    "doc": 0,
+    "message": {
+      "$": "binary",
+      "value": [1, 20, 1, 1, 2, 0, 4, 1, 1, 116, 6, 97, 240, 159, 152, 128, 98, 1, 1, 1, 0, 1]
+    }
+  },
+  { "op": "syncUpdate", "at": 1 },
+  { "op": "syncRead", "doc": 2, "message": { "$": "binary", "value": [2, 6, 0, 1, 1, 1, 0, 1] } },
+  { "op": "syncUpdate", "at": 0 },
+  {
+    "op": "syncRead",
+    "doc": 2,
+    "message": { "$": "binary", "value": [2, 16, 1, 1, 1, 0, 8, 1, 1, 97, 2, 119, 1, 120, 119, 1, 121, 0] }
+  },
+  { "op": "syncRead", "doc": 2, "message": { "$": "binary", "value": [] } },
+  { "op": "syncRead", "doc": 2, "message": { "$": "binary", "value": [2, 1, 5] } },
+  { "op": "updateV1", "doc": 0 },
+  { "op": "updateV1", "doc": 1 },
+  { "op": "updateV1", "doc": 2 },
+  { "op": "stateVector", "doc": 2 }
+]

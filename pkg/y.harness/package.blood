@@ -3,6 +3,7 @@ Package {
     version: "0.1.0"
     entry: "y.harness.main"
     deps: [
+        Dep { name: "lib0", caps: [] }
         Dep { name: "y", caps: [] }
         Dep { name: "y.protocols", caps: [] }
     ]

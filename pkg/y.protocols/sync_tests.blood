@@ -1,0 +1,206 @@
+namespace y.protocols
+
+// Expected bytes come from y-protocols 1.0.7 on Yjs 13.6.33, with the `clientID` each document is
+// given here.
+
+test "sync step 1 holds the state vector" {
+    let p = y.Doc.new(1, 0)
+    let empty = lib0.Encoder.new()
+    write_sync_step_1(mut empty, p)
+    assert lib0.Encoder.into_bytes(move empty) == [0, 1, 0]
+
+    edit(mut p, { mut tx =>
+        let a = tx.array("a")?
+        a.push(mut tx, [.Str("x"), .Str("y")])?
+        a.delete(mut tx, 0, 1)?
+    })?
+    let e = lib0.Encoder.new()
+    write_sync_step_1(mut e, p)
+    assert lib0.Encoder.into_bytes(move e) == [0, 3, 1, 1, 2]
+}
+
+/// What `doc` answers `message` with, and the updates it reported while reading it.
+priv fn read(mut doc: y.Doc, message: [u8]) -> (y.protocols.SyncMessage, Vec<u8>, Vec<Vec<u8>>) fails {
+    y.Malformed,
+    y.protocols.UnknownSyncMessage,
+} {
+    let r = std.bytes.Reader.new(message)
+    let e = lib0.Encoder.new()
+    let updates: Vec<Vec<u8>> = []
+    let message_type = read_sync_message(mut r, mut e, mut doc, .{}, { mut d, event =>
+        if event == .Update { updates.push(d.update_v1()) }
+    })?
+    assert r.is_empty()
+    (message_type, lib0.Encoder.into_bytes(move e), updates)
+}
+
+test "sync step 1 is answered with what the peer lacks and every delete" {
+    let p = y.Doc.new(1, 0)
+    edit(mut p, { mut tx =>
+        let a = tx.array("a")?
+        a.push(mut tx, [.Str("x"), .Str("y")])?
+        a.delete(mut tx, 0, 1)?
+    })?
+    // Step 1 of a client 2 that holds one struct of its own.
+    let (message_type, reply, updates) = read(mut p, [0, 3, 1, 2, 1])?
+    assert message_type == .Step1
+    assert reply.view_of() == [1, 21, 1, 2, 1, 0, 1, 1, 1, 97, 1, 136, 1, 0, 1, 119, 1, 121, 1, 1, 1, 0, 1]
+    assert updates.is_empty()
+}
+
+test "sync step 2 is applied and reported, and asks for no reply" {
+    let q = y.Doc.new(2, 0)
+    edit(mut q, { mut tx => tx.array("a")?.push(mut tx, [.Str("z")])? })?
+    let step_2: [u8; 23] = [1, 21, 1, 2, 1, 0, 1, 1, 1, 97, 1, 136, 1, 0, 1, 119, 1, 121, 1, 1, 1, 0, 1]
+    let (message_type, reply, updates) = read(mut q, step_2)?
+    assert message_type == .Step2
+    assert reply.is_empty()
+    assert updates.len() == 1
+    assert updates[0].view_of() == [1, 2, 1, 0, 1, 1, 1, 97, 1, 136, 1, 0, 1, 119, 1, 121, 1, 1, 1, 0, 1]
+    assert q.encode_state_as_update([0])? == [
+        2, 1, 2, 0, 8, 1, 1, 97, 1, 119, 1, 122, 2, 1, 0, 1, 1, 1, 97, 1, 136, 1, 0, 1, 119, 1, 121, 1, 1, 1, 0, 1,
+    ]
+}
+
+test "an update message carries one transaction's update to a peer" {
+    let p = y.Doc.new(1, 0)
+    let sent: Vec<Vec<u8>> = []
+    p.transact(
+        .{},
+        { mut tx => tx.array("a")?.push(mut tx, [.Str("x"), .Str("y")])? },
+        { mut d, event => if event == .Update { sent.push(d.update_v1()) } },
+    )?
+    let e = lib0.Encoder.new()
+    write_sync_update(mut e, sent[0].view_of())
+    let message = lib0.Encoder.into_bytes(move e)
+    assert message.view_of() == [2, 16, 1, 1, 1, 0, 8, 1, 1, 97, 2, 119, 1, 120, 119, 1, 121, 0]
+
+    let q = y.Doc.new(2, 0)
+    let (message_type, reply, updates) = read(mut q, message.view_of())?
+    assert message_type == .Update
+    assert reply.is_empty()
+    assert updates.len() == 1 && updates[0] == sent[0]
+}
+
+test "messages one after another in one buffer are each read, and replies follow each other" {
+    let p = y.Doc.new(1, 0)
+    let r = std.bytes.Reader.new([0, 1, 0, 0, 1, 0])
+    let e = lib0.Encoder.new()
+    for _ in 0..2 {
+        let _ = read_sync_message(mut r, mut e, mut p, .{}, { _, _ => })?
+    }
+    assert r.is_empty()
+    // Two replies of an empty document.
+    assert lib0.Encoder.into_bytes(move e) == [1, 2, 0, 0, 1, 2, 0, 0]
+}
+
+test "the parts of sync.js can be called on their own, after the type is read" {
+    let p = y.Doc.new(1, 0)
+    edit(mut p, { mut tx => tx.array("a")?.push(mut tx, [.Str("x")])? })?
+    let e = lib0.Encoder.new()
+    read_sync_step_1(mut std.bytes.Reader.new([1, 0]), mut e, p)?
+    let step_2 = lib0.Encoder.into_bytes(move e)
+    assert step_2.view_of()[0..2] == [1, 13]
+
+    let q = y.Doc.new(2, 0)
+    read_sync_step_2(mut std.bytes.Reader.new(step_2.view_of()[1..15]), mut q, .{}, { _, _ => })?
+    let other = y.Doc.new(3, 0)
+    read_sync_update(mut std.bytes.Reader.new(step_2.view_of()[1..15]), mut other, .{}, { _, _ => })?
+    assert q.encode_state_vector() == [1, 1, 1] && other.encode_state_vector() == [1, 1, 1]
+}
+
+@derive(Copy)
+priv enum Outcome {
+    Read(y.protocols.SyncMessage)
+    Malformed
+    Unknown(u64)
+}
+
+/// Reads one message, dropping the reply.
+priv fn take(mut doc: y.Doc, message: [u8]) -> Outcome {
+    let (message_type, _, _) = read(mut doc, message) catch {
+        y.Malformed { .. } => return .Malformed,
+        y.protocols.UnknownSyncMessage { message_type } => return .Unknown(message_type),
+    }
+    .Read(message_type)
+}
+
+test "an unknown message type is returned and changes nothing" {
+    let p = y.Doc.new(1, 0)
+    assert take(mut p, [3, 0]) is .Unknown(3)
+    assert p.encode_state_vector() == [0]
+}
+
+test "an update that cannot be applied is returned, where sync.js logs it and goes on" {
+    for message_type in [1u8, 2] {
+        let p = y.Doc.new(1, 0)
+        assert take(mut p, [message_type, 1, 5]) is .Malformed
+        // The document is still usable.
+        edit(mut p, { mut tx => tx.array("a")?.push(mut tx, [.Str("x")])? })?
+        assert p.encode_state_vector() == [1, 1, 1]
+    }
+}
+
+test "a message cut short anywhere fails and changes nothing" {
+    let messages: Vec<Vec<u8>> = [
+        [0, 3, 1, 2, 1],
+        [1, 21, 1, 2, 1, 0, 1, 1, 1, 97, 1, 136, 1, 0, 1, 119, 1, 121, 1, 1, 1, 0, 1],
+        [2, 16, 1, 1, 1, 0, 8, 1, 1, 97, 2, 119, 1, 120, 119, 1, 121, 0],
+    ]
+    for message in messages {
+        for len in 0..message.len() {
+            let p = y.Doc.new(1, 0)
+            assert take(mut p, message.view_of()[0..len]) is .Malformed
+            assert p.encode_state_vector() == [0]
+        }
+    }
+}
+
+test "a message with any byte changed is read or refused without trapping" {
+    let messages: Vec<Vec<u8>> = [
+        [0, 3, 1, 2, 1],
+        [1, 21, 1, 2, 1, 0, 1, 1, 1, 97, 1, 136, 1, 0, 1, 119, 1, 121, 1, 1, 1, 0, 1],
+        [2, 16, 1, 1, 1, 0, 8, 1, 1, 97, 2, 119, 1, 120, 119, 1, 121, 0],
+    ]
+    for message in messages {
+        for at in 0..message.len() {
+            for byte in 0..=255u8 {
+                let p = y.Doc.new(1, 0)
+                edit(mut p, { mut tx => tx.array("a")?.push(mut tx, [.Str("x")])? })?
+                let changed: Vec<u8> = []
+                for i in 0..message.len() {
+                    changed.push(if i == at { byte } else { message[i] })
+                }
+                let _ = take(mut p, changed.view_of())
+            }
+        }
+    }
+}
+
+test "a state vector that is not one is refused and writes nothing" {
+    let p = y.Doc.new(1, 0)
+    let e = lib0.Encoder.new()
+    assert (try write_sync_step_2(mut e, p, [2, 1])).is_err()
+    assert lib0.Encoder.into_bytes(move e).is_empty()
+}
+
+test "a gc filter serves the transaction a message opens" {
+    // Deletes 'x', the first of two pushed by client 1.
+    let step_2: [u8; 22] = [1, 20, 1, 1, 1, 0, 8, 1, 1, 97, 2, 119, 1, 120, 119, 1, 121, 1, 1, 1, 0, 1]
+    let kept = y.Doc.new(2, 0)
+    let _ = read_sync_message_filtered(
+        mut std.bytes.Reader.new(step_2),
+        mut lib0.Encoder.new(),
+        mut kept,
+        .{},
+        { _ => false },
+        { _, _ => },
+    )?
+    let dropped = y.Doc.new(2, 0)
+    assert take(mut dropped, step_2) is .Read(.Step2)
+    assert kept.encode_state_as_update([0])?.len() > dropped.encode_state_as_update([0])?.len()
+}
+
+priv fn edit(mut doc: y.Doc, body: (mut y.Txn) -> () fails E) fails E {
+    doc.transact(.{}, body, { _, _ => })?
+}
