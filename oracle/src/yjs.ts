@@ -27,6 +27,21 @@ Y.Text.prototype.clone = function (this: Y.Text) {
   return copy
 }
 
+// Where two writers have used one client ID, the units a document holds of a struct can be in another
+// list than the rest of it. Yjs links the rest into that list and files it under its own type. The
+// port refuses it, which a Blood test covers, so Yjs is made to refuse it too.
+const integrate = Y.Item.prototype.integrate
+Y.Item.prototype.integrate = function (this: Y.Item, transaction: Y.Transaction, offset: number) {
+  // Without a parent, or beside a GC struct, both put a GC struct here.
+  if (offset > 0 && this.parent) {
+    const held = Y.getItem(transaction.doc.store, Y.createID(this.id.client, this.id.clock + offset - 1))
+    if (held instanceof Y.Item && (held.parent !== this.parent || held.parentSub !== this.parentSub)) {
+      throw new ScriptFailed()
+    }
+  }
+  integrate.call(this, transaction, offset)
+}
+
 /**
  * What Yjs throws for a call the script is meant to make and see fail. A map refuses a plain object
  * with a `constructor` property of its own. An array refuses that, a bigint and undefined.
@@ -543,10 +558,19 @@ function transact(docs: Docs, operations: Operation[], v2: boolean): (Report | n
   return updates
 }
 
-/** Applies `update` and answers the updates the document reported. */
-function deliver(doc: Y.Doc, update: Uint8Array, v2: boolean, report: boolean): Report[] {
-  const updates: Report[] = []
-  collecting(doc, report, updates, () => (v2 ? Y.applyUpdateV2 : Y.applyUpdate)(doc, update))
+/** Applies `update` and answers the updates the document reported, then null if it was refused. */
+function deliver(doc: Y.Doc, update: Uint8Array, v2: boolean, report: boolean): (Report | null)[] {
+  const updates: (Report | null)[] = []
+  let failed = false
+  collecting(doc, report, updates, () => {
+    try {
+      ;(v2 ? Y.applyUpdateV2 : Y.applyUpdate)(doc, update)
+    } catch (error) {
+      if (!expected(error)) throw error
+      failed = true
+    }
+  })
+  if (failed) updates.push(null)
   return updates
 }
 

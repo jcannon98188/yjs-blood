@@ -455,6 +455,17 @@ test "node names are cased without locale rules" {
     assert names(doc, f.query_selector_all(doc, "\u{130}")) == ["\u{130}"]
 }
 
+// Yjs takes an empty node name for no name at all.
+test "an element with an empty name is found by no name" {
+    let doc = Doc.new(7, 0)
+    let f = doc.xml_fragment("x")?
+    doc.transact(.{}, { mut tx =>
+        let _e = f.push_element(mut tx, "")
+    }, { _, _ => })
+    assert f.query_selector(doc, "").is_none()
+    assert f.query_selector_all(doc, "").is_empty()
+}
+
 // Yjs walks on from the links the collected node had and answers `after`.
 test "a walker whose current node has been collected with its deleted parent ends" {
     let doc = Doc.new(7, 0)

@@ -66,6 +66,17 @@ test "a struct whose neighbours are in two different types is refused" {
     assert outcome(mut doc, [1, 1, 5, 0, 200, 1, 0, 1, 1, 1, 126, 0]) == REFUSED
 }
 
+// Two writers have used client 5. Yjs links the rest of the struct into the list of the unit held,
+// and files it under its own type.
+test "a struct whose units already here are in another list is refused" {
+    let doc = Doc.new(9, 0)
+    // Client 5's first unit sets `a` in the map `m`.
+    assert outcome(mut doc, [1, 1, 5, 0, 40, 1, 1, 109, 1, 97, 1, 126, 0]) == APPLIED
+    // Its first two units are in the array `x`, by this one.
+    assert outcome(mut doc, [1, 1, 5, 0, 8, 1, 1, 120, 2, 126, 126, 0]) == REFUSED
+    assert doc.array("x")?.to_vec(doc) == []
+}
+
 test "a struct that names a later struct of its own client as a neighbour is refused" {
     // Client 5's first struct, with itself as its origin.
     assert fresh([1, 1, 5, 0, 136, 5, 0, 1, 126, 0]) == REFUSED

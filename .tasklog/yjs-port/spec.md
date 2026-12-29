@@ -401,7 +401,7 @@ The one-hour deep run is not a condition for each milestone. It is run once, on 
 
 ### Updates (found in "Peers exchange updates in order")
 
-- Rejected as malformed: zero-length structs, clocks past 2^53-1, origin neighbours in two different types, a later neighbour from the same client, and nesting deeper than 512.
+- Rejected as malformed: zero-length structs, clocks past 2^53-1, origin neighbours in two different types, a struct whose already-held units are in another type or map entry than the rest (two writers under one client ID), a later neighbour from the same client, and nesting deeper than 512.
 
 ## Out of scope
 
