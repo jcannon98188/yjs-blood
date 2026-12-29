@@ -1,0 +1,5 @@
+[
+  {"op":"newAwareness","clientID":0},
+  {"op":"awarenessSetField","awareness":0,"field":"a","value":{"$":"undefined"}},
+  {"op":"awarenessApply","awareness":0,"update":{"$":"binary","value":[1, 0, 2, 7, 123, 34, 110, 34, 58, 50, 125]}}
+]
