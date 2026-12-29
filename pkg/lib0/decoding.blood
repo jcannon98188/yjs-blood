@@ -1,0 +1,38 @@
+// Reads of lib0's encoding, from lib0 0.2.121 `decoding.js` (MIT, (c) Kevin Jahns). Each fails
+// rather than read past the end.
+namespace lib0
+
+/// The bytes are not what was to be read.
+@derive(Copy)
+pub struct Malformed {}
+
+/// The largest integer lib0 reads exactly.
+const MAX_SAFE_INTEGER: u64 = 0x1f_ffff_ffff_ffff
+
+/// An unsigned integer of seven bits a byte. One above 2^53 - 1 fails, where JavaScript rounds it.
+pub fn read_var_uint(mut r: std.bytes.Reader) -> u64 fails { lib0.Malformed } {
+    loop (n: u64 = 0, shift: u64 = 0) {
+        let .Some(byte) = r.u8() else { fail lib0.Malformed {} }
+        let bits = (byte & 0x7f).to_u64()
+        if bits != 0 {
+            // Zeros may follow at any length; nothing else may past the 53rd bit.
+            if shift > 52 || bits > (MAX_SAFE_INTEGER >> shift) {
+                fail lib0.Malformed {}
+            }
+            n |= bits << shift
+        }
+        if byte < 0x80 {
+            break n
+        }
+        continue(n, shift + 7)
+    }
+}
+
+/// A length in bytes, then that much UTF-8.
+pub fn read_var_string(mut r: std.bytes.Reader) -> str fails { lib0.Malformed } {
+    let len = read_var_uint(mut r)?
+    let .Some(bytes) = r.take(len) else { fail lib0.Malformed {} }
+    let text = try std.text.from_utf8_slice(bytes)
+    let .Ok(text) = move text else { fail lib0.Malformed {} }
+    text
+}
