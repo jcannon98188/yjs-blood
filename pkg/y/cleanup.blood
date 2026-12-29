@@ -60,6 +60,21 @@ priv fn merge_new(mut store: Store, before: Vec<u64>) {
     }
 }
 
+/// Joins again what the transaction split, the last first.
+priv fn merge_split(mut store: Store, split: Vec<Id>) {
+    for i in 0..split.len() {
+        let id = split[split.len() - 1 - i]
+        let client = client_slot(mut store, id.client)
+        let at = find_index(store, client, id.clock)
+        if at + 1 < store.clients[client].structs.len() && merge_with_lefts(mut store, client, at + 1) > 1 {
+            continue
+        }
+        if at > 0 {
+            merge_with_lefts(mut store, client, at)
+        }
+    }
+}
+
 /// Joins the struct at `pos` into the one before it for as long as they fit, and says how many
 /// structs that removed.
 priv fn merge_with_lefts(mut store: Store, client: u64, pos: u64) -> u64 {
@@ -91,6 +106,7 @@ priv fn mergeable(store: Store, left_key: std.SlotMap.Key<Item>, right_key: std.
     let right = item(store, right_key)
     let same_kind = match left.content {
         .Any(_) => right.content is .Any(_),
+        .Binary(_) => false,
         .Deleted => right.content is .Deleted,
     }
     same_kind
@@ -103,6 +119,9 @@ priv fn mergeable(store: Store, left_key: std.SlotMap.Key<Item>, right_key: std.
 }
 
 priv fn merge(mut store: Store, left: std.SlotMap.Key<Item>, right: std.SlotMap.Key<Item>) {
+    if item(store, right).sub.is_none() {
+        tree_remove(mut store, right)
+    }
     let .Some(gone) = store.items.remove(right) else { assert false }
     if gone.sub is .Some(sub) {
         if store.types[gone.parent].map.get_cloned(sub) == Option.Some(right) {
@@ -123,9 +142,14 @@ priv fn merge(mut store: Store, left: std.SlotMap.Key<Item>, right: std.SlotMap.
             values.append_move(tail)
             items[at].content = .Any(move values)
         }
+        // Refused by `mergeable`.
+        .Binary(_) => assert false,
         .Deleted => {}
     }
     if after is .Some(r) {
         set_left(mut store, r, .Some(left))
+    }
+    if item(store, left).sub.is_none() {
+        refresh_up(mut store, .Some(left))
     }
 }

@@ -24,7 +24,10 @@ export type Search = {
   found?: Found
 }
 
-/** What is wrong with each script on one build. */
+/**
+ * What is wrong with each script on one build. Running a script on Yjs writes into it the positions
+ * that were left open.
+ */
 export function faultsOf(port: Port, batch: Script[], yjs = batch.map(runOnYjs)): (Fault | undefined)[] {
   let answers: Result[][]
   try {
@@ -57,7 +60,8 @@ async function check(seed: number, count: number, passes: (script: Script) => bo
 /** The scripts that `fast-check` tries for a seed, in the order it tries them. */
 async function sample(seed: number, count: number): Promise<Script[]> {
   const batch: Script[] = []
-  await check(seed, count, (script) => batch.push(script) > 0)
+  // Copies, as `fast-check` keeps its own to shrink, and may hand out one object twice.
+  await check(seed, count, (script) => batch.push(structuredClone(script)) > 0)
   return batch
 }
 
@@ -83,9 +87,11 @@ async function shrink(
   // `fast-check` shrinks only what it ran itself, so it goes through the seed again. The scripts
   // before the failing one are known to pass.
   let run = 0
-  const smallest = await check(seed, count, (script) => run++ < index || !stillWrong(script))
+  const smallest = await check(seed, count, (script) => run++ < index || !stillWrong(structuredClone(script)))
   if (!smallest) throw new Error(`script ${index} of seed ${seed} went right the second time`)
-  return prune(smallest, stillWrong)
+  const resolved = structuredClone(smallest)
+  runOnYjs(resolved)
+  return prune(resolved, stillWrong)
 }
 
 export async function search(builds: Build[], { seed, count }: { seed: number; count: number }): Promise<Search> {

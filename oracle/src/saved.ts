@@ -1,9 +1,8 @@
-// A script as a file: JSON, with what JSON cannot hold written as an object whose one key starts
-// with `$`.
+// A script as a file. It is JSON, with an object under `$` for each value JSON cannot hold:
 //
-//   { "$undefined": true }   { "$number": "NaN" | "Infinity" | "-Infinity" | "-0" }
-//   { "$bigint": "-5" }      { "$binary": "00ab" }
-//   { "$object": [[key, value], ...] }   an object that would otherwise be read as one of these
+//   { "$": "undefined" }                 { "$": "number", "value": "NaN" | "Infinity" | "-0" }
+//   { "$": "bigint", "value": "-1" }     { "$": "binary", "value": [0, 255] }
+//   { "$": "object", "value": [["$", 1]] }   a plain object that has a `$` property of its own
 import { fileURLToPath } from 'node:url'
 import type { Script } from './script.ts'
 
@@ -12,41 +11,39 @@ export const savedScripts = fileURLToPath(new URL('../scripts/', import.meta.url
 
 const WIDTH = 120
 
-function encode(v: unknown): unknown {
-  if (v === undefined) return { $undefined: true }
-  if (typeof v === 'bigint') return { $bigint: String(v) }
-  if (typeof v === 'number') {
-    if (Object.is(v, -0)) return { $number: '-0' }
-    return Number.isFinite(v) ? v : { $number: String(v) }
+function written(value: unknown): unknown {
+  if (value === undefined) return { $: 'undefined' }
+  if (typeof value === 'number') {
+    if (Object.is(value, -0)) return { $: 'number', value: '-0' }
+    return Number.isFinite(value) ? value : { $: 'number', value: String(value) }
   }
-  if (v instanceof Uint8Array) return { $binary: Buffer.from(v).toString('hex') }
-  if (Array.isArray(v)) return v.map(encode)
-  if (typeof v !== 'object' || v === null) return v
-  const entries = Object.entries(v).map(([key, item]) => [key, encode(item)])
-  const looksTagged = entries.length === 1 && String(entries[0][0]).startsWith('$')
-  return looksTagged ? { $object: entries } : Object.fromEntries(entries)
+  if (typeof value === 'bigint') return { $: 'bigint', value: String(value) }
+  if (value instanceof Uint8Array) return { $: 'binary', value: [...value] }
+  if (Array.isArray(value)) return value.map(written)
+  if (value === null || typeof value !== 'object') return value
+  const entries = Object.entries(value).map(([key, item]) => [key, written(item)])
+  return Object.hasOwn(value, '$') ? { $: 'object', value: entries } : Object.fromEntries(entries)
 }
 
-function decode(v: unknown): unknown {
-  if (Array.isArray(v)) return v.map(decode)
-  if (typeof v !== 'object' || v === null) return v
-  const entries = Object.entries(v)
-  if (entries.length === 1) {
-    const [tag, payload] = entries[0]
-    switch (tag) {
-      case '$undefined':
-        return undefined
-      case '$number':
-        return Number(payload)
-      case '$bigint':
-        return BigInt(payload as string)
-      case '$binary':
-        return new Uint8Array(Buffer.from(payload as string, 'hex'))
-      case '$object':
-        return Object.fromEntries((payload as [string, unknown][]).map(([key, item]) => [key, decode(item)]))
-    }
+function read(json: unknown): unknown {
+  if (Array.isArray(json)) return json.map(read)
+  if (json === null || typeof json !== 'object') return json
+  if (!Object.hasOwn(json, '$')) return Object.fromEntries(Object.entries(json).map(([key, item]) => [key, read(item)]))
+  const { $: kind, value } = json as { $: string; value: any }
+  switch (kind) {
+    case 'undefined':
+      return undefined
+    case 'number':
+      return Number(value)
+    case 'bigint':
+      return BigInt(value)
+    case 'binary':
+      return new Uint8Array(value)
+    case 'object':
+      return Object.fromEntries(value.map(([key, item]: [string, unknown]) => [key, read(item)]))
+    default:
+      throw new Error(`unknown value kind in a saved script: ${kind}`)
   }
-  return Object.fromEntries(entries.map(([key, item]) => [key, decode(item)]))
 }
 
 /** JSON on one line, spaced for reading. */
@@ -74,9 +71,9 @@ function layout(v: unknown, indent: string, room: number): string {
 
 export function formatScript(script: Script): string {
   // Always one step to a line, however short the script.
-  return `${layout(encode(script), '', 0)}\n`
+  return `${layout(written(script), '', 0)}\n`
 }
 
 export function parseScript(text: string): Script {
-  return decode(JSON.parse(text)) as Script
+  return read(JSON.parse(text)) as Script
 }

@@ -13,6 +13,10 @@ function name(step: Step): string {
       return `v1 update of doc ${step.doc}`
     case 'echo':
       return 'echo'
+    case 'toJson':
+      return 'toJson'
+    case 'parseJson':
+      return `parseJson ${inspect(step.text)}`
     case 'trap':
       return 'trap'
     case 'transact':
@@ -23,6 +27,13 @@ function name(step: Step): string {
     case 'mapSize':
     case 'mapEntries':
       return `${step.op} ${inspect(step.map)} of doc ${step.doc}`
+    case 'arrayGet':
+      return `${step.op} ${inspect(step.array)} ${step.index} of doc ${step.doc}`
+    case 'arraySlice':
+      return `${step.op} ${inspect(step.array)} ${step.start} ${step.end} of doc ${step.doc}`
+    case 'arrayLen':
+    case 'arrayToVec':
+      return `${step.op} ${inspect(step.array)} of doc ${step.doc}`
   }
 }
 
@@ -30,6 +41,8 @@ function show(result: Result): string {
   switch (result.kind) {
     case 'nothing':
       return 'nothing'
+    case 'error':
+      return 'an error'
     case 'bytes':
       return Buffer.from(result.bytes).toString('hex')
     case 'value':

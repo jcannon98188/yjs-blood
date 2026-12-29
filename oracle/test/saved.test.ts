@@ -10,8 +10,8 @@ test('a saved script holds the values JSON cannot', () => {
       op: 'echo',
       value: [undefined, NaN, Infinity, -Infinity, -0, 0, -(2n ** 63n), new Uint8Array([0, 171]), 'a\ud800'],
     },
-    { op: 'echo', value: { key: undefined, $bigint: 'not one', $object: [] } },
-    { op: 'echo', value: { $undefined: true } },
+    { op: 'echo', value: { key: undefined, $: 'bigint', value: '1' } },
+    { op: 'echo', value: { $: 'undefined' } },
     { op: 'echo', value: JSON.parse('{ "__proto__": 1 }') },
   ]
   assert.deepStrictEqual(parseScript(formatScript(script)), script)
@@ -26,7 +26,7 @@ test('a saved script is read one step to a line', () => {
     formatScript(script),
     `[
   { "op": "newDoc", "clientID": 1 },
-  { "op": "echo", "value": { "list": [{ "$bigint": "5" }] } }
+  { "op": "echo", "value": { "list": [{ "$": "bigint", "value": "5" }] } }
 ]
 `,
   )

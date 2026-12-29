@@ -1,0 +1,111 @@
+namespace y
+
+// Expected texts are what `JSON.stringify` answers in Node 26.
+
+priv fn written(value: y.Value) -> str fails { y.JsonError } {
+    value.to_json()? ?? "undefined"
+}
+
+priv fn refused(text: str) -> bool {
+    (try y.Value.from_json(text)).is_err()
+}
+
+test "numbers are written as ECMA-262's Number::toString writes them" {
+    let cases: Vec<(u64, str)> = [
+        (0x0000_0000_0000_0000, "0"),
+        (0x8000_0000_0000_0000, "0"),
+        (0x3ff0_0000_0000_0000, "1"),
+        (0xc059_0000_0000_0000, "-100"),
+        (0x3fb9_9999_9999_999a, "0.1"),
+        (0x3ff8_0000_0000_0000, "1.5"),
+        (0x444b_1ae4_d6e2_ef50, "1e+21"),
+        (0x4415_af1d_78b5_8c40, "100000000000000000000"),
+        (0x3eb0_c6f7_a0b5_ed8d, "0.000001"),
+        (0x3e7a_d7f2_9abc_af48, "1e-7"),
+        (0x0000_0000_0000_0001, "5e-324"),
+        (0x7fef_ffff_ffff_ffff, "1.7976931348623157e+308"),
+        (0x433f_ffff_ffff_ffff, "9007199254740991"),
+        (0xbe80_c6f7_a0b5_ed8d, "-1.25e-7"),
+        (0x7ff0_0000_0000_0000, "null"),
+        (0xfff0_0000_0000_0000, "null"),
+        (0x7ff8_0000_0000_0000, "null"),
+    ]
+    for case in cases {
+        assert written(.Number(std.f64.from_bits(case.0)))? == case.1
+    }
+}
+
+test "strings are quoted and escaped as JSON.stringify does" {
+    let s = "a\"b\\c/\u{8}\t\n\u{c}\r\u{0}\u{1f}\u{7f}é\u{2028}😀"
+    assert written(.Str(s))? == "\"a\\\"b\\\\c/\\b\\t\\n\\f\\r\\u0000\\u001f\u{7f}é\u{2028}😀\""
+}
+
+test "undefined is left out of an object, null in an array, and nothing on its own" {
+    let o = y.Object.new()
+    o.set("b", .Undefined)
+    o.set("10", .Array([.Undefined, .Null, .Bool(true), .Bool(false)]))
+    o.set("2", .Binary([7, 255]))
+    assert written(.Object(o))? == "{\"2\":{\"0\":7,\"1\":255},\"10\":[null,null,true,false]}"
+    assert y.Value.Undefined.to_json()? == Option.None
+    assert written(.Array([]))? == "[]" && written(.Object(y.Object.new()))? == "{}"
+}
+
+test "a bigint anywhere cannot be written" {
+    let value: y.Value = .Array([.Bigint(1)])
+    assert (try value.to_json()).is_err()
+}
+
+test "reading takes what JSON.parse takes, and keeps JavaScript's key order" {
+    let value = y.Value.from_json(
+        " {\t\"b\" : [ 1.5 , -0 , 2E+2 , true , false , null , \"\" ] , \"1\":{} , \"__proto__\" : [] , \"b\" : 3 }\r\n",
+    )?
+    let .Object(o) = value else { assert false }
+    assert o.keys() == ["1", "b", "__proto__"]
+    assert o.get("b") == Option.Some(Value.Number(3.0))
+    let numbers = y.Value.from_json("[-0,1e999,123456789012345678901234567890,4.9e-324]")?
+    assert written(numbers)? == "[0,null,1.2345678901234568e+29,5e-324]"
+    let .Array(items) = numbers else { assert false }
+    assert items[0].number_bits() == Option.Some(0x8000_0000_0000_0000)
+    let text = y.Value.from_json("\"\\\"\\\\\\/\\b\\f\\n\\r\\t\\u0041\\ud83d\\ude00é\"")?
+    assert text == .Str("\"\\/\u{8}\u{c}\n\r\tA😀é")
+}
+
+test "a lone surrogate in JSON text becomes U+FFFD, in a string or a key" {
+    let value = y.Value.from_json("{\"\\ud800\":[\"a\\udc00b\",\"\\ud800\\ud800\\udc00\",\"\\ud800\\n\"]}")?
+    let .Object(o) = value else { assert false }
+    assert o.keys() == ["\u{fffd}"]
+    assert written(value)? == "{\"\u{fffd}\":[\"a\u{fffd}b\",\"\u{fffd}𐀀\",\"\u{fffd}\\n\"]}"
+}
+
+test "text that is not JSON is refused" {
+    let cases = [
+        "", " ", "01", "1.", ".5", "+1", "-", "1e", "1e+", "0x1", "NaN", "Infinity", "tru", "nul",
+        "[", "[1", "[1,", "[1,]", "[,1]", "[1 2]", "{", "{\"a\"", "{\"a\":", "{\"a\":1,}", "{a:1}",
+        "{\"a\" 1}", "{\"a\":1]", "[1}", "\"", "\"\\", "\"\\x\"", "\"\\u12\"", "\"\\u12g4\"", "\"\n\"",
+        "1 1", "[]]", "\u{feff}1", "\u{a0}1", "'a'",
+    ]
+    for text in cases {
+        assert refused(text.clone())
+    }
+}
+
+test "nesting up to 512 is read and written, and beyond that both fail with an ordinary error" {
+    let open = std.bytes.Bytes.new()
+    let close = std.bytes.Bytes.new()
+    for _ in 0..256 {
+        open.push_str("{\"a\":[")
+        close.push_str("]}")
+    }
+    let opened = open.to_str()?
+    let closed = close.to_str()?
+    let at_limit = "${opened}${closed}"
+    let value = y.Value.from_json(at_limit)?
+    assert written(value)? == at_limit
+    assert refused("[${at_limit}]")
+    assert (try y.Value.Array([value]).to_json()).is_err()
+    let deep = std.bytes.Bytes.new()
+    for _ in 0..1_000_000 {
+        deep.push_str("[")
+    }
+    assert refused(deep.to_str()?)
+}

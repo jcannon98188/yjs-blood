@@ -1,8 +1,89 @@
 // The oracle: the same script on Yjs.
 import * as Y from 'yjs'
-import type { Operation, Result, Script, Value } from './script.ts'
+import type { ArrayOperation, Operation, Pick, Result, Script, Step, Value } from './script.ts'
 
 class ScriptFailed extends Error {}
+
+/**
+ * What Yjs throws for a call the script is meant to make and see fail. A map refuses a plain object
+ * with a `constructor` property of its own. An array refuses that, a bigint and undefined.
+ */
+function expected(error: unknown): boolean {
+  return (
+    error instanceof ScriptFailed ||
+    (error instanceof Error && /^Length exceeded!$|different constructor|^Unexpected content type|reading 'constructor'/.test(error.message))
+  )
+}
+
+/** Turns a position left open into one in an array of `length` values. */
+function resolve(operation: ArrayOperation & { pick?: Pick }, length: number) {
+  const { pick } = operation
+  if (!pick) return
+  delete operation.pick
+  if (operation.op === 'insert') {
+    operation.index = pick.over ? length + 1 + (pick.at % 2) : pick.at % (length + 1)
+  } else if (operation.op === 'remove') {
+    const index = pick.at % (length + 1)
+    operation.index = index
+    const rest = length - index
+    operation.length = pick.over ? rest + 1 + (pick.count % 3) : Math.min(rest, pick.count)
+  }
+}
+
+function applyArray(doc: Y.Doc, operation: ArrayOperation) {
+  const array = doc.getArray(operation.array)
+  resolve(operation, array.length)
+  // Yjs moves its search markers before it writes, and leaves them as they are when a call fails part
+  // way, so later positions would be wrong. The port has none to leave.
+  const forget = <T>(call: () => T): T => {
+    try {
+      return call()
+    } catch (error) {
+      ;(array as unknown as { _searchMarker: unknown[] })._searchMarker.length = 0
+      throw error
+    }
+  }
+  switch (operation.op) {
+    case 'insert':
+      forget(() => array.insert(operation.index!, operation.values))
+      break
+    case 'push':
+      forget(() => array.push(operation.values))
+      break
+    case 'unshift':
+      forget(() => array.unshift(operation.values))
+      break
+    case 'remove':
+      forget(() => array.delete(operation.index!, operation.length!))
+      break
+  }
+}
+
+type ArrayRead = Extract<Step, { op: 'arrayGet' | 'arrayLen' | 'arraySlice' | 'arrayToVec' }>
+
+function readArray(array: Y.Array<unknown>, step: ArrayRead): unknown {
+  switch (step.op) {
+    case 'arrayGet':
+      return array.get(step.index)
+    case 'arrayLen':
+      return array.length
+    // Yjs answers a start before the first value with `undefined`s; the port does not.
+    case 'arraySlice':
+      return array.slice(Math.max(step.start, -array.length), step.end)
+    case 'arrayToVec':
+      return array.toArray()
+  }
+}
+
+/** A read, or the error of a name that is another kind of type. */
+function read(value: () => unknown): Result {
+  try {
+    return { kind: 'value', value: value() as Value }
+  } catch (error) {
+    if (!expected(error)) throw error
+    return { kind: 'error' }
+  }
+}
 
 function apply(doc: Y.Doc, operations: Operation[]) {
   for (const operation of operations) {
@@ -16,23 +97,51 @@ function apply(doc: Y.Doc, operations: Operation[]) {
       case 'transact':
         doc.transact(() => apply(doc, operation.ops))
         break
+      case 'clear':
+        doc.getMap(operation.map).clear()
+        break
       case 'fail':
         throw new ScriptFailed()
+      default:
+        applyArray(doc, operation)
     }
   }
 }
 
+/** `JSON.stringify` answers no text for undefined, and throws for a bigint. */
+function toJson(value: Value): Value {
+  try {
+    return JSON.stringify(value)
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error
+    return false
+  }
+}
+
+function parseJson(text: string): Value {
+  try {
+    const value: Value = JSON.parse(text)
+    return [value, JSON.stringify(value)]
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error
+    return false
+  }
+}
+
 /** The updates the document reports for one transaction. A body that fails keeps what it wrote. */
-function transact(doc: Y.Doc, operations: Operation[]): Uint8Array[] {
-  const updates: Uint8Array[] = []
+function transact(doc: Y.Doc, operations: Operation[]): (Uint8Array | null)[] {
+  const updates: (Uint8Array | null)[] = []
+  let failed = false
   const collect = (update: Uint8Array) => updates.push(update)
   doc.on('update', collect)
   try {
     doc.transact(() => apply(doc, operations))
   } catch (error) {
-    if (!(error instanceof ScriptFailed)) throw error
+    if (!expected(error)) throw error
+    failed = true
   }
   doc.off('update', collect)
+  if (failed) updates.push(null)
   return updates
 }
 
@@ -52,18 +161,27 @@ export function runOnYjs(script: Script): Result[] {
         return { kind: 'bytes', bytes: Y.encodeStateAsUpdate(docs[step.doc]) }
       case 'echo':
         return { kind: 'value', value: step.value }
+      case 'toJson':
+        return { kind: 'value', value: toJson(step.value) }
+      case 'parseJson':
+        return { kind: 'value', value: parseJson(step.text) }
       case 'trap':
         throw new Error('Yjs has no trap step')
       case 'transact':
         return { kind: 'value', value: transact(docs[step.doc], step.ops) }
       case 'mapGet':
-        return { kind: 'value', value: docs[step.doc].getMap(step.map).get(step.key) as Value }
+        return read(() => docs[step.doc].getMap(step.map).get(step.key))
       case 'mapHas':
-        return { kind: 'value', value: docs[step.doc].getMap(step.map).has(step.key) }
+        return read(() => docs[step.doc].getMap(step.map).has(step.key))
       case 'mapSize':
-        return { kind: 'value', value: docs[step.doc].getMap(step.map).size }
+        return read(() => docs[step.doc].getMap(step.map).size)
       case 'mapEntries':
-        return { kind: 'value', value: [...docs[step.doc].getMap(step.map).entries()] as Value }
+        return read(() => [...docs[step.doc].getMap(step.map).entries()])
+      case 'arrayGet':
+      case 'arrayLen':
+      case 'arraySlice':
+      case 'arrayToVec':
+        return read(() => readArray(docs[step.doc].getArray(step.array), step))
     }
   })
 }

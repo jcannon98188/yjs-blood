@@ -34,9 +34,12 @@ priv fn integrate(mut store: Store, mut deleted: Vec<Range>, move new: NewItem) 
         sub: new.sub,
         deleted: false,
         content: new.content,
+        node: loose_node(),
     })
     if left is .Some(l) {
         set_right(mut store, l, .Some(key))
+    } else if sub.is_none() {
+        store.types[parent].start = .Some(key)
     }
     if right is .Some(r) {
         set_left(mut store, r, .Some(key))
@@ -46,6 +49,9 @@ priv fn integrate(mut store: Store, mut deleted: Vec<Range>, move new: NewItem) 
         if left is .Some(l) {
             delete_item(mut store, mut deleted, l)
         }
+    }
+    if sub.is_none() {
+        tree_insert(mut store, key, left)
     }
     let client = client_slot(mut store, id.client)
     assert client_state(store, client) == id.clock
@@ -62,11 +68,84 @@ priv fn delete_item(mut store: Store, mut deleted: Vec<Range>, key: std.SlotMap.
     items[at].deleted = true
     let range = Range { client: items[at].id.client, clock: items[at].id.clock, len: items[at].len }
     deleted.push(range)
+    if items[at].sub.is_none() {
+        refresh_up(mut store, .Some(key))
+    }
+}
+
+/// Cuts an item of `len` units after its first `at`, and answers the right half and its ID.
+/// Ported from `splitItem` in `structs/Item.js`.
+priv fn split_item(mut store: Store, key: std.SlotMap.Key<Item>, at: u64) -> (std.SlotMap.Key<Item>, Id) {
+    let place = slot(store, key)
+    let items = store.items.values_mut()
+    assert at > 0 && at < items[place].len
+    let id = Id { client: items[place].id.client, clock: items[place].id.clock + at }
+    let len = items[place].len - at
+    let content = std.mem.replace(mut items[place].content, .Deleted)
+    let tail: Content = .Deleted
+    match move content {
+        .Any(values) => {
+            tail = .Any(values.slice(at, values.len()))
+            values.truncate(at)
+            items[place].content = .Any(move values)
+        }
+        // Its one unit is never cut.
+        .Binary(_) => assert false,
+        .Deleted => {}
+    }
+    items[place].len = at
+    let parent = items[place].parent
+    let after = items[place].right
+    let deleted = items[place].deleted
+    let right_origin = items[place].right_origin
+    let sub = items[place].sub.clone()
+    let last = Id { client: id.client, clock: id.clock - 1 }
+    let right = store.items.insert(Item {
+        id,
+        len,
+        origin: .Some(last),
+        right_origin,
+        left: .Some(key),
+        right: after,
+        parent,
+        sub,
+        deleted,
+        content: move tail,
+        node: loose_node(),
+    })
+    set_right(mut store, key, .Some(right))
+    if after is .Some(r) {
+        set_left(mut store, r, .Some(right))
+    }
+    if item(store, key).sub is .Some(name) {
+        if after.is_none() {
+            store.types[parent].map.insert(name.clone(), right)
+        }
+    } else {
+        refresh_up(mut store, .Some(key))
+        tree_insert(mut store, right, .Some(key))
+    }
+    let client = client_slot(mut store, id.client)
+    let position = find_index(store, client, last.clock) + 1
+    insert_struct(mut store, client, position, right)
+    (right, id)
+}
+
+/// Puts a key into a client's list at `position`.
+priv fn insert_struct(mut store: Store, client: u64, position: u64, key: std.SlotMap.Key<Item>) {
+    let n = store.clients[client].structs.len()
+    store.clients[client].structs.push(key)
+    for back in 0..(n - position) {
+        let i = n - back
+        store.clients[client].structs[i] = store.clients[client].structs[i - 1]
+    }
+    store.clients[client].structs[position] = key
 }
 
 priv fn content_len(content: Content) -> u64 {
     match content {
         .Any(values) => values.len(),
+        .Binary(_) => 1,
         .Deleted => assert false,
     }
 }
