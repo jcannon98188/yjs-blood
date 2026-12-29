@@ -376,7 +376,7 @@ priv fn way_down(store: Store, outer: u64, inner: u64) -> Option<Vec<y.PathStep>
         if it.sub is .Some(key) {
             steps.push(.Key(key.clone()))
         } else {
-            steps.push(.Index(units_before(store, holder)))
+            steps.push(.Index(visible_before(store, holder)))
         }
         at = it.parent
     }

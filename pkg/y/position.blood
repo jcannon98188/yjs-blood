@@ -1,0 +1,292 @@
+// Relative and absolute positions. Ported from yjs 13.6.33, `utils/RelativePosition.js` (MIT, (c)
+// Kevin Jahns and contributors). Every byte and value read here is peer data.
+namespace y
+
+/// A place in a shared type tied to the content around it, so that it stays put as others edit. It
+/// can be sent to peers.
+@derive(Eq)
+pub struct RelativePosition {
+    /// The unit that holds the nested type it is in; none for a root.
+    priv type_id: Option<Id>
+    /// The root it is in.
+    priv tname: Option<str>
+    /// The unit it is tied to; none at an end of the type.
+    priv item: Option<Id>
+    /// A JavaScript number, so that a peer's -0 is written back as it came.
+    priv assoc: f64
+}
+
+/// The type an absolute position is in.
+@derive(Eq)
+pub enum PositionType {
+    Root(str)
+    Nested(y.Shared)
+}
+
+/// Where a relative position is in one document right now.
+pub struct AbsolutePosition {
+    pub target: y.PositionType
+    /// Counts the visible values or units before the place.
+    pub index: u64
+    pub assoc: i64
+}
+
+/// The place before the value at `index`, tied to that value, or with a negative `assoc` to the one
+/// before it. `assoc` is at most 2^53 - 1 either way. Fails past the end.
+pub fn Array.relative_position(
+    a: y.Array,
+    doc: y.Doc,
+    index: u64,
+    assoc: i64,
+) -> y.RelativePosition fails { y.LengthExceeded } {
+    position_at(doc.store, a.index, index, assoc)?
+}
+
+/// The place before the unit at `index`, tied to that unit, or with a negative `assoc` to the one
+/// before it. `assoc` is at most 2^53 - 1 either way. Fails past the end.
+pub fn Text.relative_position(
+    t: y.Text,
+    doc: y.Doc,
+    index: u64,
+    assoc: i64,
+) -> y.RelativePosition fails { y.LengthExceeded } {
+    position_at(doc.store, t.index, index, assoc)?
+}
+
+priv fn position_at(
+    store: Store,
+    parent: u64,
+    index: u64,
+    assoc: i64,
+) -> y.RelativePosition fails { y.LengthExceeded } {
+    let len = visible_len(store, parent)
+    if index > len {
+        fail y.LengthExceeded {}
+    }
+    let unit: Option<u64> = if assoc < 0 {
+        if index == 0 { .None } else { .Some(index - 1) }
+    } else if index < len {
+        .Some(index)
+    } else {
+        .None
+    }
+    let item_id: Option<Id> = match unit {
+        .Some(at) => {
+            let (key, offset) = find_position(store, parent, at)
+            let id = item(store, key).id
+            .Some(Id { client: id.client, clock: id.clock + offset })
+        }
+        .None => .None,
+    }
+    let ty = store.types[parent]
+    let type_id = ty.item
+    let tname: Option<str> = if type_id.is_none() { .Some(ty.name.clone()) } else { .None }
+    y.RelativePosition { type_id, tname, item: item_id, assoc: assoc.to_f64() }
+}
+
+/// The binary form.
+pub fn RelativePosition.encode(p: y.RelativePosition) -> Vec<u8> {
+    let e = lib0.Encoder.new()
+    if p.item is .Some(id) {
+        e.write_var_uint(0)
+        write_id(mut e, id)
+    } else if p.tname is .Some(name) {
+        e.write_u8(1)
+        e.write_var_string(name)
+    } else {
+        // Every way of making a position names a unit, a root or a type.
+        let .Some(id) = p.type_id else { assert false }
+        e.write_u8(2)
+        write_id(mut e, id)
+    }
+    let negative = p.assoc.to_bits() >> 63 == 1
+    e.write_var_int(negative, p.assoc.abs().to_u64())
+    lib0.Encoder.into_bytes(move e)
+}
+
+/// Reads the binary form. Bytes past it are ignored, as in Yjs.
+pub fn RelativePosition.decode(bytes: [u8]) -> y.RelativePosition fails { y.Malformed } {
+    let read = try read_position(bytes)
+    let .Ok(position) = move read else { fail y.Malformed {} }
+    position
+}
+
+/// The JSON form, as Yjs's `relativePositionToJSON` gives it, except that a root name of `""` is
+/// kept.
+pub fn RelativePosition.to_value(p: y.RelativePosition) -> y.Value {
+    let out = y.Object.new()
+    if p.type_id is .Some(id) {
+        out.set("type", id_value(id))
+    }
+    if p.tname is .Some(name) {
+        out.set("tname", .Str(name.clone()))
+    }
+    if p.item is .Some(id) {
+        out.set("item", id_value(id))
+    }
+    out.set("assoc", .Number(p.assoc))
+    .Object(out)
+}
+
+/// Reads the JSON form. A field that is missing or null has its default. Fails on a field of the
+/// wrong kind, and on a position that names no unit, root or type.
+pub fn RelativePosition.from_value(value: y.Value) -> y.RelativePosition fails { y.Malformed } {
+    let .Object(o) = value else { fail y.Malformed {} }
+    let type_id = id_field(o, "type")?
+    let tname: Option<str> = match property(o, "tname") {
+        .Null => .None,
+        .Str(name) => .Some(name),
+        _ => fail y.Malformed {},
+    }
+    let item_id = id_field(o, "item")?
+    let assoc = match property(o, "assoc") {
+        .Null => 0.0,
+        .Number(n) => {
+            if !is_safe_integer(n) {
+                fail y.Malformed {}
+            }
+            n
+        }
+        _ => fail y.Malformed {},
+    }
+    if type_id.is_none() && tname.is_none() && item_id.is_none() {
+        fail y.Malformed {}
+    }
+    y.RelativePosition { type_id, tname, item: item_id, assoc }
+}
+
+priv fn id_value(id: Id) -> y.Value {
+    let out = y.Object.new()
+    out.set("client", .Number(id.client.to_f64()))
+    out.set("clock", .Number(id.clock.to_f64()))
+    .Object(out)
+}
+
+/// The property `key`, with null for a missing or undefined one.
+priv fn property(o: y.Object, key: str) -> y.Value {
+    match o.get(key) {
+        .Some(.Undefined) => .Null,
+        .Some(value) => value,
+        .None => .Null,
+    }
+}
+
+priv fn id_field(o: y.Object, key: str) -> Option<Id> fails { y.Malformed } {
+    match property(o, key) {
+        .Null => .None,
+        .Object(id) => .Some(Id { client: unsigned(id, "client")?, clock: unsigned(id, "clock")? }),
+        _ => fail y.Malformed {},
+    }
+}
+
+priv fn unsigned(o: y.Object, key: str) -> u64 fails { y.Malformed } {
+    let .Number(n) = property(o, key) else { fail y.Malformed {} }
+    if !is_safe_integer(n) || n < 0.0 {
+        fail y.Malformed {}
+    }
+    n.to_u64()
+}
+
+/// JavaScript's `Number.isSafeInteger`.
+priv fn is_safe_integer(n: f64) -> bool {
+    // A NaN and an infinity fail the comparison.
+    n.abs() < MAX_SAFE.to_f64() && n.abs().to_u64().to_f64() == n.abs()
+}
+
+/// Where `p` is in this document, or none if it names data the document does not have, or has
+/// collected. Undone deletions are followed. It creates no root: a root the document has not reads
+/// as empty.
+pub fn Doc.absolute_position(doc: y.Doc, p: y.RelativePosition) -> Option<y.AbsolutePosition> {
+    resolve_position(doc.store, p)
+}
+
+/// As `absolute_position`, but leaves a position at a deleted unit where the deletion was, even if
+/// it has been undone.
+pub fn Doc.absolute_position_ignoring_undo(doc: y.Doc, p: y.RelativePosition) -> Option<y.AbsolutePosition> {
+    // With no undo manager yet, nothing is ever undone.
+    resolve_position(doc.store, p)
+}
+
+priv fn resolve_position(store: Store, p: y.RelativePosition) -> Option<y.AbsolutePosition> {
+    // At most 2^53 - 1 either way, as both forms are read.
+    let assoc = p.assoc.to_i64()
+    if p.item is .Some(id) {
+        if state(store, id.client) <= id.clock {
+            return .None
+        }
+        let key = struct_at(store, id)
+        let it = item(store, key)
+        if it.content is .Gc {
+            return .None
+        }
+        let index: u64 = 0
+        if !parent_deleted(store, it.parent) {
+            index = visible_before(store, key)
+            if !it.deleted {
+                index += id.clock - it.id.clock
+                if assoc < 0 {
+                    index += 1
+                }
+            }
+        }
+        return .Some(y.AbsolutePosition { target: position_type(store, it.parent), index, assoc })
+    }
+    let parent: u64 = 0
+    if p.tname is .Some(name) {
+        let .Some(root) = store.roots.get_cloned(name) else {
+            return .Some(y.AbsolutePosition { target: .Root(name.clone()), index: 0, assoc })
+        }
+        parent = root
+    } else {
+        // Every way of making a position names a unit, a root or a type.
+        let .Some(id) = p.type_id else { assert false }
+        if state(store, id.client) <= id.clock {
+            return .None
+        }
+        let .Type(held) = item(store, struct_at(store, id)).content else { return .None }
+        parent = held
+    }
+    let index = if assoc >= 0 { visible_len(store, parent) } else { 0 }
+    .Some(y.AbsolutePosition { target: position_type(store, parent), index, assoc })
+}
+
+priv fn position_type(store: Store, index: u64) -> y.PositionType {
+    if store.types[index].item.is_none() {
+        .Root(store.types[index].name.clone())
+    } else {
+        .Nested(shared_at(store, index))
+    }
+}
+
+priv fn read_position(bytes: [u8]) -> y.RelativePosition fails { lib0.Malformed } {
+    let r = std.bytes.Reader.new(bytes)
+    let type_id: Option<Id> = .None
+    let tname: Option<str> = .None
+    let item_id: Option<Id> = .None
+    let tag = lib0.read_var_uint(mut r)?
+    if tag == 0 {
+        item_id = .Some(read_id(mut r)?)
+    } else if tag == 1 {
+        tname = .Some(lib0.read_var_string(mut r)?)
+    } else if tag == 2 {
+        type_id = .Some(read_id(mut r)?)
+    } else {
+        fail lib0.Malformed {}
+    }
+    let assoc = 0.0
+    if !r.is_empty() {
+        let (negative, magnitude) = lib0.read_var_int(mut r)?
+        assoc = if negative { -magnitude.to_f64() } else { magnitude.to_f64() }
+    }
+    y.RelativePosition { type_id, tname, item: item_id, assoc }
+}
+
+priv fn read_id(mut r: std.bytes.Reader) -> Id fails { lib0.Malformed } {
+    let client = lib0.read_var_uint(mut r)?
+    Id { client, clock: lib0.read_var_uint(mut r)? }
+}
+
+priv fn write_id(mut e: lib0.Encoder, id: Id) {
+    e.write_var_uint(id.client)
+    e.write_var_uint(id.clock)
+}
