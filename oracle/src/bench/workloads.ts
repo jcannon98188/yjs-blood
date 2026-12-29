@@ -3,6 +3,8 @@
 // numbers where B2.1, B2.2 and B2.4 write text. B4's trace is downloaded (see b4.ts).
 import type { Operation, Script, Step } from '../script.ts'
 import { runKeeping } from '../yjs.ts'
+import * as encoding from 'lib0/encoding'
+import { writeUpdate } from 'y-protocols/sync'
 import { EDITS, trace } from './b4.ts'
 import { HOSTILE } from './hostile.ts'
 
@@ -262,6 +264,39 @@ function scattered(n: number, seed: number, deletes: boolean): Operation[][] {
   })
 }
 
+/** The message a peer sends for one update. */
+function updateMessage(update: Uint8Array): Uint8Array {
+  const encoder = encoding.createEncoder()
+  writeUpdate(encoder, update)
+  return encoding.toUint8Array(encoder)
+}
+
+/** Document `asker` sends step 1, `other` reads it and replies, and `asker` reads the step 2. */
+function handshake(asker: number, other: number): Step[] {
+  const newest = (doc: number): Step => ({ op: 'syncRead', doc, pick: { from: -1, damage: 'none', at: 0 } })
+  return [{ op: 'syncStep1', doc: asker }, newest(other), newest(asker)]
+}
+
+/**
+ * Two clients each write N words apart and then sync both ways. The second then writes N more, and
+ * the first reads the update message of each.
+ */
+function syncSteps(n: number): Step[] {
+  const steps: Step[] = [
+    newDoc(1),
+    newDoc(2),
+    ...transacting(0, words(n, 1)),
+    ...transacting(1, words(n, 2)),
+    ...handshake(0, 1),
+    ...handshake(1, 0),
+  ]
+  // Running it fills in which bytes each read of a reply is given.
+  runKeeping(steps, [])
+  // `words(2 * n, 2)` starts with the second client's first N.
+  const later = updatesOf(2, words(2 * n, 2)).slice(n)
+  return steps.concat(later.map((update): Step => ({ op: 'syncRead', doc: 0, message: updateMessage(update) })))
+}
+
 export const WORKLOADS: Workload[] = [
   ...LOCAL.map(({ transactions, ...workload }) => ({
     ...workload,
@@ -320,6 +355,12 @@ export const WORKLOADS: Workload[] = [
     index: 0,
     values: [client],
   })),
+  {
+    name: 'sync',
+    what: 'two clients each insert N words apart and sync both ways; then one reads N update messages from the other',
+    n: 5_000,
+    steps: syncSteps,
+  },
   ...HOSTILE,
 ]
 
@@ -328,12 +369,13 @@ export const ENCODES = 50
 
 /**
  * `empty` is the replay on empty documents: the same script, but every transaction fails before its
- * first operation and every update is only echoed, so it is read and nothing is written.
+ * first operation and every update or message read is only echoed, so it is read and nothing is written.
  */
 export function emptied(script: Script): Script {
   return script.map((step): Step => {
     if (step.op === 'transact') return { ...step, ops: [{ op: 'fail' }, ...step.ops] }
     if (step.op === 'apply') return { op: 'echo', value: step.update }
+    if (step.op === 'syncRead') return { op: 'echo', value: step.message }
     return step
   })
 }

@@ -1,0 +1,250 @@
+// `toString` of the XML types. Ported from yjs 13.6.33, the `toString` methods of
+// `types/YXmlFragment.js`, `YXmlElement.js`, `YXmlText.js`, `YText.js` and `YEvent`'s coercions
+// (MIT, (c) Kevin Jahns and contributors).
+//
+// As in Yjs nothing is escaped, so this is not safe XML: a name, an attribute or a text can hold
+// any markup at all. Peers choose how deep types nest, so what is left to write is kept in a list.
+namespace y
+
+/// The fragment as a string: its children's, one after another. It is not safe XML.
+pub fn XmlFragment.to_string(f: y.XmlFragment, doc: y.Doc) -> str {
+    render(doc.store, f.index)
+}
+
+/// `<name attributes>children</name>`, with the node name in lower case and the attributes in
+/// JavaScript's order of strings. Nothing is escaped, so it is not safe XML.
+pub fn XmlElement.to_string(e: y.XmlElement, doc: y.Doc) -> str {
+    render(doc.store, e.index)
+}
+
+/// The text, each run in an element for each of its formats. Nothing is escaped, so it is not safe
+/// XML.
+pub fn XmlText.to_string(t: y.XmlText, doc: y.Doc) -> str {
+    render(doc.store, t.index)
+}
+
+/// What is still to be written.
+enum Piece {
+    Markup(str)
+    /// A type, by its index.
+    Type(u64)
+}
+
+priv fn render(store: Store, root: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    // The next to write is last.
+    let left: Vec<Piece> = [.Type(root)]
+    loop () {
+        let .Some(piece) = pop_last(mut left) else { break }
+        match move piece {
+            .Markup(markup) => out.push_str(markup),
+            .Type(index) => {
+                let pieces = pieces_of(store, index)
+                while pop_last(mut pieces) is .Some(next) {
+                    left.push(move next)
+                }
+            }
+        }
+    }
+    utf8_of(move out)
+}
+
+/// What a type is written as, in order.
+priv fn pieces_of(store: Store, index: u64) -> Vec<Piece> {
+    let pieces: Vec<Piece> = []
+    match store.types[index].kind {
+        .XmlFragment => push_children(store, index, mut pieces),
+        .XmlElement => {
+            let name = lower_case(store.types[index].tag)
+            pieces.push(.Markup("<${name}"))
+            push_attributes(store, index, mut pieces)
+            pieces.push(.Markup(">"))
+            push_children(store, index, mut pieces)
+            pieces.push(.Markup("</${name}>"))
+        }
+        .XmlText => push_delta(store, index, mut pieces),
+        // `YText.toString`: the characters.
+        .Text => pieces.push(.Markup(characters(store, index))),
+        // What an object with no `toString` of its own answers.
+        .Array => pieces.push(.Markup("[object Object]")),
+        .Map => pieces.push(.Markup("[object Object]")),
+        .XmlHook => pieces.push(.Markup("[object Object]")),
+        .Unfetched => assert false,
+    }
+    pieces
+}
+
+/// The children that show. Yjs throws on an undefined or null one, which writes nothing here.
+priv fn push_children(store: Store, index: u64, mut pieces: Vec<Piece>) {
+    for child in all_children(store, index) {
+        match child {
+            .Shared(shared) => pieces.push(.Type(index_of_shared(shared))),
+            .Value(value) => {
+                if !(value is .Undefined) && !(value is .Null) {
+                    pieces.push(.Markup(coerced(value)))
+                }
+            }
+        }
+    }
+}
+
+priv fn push_attributes(store: Store, index: u64, mut pieces: Vec<Piece>) {
+    let names: Vec<(Vec<u16>, str)> = []
+    for name in store.types[index].keys {
+        let .Some(current) = store.types[index].map.get_cloned(name) else { continue }
+        // Yjs collects the attributes in a plain object, where this key sets no property.
+        if !item(store, current).deleted && name != "__proto__" {
+            names.push((utf16_of(name), name.clone()))
+        }
+    }
+    names.sort_by({ a, b => js_order(a.0, b.0) })
+    for (_units, name) in names {
+        let .Some(current) = store.types[index].map.get_cloned(name) else { assert false }
+        let it = item(store, current)
+        pieces.push(.Markup(" ${name}=\""))
+        match element_at(store, it, it.len - 1) {
+            .Shared(shared) => pieces.push(.Type(index_of_shared(shared))),
+            .Value(value) => pieces.push(.Markup(coerced(value))),
+        }
+        pieces.push(.Markup("\""))
+    }
+}
+
+/// The runs of an XML text's delta. Each format is an element around its run, the outermost the
+/// first name, and what the format's value has as properties are the element's attributes.
+priv fn push_delta(store: Store, index: u64, mut pieces: Vec<Piece>) {
+    for run in runs(store, index) {
+        let formats: Vec<(Vec<u16>, str, y.Value)> = []
+        for slot in run.attributes.slots {
+            let .Some(set) = slot else { continue }
+            if set.key != "__proto__" {
+                formats.push((utf16_of(set.key), set.key.clone(), set.attr.value.clone()))
+            }
+        }
+        formats.sort_by({ a, b => js_order(a.0, b.0) })
+        let closing: Vec<str> = []
+        for (_units, name, value) in formats {
+            let open = std.bytes.Bytes.new()
+            open.push_str("<${name}")
+            let properties = properties_of(value)
+            properties.sort_by({ a, b => js_order(a.0, b.0) })
+            for (_units, key, held) in properties {
+                let text = coerced(held)
+                open.push_str(" ${key}=\"${text}\"")
+            }
+            open.push_str(">")
+            pieces.push(.Markup(utf8_of(move open)))
+            closing.push("</${name}>")
+        }
+        match run.what {
+            .String(units) => pieces.push(.Markup(str_of(units.view_of()))),
+            .Embed(value) => pieces.push(.Markup(coerced(value))),
+            .Type(_) => pieces.push(.Type(run.held)),
+        }
+        while pop_last(mut closing) is .Some(tag) {
+            pieces.push(.Markup(tag))
+        }
+    }
+}
+
+/// What a `for in` over the value visits: the fields of an object, and the indices of an array, a
+/// string's UTF-16 units or bytes.
+priv fn properties_of(value: y.Value) -> Vec<(Vec<u16>, str, y.Value)> {
+    let found: Vec<(Vec<u16>, str, y.Value)> = []
+    match value {
+        .Object(o) => {
+            for field in o.fields {
+                found.push((utf16_of(field.key), field.key.clone(), field.value.clone()))
+            }
+        }
+        .Array(items) => {
+            for i in 0..items.len() {
+                push_index(mut found, i, items[i].clone())
+            }
+        }
+        .Str(s) => {
+            let units = utf16_of(s)
+            for i in 0..units.len() {
+                push_index(mut found, i, .Str(str_of(units.view_of()[i..(i + 1)])))
+            }
+        }
+        .Binary(bytes) => {
+            for i in 0..bytes.len() {
+                push_index(mut found, i, .Number(bytes[i].to_f64()))
+            }
+        }
+        _ => {}
+    }
+    found
+}
+
+priv fn push_index(mut found: Vec<(Vec<u16>, str, y.Value)>, index: u64, move value: y.Value) {
+    let key = "${index}"
+    found.push((utf16_of(key), key, value))
+}
+
+/// The order of JavaScript's `<` on two strings: by their UTF-16 units.
+priv fn js_order(a: Vec<u16>, b: Vec<u16>) -> std.Ordering {
+    let shared = std.num.min(a.len(), b.len())
+    for i in 0..shared {
+        if a[i] != b[i] {
+            return a[i].cmp(b[i])
+        }
+    }
+    a.len().cmp(b.len())
+}
+
+/// The value as a JavaScript template literal has it. An object whose own `toString` would make
+/// JavaScript throw or answer something else is written as any other.
+///
+/// It recurses as deep as the value nests, which decoding and writing both cap.
+priv fn coerced(value: y.Value) -> str {
+    match value {
+        .Undefined => "undefined",
+        .Null => "null",
+        .Bool(b) => if b { "true" } else { "false" },
+        .Number(x) => number_string(x),
+        .Bigint(n) => "${n}",
+        .Str(s) => s.clone(),
+        .Binary(bytes) => {
+            let out = std.bytes.Bytes.new()
+            for i in 0..bytes.len() {
+                if i > 0 {
+                    out.push_str(",")
+                }
+                let byte = bytes[i]
+                out.push_str("${byte}")
+            }
+            utf8_of(move out)
+        }
+        // `Array.prototype.join`, which writes nothing for undefined and null.
+        .Array(items) => {
+            let out = std.bytes.Bytes.new()
+            for i in 0..items.len() {
+                if i > 0 {
+                    out.push_str(",")
+                }
+                if !(items[i] is .Undefined) && !(items[i] is .Null) {
+                    out.push_str(coerced(items[i]))
+                }
+            }
+            utf8_of(move out)
+        }
+        .Object(_) => "[object Object]",
+    }
+}
+
+/// ECMAScript's `Number.prototype.toString`.
+priv fn number_string(x: f64) -> str {
+    if std.f64.is_nan(x) {
+        return "NaN"
+    }
+    if x.abs() > std.f64.MAX {
+        return if x < 0.0 { "-Infinity" } else { "Infinity" }
+    }
+    let out = std.bytes.Bytes.new()
+    write_number(mut out, x)
+    let text = try out.to_str()
+    let .Ok(text) = move text else { assert false }
+    text
+}

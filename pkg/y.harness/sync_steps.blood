@@ -46,10 +46,7 @@ priv fn sync_read_step(mut doc: y.Doc, filter: u8, message: [u8], mut watch: Wat
             mut doc,
             .{},
             { item => collects(filter, item) },
-            { mut d, event =>
-                if event == .Update { updates.push(.Binary(d.update_v1())) }
-                note_event(mut watch, mut d, event)
-            },
+            { mut d, event => hear(mut watch, mut d, event, filter, false, mut updates) },
         )?
         let type_number: f64 = match message_type {
             .Step1 => 0.0,

@@ -176,7 +176,11 @@ priv fn integrate_gc(mut store: Store, id: Id, len: u64) {
 /// Deletes an item and, if it holds a type, everything in it: a worklist, as peers choose how deep
 /// types nest. Ported from `Item.delete` and `ContentType.delete`.
 priv fn delete_item(mut store: Store, mut deleted: Vec<Range>, key: std.SlotMap.Key<Item>) {
-    if !mark_deleted(mut store, mut deleted, key) || !(item(store, key).content is .Type(_)) {
+    if !mark_deleted(mut store, mut deleted, key) {
+        return
+    }
+    let marked = item(store, key)
+    if !(marked.content is .Type(_)) {
         return
     }
     let pending: Vec<std.SlotMap.Key<Item>> = [key]

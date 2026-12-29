@@ -18,6 +18,10 @@ const GC_REF: u8 = 0
 const ARRAY_TYPE: u64 = 0
 const MAP_TYPE: u64 = 1
 const TEXT_TYPE: u64 = 2
+const XML_ELEMENT_TYPE: u64 = 3
+const XML_FRAGMENT_TYPE: u64 = 4
+const XML_HOOK_TYPE: u64 = 5
+const XML_TEXT_TYPE: u64 = 6
 // The rest of the info byte.
 const HAS_ORIGIN: u8 = 0x80
 const HAS_RIGHT_ORIGIN: u8 = 0x40
@@ -118,7 +122,8 @@ priv fn write_item(mut e: UpdateEncoder, store: Store, key: std.SlotMap.Key<Item
         .Type(index) => .Some(store.types[index].kind),
         _ => .None,
     }
-    write_content(mut e, it.content, holds, it.len, offset)
+    let tag: str = if it.content is .Type(index) { store.types[index].tag.clone() } else { "" }
+    write_content(mut e, it.content, holds, tag, it.len, offset)
 }
 
 /// Writes a struct as an update held it.
@@ -147,7 +152,7 @@ priv fn write_ref(mut e: UpdateEncoder, ref: StructRef) {
             e.write_string(sub)
         }
     }
-    write_content(mut e, ref.content, ref.holds, ref.len, 0)
+    write_content(mut e, ref.content, ref.holds, ref.tag, ref.len, 0)
 }
 
 /// The info byte and the two origins.
@@ -181,8 +186,16 @@ priv fn write_head(
     }
 }
 
-/// The content of a struct of `len` units, from unit `offset` on. `holds` is the kind of a `.Type`.
-priv fn write_content(mut e: UpdateEncoder, content: Content, holds: Option<TypeKind>, len: u64, offset: u64) {
+/// The content of a struct of `len` units, from unit `offset` on. `holds` and `tag` are the kind and
+/// the node or hook name of a `.Type`.
+priv fn write_content(
+    mut e: UpdateEncoder,
+    content: Content,
+    holds: Option<TypeKind>,
+    tag: str,
+    len: u64,
+    offset: u64,
+) {
     match content {
         .Any(values) => {
             e.write_len(values.len() - offset)
@@ -202,7 +215,7 @@ priv fn write_content(mut e: UpdateEncoder, content: Content, holds: Option<Type
         .Embed(value) => e.write_json(value),
         .Type(_) => {
             let .Some(kind) = holds else { assert false }
-            e.write_type(kind)
+            e.write_type(kind, tag)
         }
         .Gc => assert false,
     }

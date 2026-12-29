@@ -25,10 +25,14 @@ function name(step: Step): string {
       return 'trap'
     case 'observe':
       return `observer set on doc ${step.doc}`
+    case 'react':
+      return `calls given to the observer of doc ${step.doc}`
     case 'events':
       return `events of doc ${step.doc}`
     case 'nestedRead':
       return `nestedRead ${inspect(step.at, { breakLength: Infinity })} of doc ${step.doc}`
+    case 'xmlRead':
+      return `xmlRead ${inspect(step.at, { breakLength: Infinity })} ${inspect(step.selector)} of doc ${step.doc}`
     case 'deliver':
       return `delivery of ${step.count} ${step.v2 ? 'v2 ' : ''}updates to doc ${step.to}`
     case 'apply':
