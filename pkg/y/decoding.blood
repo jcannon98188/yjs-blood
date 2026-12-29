@@ -158,7 +158,7 @@ priv fn read_struct(
     } else if kind == STRING_REF {
         let units = utf16_of(d.read_string(mut r)?)
         len = units.len()
-        content = .String(move units)
+        content = .String(units_of(move units))
     } else if kind == ANY_REF {
         len = d.read_len(mut r)?
         let values: Vec<y.Value> = []

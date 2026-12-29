@@ -18,15 +18,64 @@ priv fn utf16_of(s: str) -> Vec<u16> {
     units
 }
 
+/// A run of an item's units. V8 cuts a string without copying it, and a peer can have one string
+/// cut over and over (ADR 0007), so a cut here copies only the shorter side: the longer keeps the
+/// buffer, and starts further along it if need be.
+struct Units {
+    buf: Vec<u16>
+    start: u64
+}
+
+priv fn units_of(move buf: Vec<u16>) -> Units {
+    Units { buf, start: 0 }
+}
+
+fn Units.len(u: Units) -> u64 {
+    u.buf.len() - u.start
+}
+
+fn Units.view_of(u: Units) -> [u16] {
+    u.buf.view_of()[u.start..u.buf.len()]
+}
+
+fn Units.append(mut u: Units, move more: Units) {
+    let tail = more
+    if tail.start > 0 {
+        tail.buf = tail.buf.slice(tail.start, tail.buf.len())
+    }
+    u.buf.append_move(std.mem.replace(mut tail.buf, []))
+}
+
+/// Gives back a buffer that is mostly cut away. It takes as many cuts to get there again as there
+/// are units to copy.
+fn Units.compact(mut u: Units) {
+    if u.buf.cap() / 4 > u.len() {
+        u.buf = u.buf.slice(u.start, u.buf.len())
+        u.start = 0
+    }
+}
+
 /// Cuts `units` after its first `at` and answers the rest. A surrogate pair cut in two is replaced,
 /// both halves, by U+FFFD. Ported from `ContentString.splice`.
-priv fn split_units(mut units: Vec<u16>, at: u64) -> Vec<u16> {
-    let tail = units.slice(at, units.len())
-    units.truncate(at)
-    if is_high_surrogate(units[at - 1]) {
-        units[at - 1] = REPLACEMENT
-        tail[0] = REPLACEMENT
+priv fn split_units(mut units: Units, at: u64) -> Units {
+    let cut = units.start + at
+    let tail = if at >= units.len() - at {
+        let copied = units.buf.slice(cut, units.buf.len())
+        units.buf.truncate(cut)
+        units_of(move copied)
+    } else {
+        let head = units.buf.slice(units.start, cut)
+        let kept = std.mem.replace(mut units.buf, move head)
+        units.start = 0
+        Units { buf: move kept, start: cut }
     }
+    let last = units.start + at - 1
+    if is_high_surrogate(units.buf[last]) {
+        units.buf[last] = REPLACEMENT
+        tail.buf[tail.start] = REPLACEMENT
+    }
+    units.compact()
+    tail.compact()
     tail
 }
 

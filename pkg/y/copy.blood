@@ -134,7 +134,7 @@ priv fn fill(mut doc: y.Doc, held: u64, shots: Vec<Snapshot>) fails { y.ValueErr
                     } else if kind == .Text {
                         let .Str(s) = value else { assert false }
                         let left = last_item(doc.store, at.index)
-                        let _written = append(mut doc, at.index, left, .String(utf16_of(s)))
+                        let _written = append(mut doc, at.index, left, .String(units_of(utf16_of(s))))
                     } else {
                         run.push(value.clone())
                     }

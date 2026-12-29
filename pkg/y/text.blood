@@ -39,7 +39,7 @@ pub fn Text.insert(t: y.Text, mut tx: y.Txn, index: u64, s: str) fails { y.Lengt
         .Some(key) => item(tx.doc.store, key).right,
         .None => tx.doc.store.types[t.index].start,
     }
-    let _written = place_item(mut tx.doc, t.index, left, right, .String(utf16_of(s)))
+    let _written = place_item(mut tx.doc, t.index, left, right, .String(units_of(utf16_of(s))))
 }
 
 /// Deletes the characters in the `len` units from `index` on; anything else the text holds is
@@ -89,7 +89,7 @@ pub fn Text.to_str(t: y.Text, doc: y.Doc) -> str {
         let it = item(doc.store, key)
         if !it.deleted {
             if it.content is .String(run) {
-                for unit in run {
+                for unit in run.view_of() {
                     units.push(unit)
                 }
             }
@@ -124,7 +124,7 @@ priv fn boundary(store: Store, parent: u64, units: u64, bytes: u64) -> (u64, u64
         if !it.deleted {
             if it.content is .String(run) {
                 // A surrogate pair never spans items: a cut replaces both halves.
-                for unit in run {
+                for unit in run.view_of() {
                     if !is_low_surrogate(unit) && at >= units && offset >= bytes {
                         return (at, offset)
                     }

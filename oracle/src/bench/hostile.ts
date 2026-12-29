@@ -159,4 +159,21 @@ export const HOSTILE: Workload[] = [
     n: 10_000,
     steps: (n) => applied(manyBlocks(n)),
   },
+  {
+    name: 'string split from the left',
+    what: 'apply one update of a string of N characters that deletes every eighth one, each cutting what is left',
+    n: 10_000,
+    steps: (n) =>
+      applied(
+        structsOf(
+          1,
+          (encoder) => {
+            encoding.writeUint8(encoder, STRING_REF)
+            writeRoot(encoder, 'text')
+            encoding.writeVarString(encoder, 'a'.repeat(n))
+          },
+          Array.from({ length: n / 8 }, (_, i): Range => [i * 8, 1]),
+        ),
+      ),
+  },
 ]

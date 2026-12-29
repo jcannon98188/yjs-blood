@@ -16,7 +16,7 @@ enum Content {
     /// One byte string, one unit.
     Binary(Vec<u8>)
     /// Characters, a UTF-16 unit each.
-    String(Vec<u16>)
+    String(Units)
     /// The length is the item's.
     Deleted
     /// A shared type, one unit, by its index in the store.

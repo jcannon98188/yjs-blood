@@ -235,7 +235,7 @@ priv fn merge(mut store: Store, left: std.SlotMap.Key<Item>, right: std.SlotMap.
         }
         .String(units) => {
             let .String(tail) = move more else { assert false }
-            units.append_move(tail)
+            units.append(move tail)
             items[at].content = .String(move units)
         }
         // Refused by `mergeable`.
