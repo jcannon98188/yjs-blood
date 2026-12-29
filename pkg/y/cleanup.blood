@@ -164,14 +164,13 @@ priv fn merge_split(mut store: Store, split: Vec<Id>) {
 /// structs that removed.
 priv fn merge_with_lefts(mut store: Store, client: u64, pos: u64) -> u64 {
     let into = pos
-    while into > 0 {
-        let left = store.clients[client].structs[into - 1]
-        let right = store.clients[client].structs[into]
-        if !mergeable(store, left, right) {
-            break
-        }
-        merge(mut store, left, right)
+    // What can be joined is found first, then each is appended once. Yjs appends from the right, so
+    // that what it has joined so far is copied again at every step (ADR 0007).
+    while into > 0 && mergeable(store, store.clients[client].structs[into - 1], store.clients[client].structs[into]) {
         into -= 1
+    }
+    for i in (into + 1)..(pos + 1) {
+        merge(mut store, store.clients[client].structs[into], store.clients[client].structs[i])
     }
     let merged = pos - into
     if merged > 0 {

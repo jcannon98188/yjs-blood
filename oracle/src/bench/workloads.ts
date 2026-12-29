@@ -4,6 +4,7 @@
 import type { Operation, Script, Step } from '../script.ts'
 import { runKeeping } from '../yjs.ts'
 import { EDITS, trace } from './b4.ts'
+import { HOSTILE } from './hostile.ts'
 
 export type Workload = {
   name: string
@@ -319,6 +320,7 @@ export const WORKLOADS: Workload[] = [
     index: 0,
     values: [client],
   })),
+  ...HOSTILE,
 ]
 
 /** How often the encode run writes the whole document. */
