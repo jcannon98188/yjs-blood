@@ -50,6 +50,7 @@ A spec and architecture for a wire-compatible implementation of Yjs 13 in Blood,
 - [Rich-text formatting and deltas](tickets/18-rich-text-formatting-and-deltas.md): One delta type for reading and applying; inheriting inserts are a separate method from explicit formats; out-of-range text writes fail (except inside `apply_delta`); reading an event delta takes `mut` and writes as Yjs does; formatting cleanup is reproduced, quirks included.
 - [Snapshots and relative positions](tickets/19-snapshots-and-relative-positions.md): Restoring a snapshot returns update bytes the app applies itself; snapshot reads fix Yjs's merged-item bug; absolute positions name `Root(name)` or a nested handle and never create a root; positions past the end fail.
 - [How benchmarks against Yjs are set up](tickets/20-how-benchmarks-against-yjs-are-set-up.md): Speed against Yjs is reported and never gates, but growth from N to 4N worse than twice Yjs's fails; the oracle driver runs the same scripts on both (native and freestanding wasm), by hand at each milestone and release, from milestone 2.
+- [Pinning and upgrading the Blood version](tickets/21-pinning-and-upgrading-the-blood-version.md): Pin one exact version, upgrade between milestones (mid-milestone only for blocking or correctness fixes) as its own change that passes check, lint, all tests, oracle and benchmark growth limit; work around compiler bugs, never patch the compiler.
 
 ## Not yet specified
 
