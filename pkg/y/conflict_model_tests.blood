@@ -1,0 +1,449 @@
+namespace y
+
+// The model check of conflict resolution: a sequence here, map keys in `map_model_tests.blood`.
+// Items are one unit long. A state is what three clients' documents hold, and `ModelBug` breaks one
+// rule at a time to show that the check sees it.
+
+/// An item as every peer sees it. Its index in `ModelState.items` is `client * inserts + clock`,
+/// so the state does not depend on the order the clients happened to act in.
+@derive(Eq, Hash, Copy)
+pub struct ModelItem {
+    pub origin: Option<u8>
+    pub right_origin: Option<u8>
+}
+
+/// One client's document.
+@derive(Eq, Hash)
+pub struct ModelReplica {
+    /// Item indices in document order, deleted ones included.
+    pub list: Vec<u8>
+    /// Items this replica holds as deleted, a bit each.
+    pub dead: u64
+    /// Deletes this replica has made or received, a bit each.
+    pub heard: u64
+}
+
+@derive(Eq, Hash)
+pub struct ModelState {
+    pub items: Vec<Option<ModelItem>>
+    pub replicas: Vec<ModelReplica>
+    /// Items some client has deleted, a bit each.
+    pub deleted: u64
+}
+
+@derive(Eq, Hash, Copy)
+pub enum ModelAction {
+    /// The client inserts into its own replica, `gap` items from the start.
+    Insert { client: u8, gap: u8 }
+    /// A replica receives an item: in time, late, or again.
+    Deliver { to: u8, item: u8 }
+    /// The client deletes an item it sees.
+    Delete { client: u8, item: u8 }
+    /// A replica receives a delete: in time, late, or again.
+    DeliverDelete { to: u8, item: u8 }
+}
+
+@derive(Eq, Copy)
+pub enum ModelShape {
+    /// Inserts go into any gap.
+    Sequence
+    /// One map key: a set goes after the current item, and the last item is the value.
+    MapKey
+}
+
+/// A rule of the model, broken on purpose.
+@derive(Eq, Copy)
+pub enum ModelBug {
+    None
+    /// An item goes straight after its origin.
+    NoConflictLoop
+    /// The conflict loop walks past the right neighbour.
+    RunsPastRight
+    /// Same origin: client IDs do not move the item.
+    ClientTieIgnored
+    /// Same origin: the higher client ID goes left.
+    ClientTieReversed
+    /// Same origin: winning the tie does not empty the conflicting set.
+    ClientTieKeepsConflicts
+    /// Same origin and a higher client ID ends the loop, whatever the right origins are.
+    AnyRightStops
+    /// An item inserted after a skipped one does not move us.
+    DescendantStays
+    /// An item inserted after a skipped one moves us even while its origin is in conflict.
+    DescendantAlwaysMoves
+    /// Moving past such an item does not empty the conflicting set.
+    DescendantKeepsConflicts
+    /// An item whose origin is left of ours moves us, where it should end the loop.
+    ForeignOriginMoves
+    /// An item the replica already holds is inserted again.
+    RepeatAddsAgain
+    /// An item the replica already holds comes back undeleted.
+    RepeatRevives
+    /// Inserting an item undeletes its left neighbour.
+    InsertRevivesLeft
+    /// A new current value does not delete the one before it.
+    MapKeepsLeft
+    /// A set that lost the conflict is not deleted.
+    MapKeepsLoser
+    /// The last set to arrive is the value.
+    MapLastArrivalWins
+
+    // The rest change nothing within the bounds: the rule they break is only a shortcut.
+
+    /// The loop also runs when the two neighbours are already adjacent.
+    NoNeighbourGuard
+    /// The tie also goes to the same client, which never has two items in conflict.
+    SameClientWins
+    /// Same origin and same right origin no longer end the loop.
+    SameRightContinues
+    /// An item whose origin is left of ours no longer ends the loop.
+    ForeignOriginContinues
+}
+
+/// Three clients, at most `inserts` items between them and at most `deletes` of those deleted.
+@derive(Copy)
+pub struct ConflictModel {
+    pub inserts: u8
+    pub deletes: u8 = 0
+    pub shape: ModelShape = .Sequence
+    pub bug: ModelBug = .None
+    /// Whether to check the tie order besides the four properties.
+    pub tie_order: bool = true
+}
+
+const MODEL_CLIENTS: u8 = 3
+
+priv fn position(list: Vec<u8>, id: u8) -> Option<u64> {
+    for i in 0..list.len() {
+        if list[i] == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn inserted(list: Vec<u8>, at: u64, id: u8) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..at { out.push(list[i]) }
+    out.push(id)
+    for i in at..list.len() { out.push(list[i]) }
+    out
+}
+
+/// Where `id` goes in `list`: the conflict loop of Yjs's `Item.integrate`.
+priv fn place(m: ConflictModel, items: Vec<Option<ModelItem>>, list: Vec<u8>, id: u8) -> u64 {
+    let .Some(it) = items[id.to_u64()] else { return 0 }
+    let start: u64 = if it.origin is .Some(o) { (position(list, o) ?? 0) + 1 } else { 0 }
+    let end: u64 = if it.right_origin is .Some(o) { position(list, o) ?? list.len() } else { list.len() }
+    if m.bug == .NoConflictLoop || (start == end && m.bug != .NoNeighbourGuard) { return start }
+    let stop: u64 = if m.bug == .RunsPastRight { list.len() } else { end }
+    // Sets of item indices, a bit each.
+    let before_origin: u64 = 0
+    let conflicting: u64 = 0
+    loop (o: u64 = start, at: u64 = start) {
+        if o >= stop { break at }
+        let other = list[o]
+        let .Some(theirs) = items[other.to_u64()] else { break at }
+        before_origin = before_origin | bit(other)
+        conflicting = conflicting | bit(other)
+        if it.origin == theirs.origin {
+            // Case 1: the same origin, so the client IDs decide.
+            let our_client = id / m.inserts
+            let their_client = other / m.inserts
+            let they_go_left = match m.bug {
+                .ClientTieIgnored => false,
+                .ClientTieReversed => their_client > our_client,
+                .SameClientWins => their_client <= our_client,
+                _ => their_client < our_client,
+            }
+            if they_go_left {
+                if m.bug != .ClientTieKeepsConflicts { conflicting = 0 }
+                continue(o + 1, o + 1)
+            }
+            if m.bug == .AnyRightStops { break at }
+            if it.right_origin == theirs.right_origin && m.bug != .SameRightContinues { break at }
+            continue(o + 1, at)
+        }
+        // Case 2: `other` was inserted after an item between our origin and us.
+        let descends = if theirs.origin is .Some(x) { before_origin & bit(x) != 0 } else { false }
+        if !descends {
+            if m.bug == .ForeignOriginMoves { continue(o + 1, o + 1) }
+            if m.bug == .ForeignOriginContinues { continue(o + 1, at) }
+            break at
+        }
+        let origin_in_conflict = conflicting & bit(theirs.origin ?? 0) != 0
+        if m.bug != .DescendantStays && (!origin_in_conflict || m.bug == .DescendantAlwaysMoves) {
+            if m.bug != .DescendantKeepsConflicts { conflicting = 0 }
+            continue(o + 1, o + 1)
+        }
+        continue(o + 1, at)
+    }
+}
+
+priv fn bit(id: u8) -> u64 { 1u64 << id.to_u32() }
+
+priv fn count(bits: u64) -> u8 {
+    let n: u8 = 0
+    for i: u8 in 0..64 {
+        if bits & bit(i) != 0 { n += 1 }
+    }
+    n
+}
+
+/// Links `item` in at `at`. On a map key, only the item that ends up last stays alive.
+priv fn link(m: ConflictModel, mut r: ModelReplica, at: u64, item: u8) {
+    if at > 0 && m.bug == .InsertRevivesLeft { r.dead = r.dead & ~bit(r.list[at - 1]) }
+    r.list = inserted(r.list, at, item)
+    if m.shape != .MapKey { return }
+    if at + 1 < r.list.len() {
+        if m.bug != .MapKeepsLoser { r.dead = r.dead | bit(item) }
+    } else if at > 0 && m.bug != .MapKeepsLeft {
+        r.dead = r.dead | bit(r.list[at - 1])
+    }
+}
+
+/// Applies an item's insert. One the replica already holds changes nothing.
+priv fn receive(m: ConflictModel, items: Vec<Option<ModelItem>>, mut r: ModelReplica, item: u8) {
+    let held = position(r.list, item).is_some()
+    if held && m.bug == .RepeatRevives { r.dead = r.dead & ~bit(item) }
+    if held && m.bug != .RepeatAddsAgain { return }
+    let at = if m.bug == .MapLastArrivalWins { r.list.len() } else { place(m, items, r.list, item) }
+    link(m, mut r, at, item)
+}
+
+priv fn receive_delete(mut r: ModelReplica, item: u8) {
+    r.dead = r.dead | bit(item)
+    r.heard = r.heard | bit(item)
+}
+
+/// Whether everything `id` depends on is in the replica: its origins and its client's earlier items.
+priv fn ready(m: ConflictModel, s: ModelState, replica: u64, id: u8) -> bool {
+    let .Some(it) = s.items[id.to_u64()] else { return false }
+    let list = s.replicas[replica].list.clone()
+    if it.origin is .Some(o) && position(list, o).is_none() { return false }
+    if it.right_origin is .Some(o) && position(list, o).is_none() { return false }
+    id % m.inserts == 0 || position(list, id - 1).is_some()
+}
+
+priv fn broke(m: ConflictModel, property: str) -> verify.FailureId {
+    let op = if m.shape == .MapKey { "map key" } else { "sequence" }
+    verify.FailureId.invariant(op, .Custom(property.clone()))
+}
+
+/// Idempotence: receiving anything a replica already has changes nothing.
+priv fn repeats_change_nothing(m: ConflictModel, s: ModelState, r: ModelReplica) -> bool {
+    for i in 0..r.list.len() {
+        let item = r.list[i]
+        let again = r.clone()
+        receive(m, s.items, mut again, item)
+        if again != r { return false }
+        if r.heard & bit(item) == 0 { continue }
+        let deleted_again = r.clone()
+        receive_delete(mut deleted_again, item)
+        if deleted_again != r { return false }
+    }
+    true
+}
+
+/// Order kept: an item stays between the neighbours it was inserted between.
+priv fn between_its_origins(s: ModelState, list: Vec<u8>) -> bool {
+    for i in 0..list.len() {
+        let .Some(it) = s.items[list[i].to_u64()] else { continue }
+        if it.origin is .Some(o) && (position(list, o) ?? i) >= i { return false }
+        if it.right_origin is .Some(o) && (position(list, o) ?? i) <= i { return false }
+    }
+    true
+}
+
+/// Items inserted at the same place are ordered by client ID, lowest first. The other properties
+/// hold with the order reversed too, but Yjs peers would not agree with it.
+priv fn ties_by_client(m: ConflictModel, s: ModelState, list: Vec<u8>) -> bool {
+    for i in 0..list.len() {
+        for j in i + 1..list.len() {
+            if s.items[list[i].to_u64()] == s.items[list[j].to_u64()] && list[i] / m.inserts > list[j] / m.inserts {
+                return false
+            }
+        }
+    }
+    true
+}
+
+/// Last item wins: a map key's item is deleted exactly when it is not the last, or was deleted.
+priv fn only_last_alive(r: ModelReplica) -> bool {
+    for i in 0..r.list.len() {
+        let dead = r.dead & bit(r.list[i]) != 0
+        let should_be = i + 1 < r.list.len() || r.heard & bit(r.list[i]) != 0
+        if dead != should_be { return false }
+    }
+    true
+}
+
+/// Convergence: replicas that have the same items and deletes are the same.
+priv fn converged(a: ModelReplica, b: ModelReplica) -> bool {
+    if a.list.len() != b.list.len() { return true }
+    for i in 0..a.list.len() {
+        if position(b.list, a.list[i]).is_none() { return true }
+    }
+    a.list == b.list && (a.heard != b.heard || a.dead == b.dead)
+}
+
+impl verify.Model<ModelState, ModelAction> for ConflictModel {
+    fn init(m: ConflictModel, mut out: Vec<ModelState>) {
+        let items: Vec<Option<ModelItem>> = []
+        for _ in 0..(MODEL_CLIENTS * m.inserts).to_u64() { items.push(.None) }
+        let replicas: Vec<ModelReplica> = []
+        for _ in 0..MODEL_CLIENTS { replicas.push(ModelReplica { list: [], dead: 0, heard: 0 }) }
+        out.push(ModelState { items, replicas, deleted: 0 })
+    }
+
+    fn actions(m: ConflictModel, s: ModelState, mut out: Vec<ModelAction>) {
+        let made: u8 = 0
+        for i in 0..s.items.len() {
+            if s.items[i].is_some() { made += 1 }
+        }
+        for client in 0..MODEL_CLIENTS {
+            let held = s.replicas[client.to_u64()].list.clone()
+            let len = held.len().to_u8()
+            if made < m.inserts {
+                let first: u8 = if m.shape == .MapKey { len } else { 0 }
+                for gap in first..=len { out.push(.Insert { client, gap }) }
+            }
+            for item in 0..MODEL_CLIENTS * m.inserts {
+                if ready(m, s, client.to_u64(), item) { out.push(.Deliver { to: client, item }) }
+                let .Some(at) = position(held, item) else { continue }
+                let gone = s.deleted & bit(item) != 0
+                // Deleting a map key deletes its current item only.
+                let reachable = m.shape == .Sequence || at + 1 == held.len()
+                let alive = s.replicas[client.to_u64()].dead & bit(item) == 0
+                if reachable && alive && (gone || count(s.deleted) < m.deletes) {
+                    out.push(.Delete { client, item })
+                }
+                if gone { out.push(.DeliverDelete { to: client, item }) }
+            }
+        }
+    }
+
+    fn step(m: ConflictModel, s: ModelState, a: ModelAction) -> Option<ModelState> {
+        let next = s.clone()
+        match a {
+            .Insert { client, gap } => {
+                let list = next.replicas[client.to_u64()].list.clone()
+                let id: u8 = client * m.inserts
+                while position(list, id).is_some() { id += 1 }
+                let at = gap.to_u64()
+                let origin: Option<u8> = if at == 0 { .None } else { .Some(list[at - 1]) }
+                let right_origin: Option<u8> = if at == list.len() { .None } else { .Some(list[at]) }
+                let items = next.items.items.slice_mut(0, next.items.len())
+                items[id.to_u64()] = .Some(ModelItem { origin, right_origin })
+                let replicas = next.replicas.items.slice_mut(0, next.replicas.len())
+                link(m, mut replicas[client.to_u64()], at, id)
+            }
+            .Deliver { to, item } => {
+                let replicas = next.replicas.items.slice_mut(0, next.replicas.len())
+                receive(m, next.items, mut replicas[to.to_u64()], item)
+            }
+            .Delete { client, item } => {
+                next.deleted = next.deleted | bit(item)
+                let replicas = next.replicas.items.slice_mut(0, next.replicas.len())
+                receive_delete(mut replicas[client.to_u64()], item)
+            }
+            .DeliverDelete { to, item } => {
+                let replicas = next.replicas.items.slice_mut(0, next.replicas.len())
+                receive_delete(mut replicas[to.to_u64()], item)
+            }
+        }
+        .Some(next)
+    }
+
+    /// The first property pushed is the one a failure is reported as.
+    fn check(m: ConflictModel, s: ModelState, mut broken: Vec<verify.FailureId>) {
+        for r in 0..s.replicas.len() {
+            // Before idempotence, which also sees a lost delete by applying it again.
+            if s.replicas[r].heard & ~s.replicas[r].dead != 0 { broken.push(broke(m, "deletes stick")) }
+            if !repeats_change_nothing(m, s, s.replicas[r]) { broken.push(broke(m, "idempotence")) }
+            if !between_its_origins(s, s.replicas[r].list) { broken.push(broke(m, "order")) }
+            for other in r + 1..s.replicas.len() {
+                if !converged(s.replicas[r], s.replicas[other]) { broken.push(broke(m, "convergence")) }
+            }
+            if m.tie_order && !ties_by_client(m, s, s.replicas[r].list) { broken.push(broke(m, "tie order")) }
+            if m.shape == .MapKey && !only_last_alive(s.replicas[r]) { broken.push(broke(m, "last item wins")) }
+        }
+    }
+}
+
+impl verify.Named<ModelAction> for ConflictModel {
+    fn action_name(m: ConflictModel, a: ModelAction) -> str {
+        match a {
+            .Insert { client, gap } => "client $client inserts at $gap",
+            .Deliver { to, item } => "client $to receives item $item",
+            .Delete { client, item } => "client $client deletes item $item",
+            .DeliverDelete { to, item } => "client $to receives the delete of item $item",
+        }
+    }
+}
+
+fn explored(move m: ConflictModel) -> verify.Proof<ModelAction> {
+    verify.spec<ConflictModel, ModelState, ModelAction>(m).try_explore(.{ name: "conflicts" }).verdict
+}
+
+/// The tie order is checked only when it is the property expected, so that every other mutant is
+/// shown to break one of the four properties.
+fn caught(mutant: str, move m: ConflictModel, property: str) -> verify.BreakVerdict {
+    let mutated = m
+    mutated.tie_order = property == "tie order"
+    verify.breaks(mutant, explored(mutated), .{ kind: .Some(.Custom(property.clone())) })
+}
+
+// Inserts alone decide the order, and deletes only add to the state space, so the two are bounded
+// separately: more items without deletes, fewer with.
+
+test "three clients' concurrent inserts converge and keep their order" {
+    explored(ConflictModel { inserts: 4 }).assert_proved()
+}
+
+test "three clients' inserts and deletes converge, and repeats change nothing" {
+    explored(ConflictModel { inserts: 3, deletes: 2 }).assert_proved()
+}
+
+@tag("slow")
+@timeout(ms: 600000)
+test "five concurrent inserts converge and keep their order" {
+    explored(ConflictModel { inserts: 5 }).assert_proved()
+}
+
+@tag("slow")
+@timeout(ms: 600000)
+test "four inserts and two deletes converge, and repeats change nothing" {
+    explored(ConflictModel { inserts: 4, deletes: 2 }).assert_proved()
+}
+
+test "a bug in any sequence conflict rule is caught" {
+    verify.assert_all_break([
+        caught("no conflict loop", ConflictModel { inserts: 2, bug: .NoConflictLoop }, "convergence"),
+        caught("runs past right", ConflictModel { inserts: 3, bug: .RunsPastRight }, "order"),
+        caught("client tie ignored", ConflictModel { inserts: 2, bug: .ClientTieIgnored }, "convergence"),
+        caught("client tie reversed", ConflictModel { inserts: 2, bug: .ClientTieReversed }, "tie order"),
+        caught("tie keeps conflicts", ConflictModel { inserts: 3, bug: .ClientTieKeepsConflicts }, "convergence"),
+        caught("any right stops", ConflictModel { inserts: 3, bug: .AnyRightStops }, "convergence"),
+        caught("descendant stays", ConflictModel { inserts: 3, bug: .DescendantStays }, "convergence"),
+        caught("descendant always moves", ConflictModel { inserts: 4, bug: .DescendantAlwaysMoves }, "convergence"),
+        caught("descendant keeps conflicts", ConflictModel { inserts: 4, bug: .DescendantKeepsConflicts }, "convergence"),
+        caught("foreign origin moves", ConflictModel { inserts: 4, bug: .ForeignOriginMoves }, "convergence"),
+    ])
+}
+
+test "a bug in applying a repeat or a delete is caught" {
+    verify.assert_all_break([
+        caught("repeat adds again", ConflictModel { inserts: 2, bug: .RepeatAddsAgain }, "idempotence"),
+        caught("repeat revives", ConflictModel { inserts: 2, deletes: 1, bug: .RepeatRevives }, "idempotence"),
+        caught("insert revives", ConflictModel { inserts: 2, deletes: 1, bug: .InsertRevivesLeft }, "deletes stick"),
+    ])
+}
+
+// The planted bugs that change nothing: none moves an item anywhere else at these bounds (nor do the
+// last two with five inserts), so no check can catch them. Each touches a rule that only ends or
+// skips the loop early, or that never applies. If this test fails, the mutant belongs above.
+test "removing a shortcut from the conflict loop changes nothing" {
+    explored(ConflictModel { inserts: 4, bug: .NoNeighbourGuard }).assert_proved()
+    explored(ConflictModel { inserts: 4, bug: .SameClientWins }).assert_proved()
+    explored(ConflictModel { inserts: 4, bug: .SameRightContinues }).assert_proved()
+    explored(ConflictModel { inserts: 4, bug: .ForeignOriginContinues }).assert_proved()
+}

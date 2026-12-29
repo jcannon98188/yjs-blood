@@ -1,0 +1,26 @@
+namespace y
+
+// Map last-item-wins: the model of `conflict_model_tests.blood` with one key, where a set goes
+// after the current item and only the last item stays alive.
+
+priv fn map_key(inserts: u8, deletes: u8, bug: ModelBug) -> ConflictModel {
+    ConflictModel { inserts, deletes, shape: .MapKey, bug }
+}
+
+test "three clients' concurrent sets and deletes of a key leave one winner" {
+    explored(map_key(4, 1, .None)).assert_proved()
+}
+
+@tag("slow")
+@timeout(ms: 600000)
+test "five sets and two deletes of a key leave one winner" {
+    explored(map_key(5, 2, .None)).assert_proved()
+}
+
+test "a bug in the map rule is caught" {
+    verify.assert_all_break([
+        caught("keeps left", map_key(2, 0, .MapKeepsLeft), "last item wins"),
+        caught("keeps loser", map_key(2, 0, .MapKeepsLoser), "last item wins"),
+        caught("last arrival wins", map_key(2, 0, .MapLastArrivalWins), "convergence"),
+    ])
+}
