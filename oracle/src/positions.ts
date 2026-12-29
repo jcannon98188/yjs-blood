@@ -1,6 +1,6 @@
 // The relative position steps on Yjs, with the port's intended differences: a position past the end
-// is not made, a form that names nothing or holds what is no safe integer is refused, the JSON form
-// keeps a root name of "", and resolving creates no root.
+// is not made, a form that names nothing or holds what is no safe integer, where Yjs rounds the
+// binary one, is refused, the JSON form keeps a root name of "", and resolving creates no root.
 import * as Y from 'yjs'
 import type { Place, PositionPick, PositionStep, Result, Value } from './script.ts'
 
@@ -47,10 +47,12 @@ function picked(made: Made[], pick: PositionPick): Pick<Made, 'bytes'> | Pick<Ma
   return { text: JSON.stringify(json) }
 }
 
+const isUnsigned = (n: unknown) => Number.isSafeInteger(n) && (n as number) >= 0
+
 const isId = (id: unknown) =>
   id === null ||
   id === undefined ||
-  (typeof id === 'object' && !Array.isArray(id) && [(id as Json).client, (id as Json).clock].every((n) => Number.isSafeInteger(n) && (n as number) >= 0))
+  (typeof id === 'object' && !Array.isArray(id) && [(id as Json).client, (id as Json).clock].every(isUnsigned))
 
 function fromText(text: string): Y.RelativePosition | undefined {
   let json: unknown
@@ -70,7 +72,10 @@ function fromText(text: string): Y.RelativePosition | undefined {
 
 function fromBytes(bytes: Uint8Array): Y.RelativePosition | undefined {
   try {
-    return Y.decodeRelativePosition(bytes)
+    const position = Y.decodeRelativePosition(bytes)
+    // What was above 2^53 - 1 is still above it once rounded.
+    const exact = isId(position.type) && isId(position.item) && Number.isSafeInteger(position.assoc)
+    return exact ? position : undefined
   } catch {
     return undefined
   }
