@@ -36,7 +36,14 @@ struct ScriptFailed {}
 
 /// Runs one transaction on document `current` and answers the updates it reported, then null if its
 /// body failed.
-priv fn transact_step(mut r: std.bytes.Reader, mut docs: Vec<y.Doc>, current: u64, filter: u8, report_v2: bool) -> Wire fails { BadRequest } {
+priv fn transact_step(
+    mut r: std.bytes.Reader,
+    mut docs: Vec<y.Doc>,
+    current: u64,
+    filter: u8,
+    report_v2: bool,
+    mut watch: Watch,
+) -> Wire fails { BadRequest } {
     let operations = read_operations(mut r, 0)?
     let updates: Vec<Wire> = []
     // Out of the list, so that a copy can read the others.
@@ -45,6 +52,7 @@ priv fn transact_step(mut r: std.bytes.Reader, mut docs: Vec<y.Doc>, current: u6
         apply(mut tx, operations, mut docs, current)?
     }, { mut d, event =>
         report(mut d, event, report_v2, mut updates)
+        note_event(mut watch, mut d, event)
     })
     let _placeholder = std.mem.replace(mut docs[current], move doc)
     if outcome.is_err() {

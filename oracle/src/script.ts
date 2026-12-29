@@ -221,6 +221,13 @@ export type Step =
    */
   | { op: 'apply'; doc: number; update: Uint8Array }
   | ToolStep
+  /**
+   * Sets what the observer of `doc` reads from now on: everything about each event, and which of the
+   * types at `within` each changed type is within.
+   */
+  | { op: 'observe'; doc: number; within: Place[] }
+  /** Answers what the observer of `doc` read since the last such step. */
+  | { op: 'events'; doc: number }
   | PositionStep
   | AwarenessStep
   | SyncStep

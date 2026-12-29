@@ -375,6 +375,10 @@ The one-hour deep run is not a condition for each milestone. It is run once, on 
 - An update with a client ID or clock above 2^53-1 is rejected as malformed (Yjs rounds it).
 - States are compared by value. Yjs can report "unchanged" for states that share a nested object by reference where equal copies count as changed (only visible with a nested `constructor` key or NaN).
 
+### Relative positions (found in "Change events" deep run)
+
+- A relative position with a client ID above 2^53-1 is rejected as malformed (Yjs rounds it).
+
 ### Updates (found in "Peers exchange updates in order")
 
 - Rejected as malformed: zero-length structs, clocks past 2^53-1, origin neighbours in two different types, a later neighbour from the same client, and nesting deeper than 512.

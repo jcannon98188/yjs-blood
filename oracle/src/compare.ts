@@ -25,6 +25,10 @@ function name(step: Step): string {
       return 'trap'
     case 'tool':
       return `${step.v2 ? 'v2 ' : ''}${step.fn} of ${inspect(step.sources, { depth: null, breakLength: Infinity })}`
+    case 'observe':
+      return `observer set on doc ${step.doc}`
+    case 'events':
+      return `events of doc ${step.doc}`
     case 'nestedRead':
       return `nestedRead ${inspect(step.at, { breakLength: Infinity })} of doc ${step.doc}`
     case 'deliver':

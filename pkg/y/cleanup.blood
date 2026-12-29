@@ -126,11 +126,11 @@ priv fn merge_deleted(mut store: Store, deleted: Vec<Range>) {
     }
 }
 
-/// Joins the structs written since `before`.
-priv fn merge_new(mut store: Store, before: Vec<u64>) {
-    for client in 0..store.clients.len() {
+/// Joins the structs the transaction wrote: the clients that had moved from `before` to `after`.
+priv fn merge_new(mut store: Store, before: Vec<u64>, after: Vec<u64>) {
+    for client in 0..after.len() {
         let was = if client < before.len() { before[client] } else { 0 }
-        if client_state(store, client) == was {
+        if after[client] == was {
             continue
         }
         let first = std.num.max(find_index(store, client, was), 1)

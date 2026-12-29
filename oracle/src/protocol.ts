@@ -53,6 +53,8 @@ const OP = {
   syncUpdate: 81,
   syncRead: 82,
   tool: 112,
+  observe: 90,
+  events: 91,
 } as const
 const TOOL = { merge: 1, convert: 2, diff: 3, stateVector: 4, meta: 5, obfuscate: 6, decodeStateVector: 7 } as const
 /** The document's default, which Yjs has no counterpart of. */
@@ -304,6 +306,14 @@ class Writer {
         break
       case 'parseJson':
         this.string(step.text)
+        break
+      case 'observe':
+        this.u32(step.doc)
+        this.u32(step.within.length)
+        for (const place of step.within) this.place(place)
+        break
+      case 'events':
+        this.u32(step.doc)
         break
       case 'nestedRead':
         this.u32(step.doc)
