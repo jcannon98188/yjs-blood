@@ -1,0 +1,120 @@
+// Runs one workload at one size on Yjs, the native port and the freestanding port in turn.
+import { spawnSync } from 'node:child_process'
+import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { performance } from 'node:perf_hooks'
+import { fileURLToPath } from 'node:url'
+import { build } from '../port.ts'
+import { encodeRequest } from '../protocol.ts'
+import type { Script } from '../script.ts'
+import { ENCODES, scriptFor, type Phase, type Workload } from './workloads.ts'
+
+const child = fileURLToPath(new URL('child.ts', import.meta.url))
+
+/** Times in milliseconds, memory in bytes. */
+export type Port = { apply: number; encode: number; memory: number; replay: number }
+export type Yjs = { apply: number; encode: number; load: number; memory: number }
+export type Measured = { yjs: Yjs; native: Port; wasm: Port }
+
+export type Builds = { directory: string; native: string; wasm: string; remove(): void }
+
+/**
+ * Release builds of the harness, copied to a temporary directory, which on WSL is on ext4: a binary
+ * on a Windows drive takes long to start.
+ */
+export function buildForBench(): Builds {
+  const directory = mkdtempSync(join(tmpdir(), 'yjs-bench-'))
+  const native = join(directory, 'harness')
+  const wasm = join(directory, 'harness.wasm')
+  copyFileSync(build('bench-harness', '--release'), native)
+  const target = ['--target', 'wasm32-unknown-unknown', '--emit', 'cdylib']
+  copyFileSync(build('bench-harness-free.wasm', '--release', ...target), wasm)
+  return { directory, native, wasm, remove: () => rmSync(directory, { recursive: true, force: true }) }
+}
+
+function run(command: string, args: string[], input?: Buffer): { stderr: string; stdout: string; time: number } {
+  const start = performance.now()
+  const done = spawnSync(command, args, { input, maxBuffer: 1 << 30 })
+  const time = performance.now() - start
+  if (done.error) throw done.error
+  if (done.status !== 0) {
+    throw new Error(`${command} ${args.join(' ')} failed (${done.signal ?? done.status}): ${done.stderr}`)
+  }
+  return { stdout: done.stdout.toString('latin1'), stderr: done.stderr.toString(), time }
+}
+
+const inChild = <T>(...args: string[]): T =>
+  JSON.parse(run(process.execPath, [child, ...args]).stdout) as T
+
+/** The whole process, timed from outside, and its peak resident memory as `time` reports it. */
+function native(binary: string, script: Script) {
+  const done = run('/usr/bin/time', ['-f', '%M', binary], encodeRequest(script))
+  return { time: done.time, memory: Number(done.stderr.trim().split('\n').at(-1)) * 1024 }
+}
+
+/** The export takes a request without the length that frames it on stdin. */
+function wasm(builds: Builds, script: Script) {
+  const request = join(builds.directory, 'request')
+  writeFileSync(request, encodeRequest(script).subarray(4))
+  return inChild<{ time: number; memory: number }>('wasm', builds.wasm, request)
+}
+
+export function median(values: number[]): number {
+  const sorted = values.toSorted((a, b) => a - b)
+  const middle = sorted.length >> 1
+  return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2
+}
+
+function medians<T extends Record<string, number>>(samples: T[]): T {
+  return Object.fromEntries(Object.keys(samples[0]).map((key) => [key, median(samples.map((s) => s[key]))])) as T
+}
+
+/**
+ * A change to what the port is sent and Yjs is not, which the growth check's own test uses to give
+ * the port a cost it should not have.
+ */
+export type Plant = (script: Script) => Script
+
+export function measure(
+  builds: Builds,
+  workload: Workload,
+  n: number,
+  reps: number,
+  plant: Plant = (script) => script,
+): Measured {
+  const script = (phase: Phase) => (phase === 'empty' ? scriptFor(workload, n, phase) : plant(scriptFor(workload, n, phase)))
+  const scripts = { empty: script('empty'), apply: script('apply'), encode: script('encode') }
+
+  const port = (on: (script: Script) => { time: number; memory: number }, memory: (run: number, empty: number) => number): Port => {
+    const empty = on(scripts.empty)
+    const apply = on(scripts.apply)
+    const encode = on(scripts.encode)
+    return {
+      apply: apply.time - empty.time,
+      encode: (encode.time - apply.time) / ENCODES,
+      memory: memory(apply.memory, empty.memory),
+      replay: empty.time,
+    }
+  }
+
+  const samples = Array.from({ length: reps }, () => {
+    const memory = (phase: string) =>
+      inChild<{ memory: number }>('yjs-memory', workload.name, String(n), phase).memory
+    const yjs: Yjs = {
+      ...inChild<Omit<Yjs, 'memory'>>('yjs-time', workload.name, String(n)),
+      memory: memory('apply') - memory('empty'),
+    }
+    return {
+      yjs,
+      native: port((s) => native(builds.native, s), (run, empty) => run - empty),
+      wasm: port((s) => wasm(builds, s), (run) => run),
+    }
+  })
+
+  return {
+    yjs: medians(samples.map((s) => s.yjs)),
+    native: medians(samples.map((s) => s.native)),
+    wasm: medians(samples.map((s) => s.wasm)),
+  }
+}

@@ -164,7 +164,11 @@ const gcFilters: Record<GcFilter, (item: Y.Item) => boolean> = {
 }
 
 export function runOnYjs(script: Script): Result[] {
-  const docs: Y.Doc[] = []
+  return runKeeping(script, [])
+}
+
+/** `docs` collects the documents the script makes, for a caller that wants them afterwards. */
+export function runKeeping(script: Script, docs: Y.Doc[]): Result[] {
   const awareness = awarenessOracle()
   return script.map((step): Result => {
     switch (step.op) {
