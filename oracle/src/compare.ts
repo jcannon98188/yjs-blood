@@ -52,6 +52,10 @@ function name(step: Step): string {
       return `${step.op} ${inspect(step.text)} ${step.index} of doc ${step.doc}`
     case 'textUtf16Index':
       return `${step.op} ${inspect(step.text)} ${step.byte} of doc ${step.doc}`
+    case 'relativePosition':
+      return `relative position ${step.index} ${step.assoc} in ${inspect(step.at, { breakLength: Infinity })} of doc ${step.doc}`
+    case 'readPosition':
+      return `read of ${step.bytes === undefined ? inspect(step.text) : Buffer.from(step.bytes).toString('hex')} by doc ${step.doc}`
     case 'syncStep1':
       return `sync step 1 of doc ${step.doc}`
     case 'syncUpdate':

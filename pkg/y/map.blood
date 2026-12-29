@@ -3,7 +3,7 @@
 namespace y
 
 /// A map in one document. It holds no borrow of the document.
-@derive(Copy)
+@derive(Copy, Eq)
 pub struct Map {
     priv index: u64
 }

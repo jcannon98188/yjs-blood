@@ -1,0 +1,109 @@
+// The steps that make and resolve relative positions. Their opcodes start at 96.
+//
+// request                = doc:u32, place (see nested_steps.blood), index:u64, assoc:i64
+// READ_POSITION          = doc:u32, form:u8, (len:u32, u8* | string), follow:u8
+// form                   = 0 binary | 1 JSON
+//
+// RELATIVE_POSITION answers both forms, or false past the end. READ_POSITION answers false if the
+// form was refused, else both forms of what was read, then null if it does not resolve, else
+// [root name or undefined, [kind, value] of a nested type or undefined, index, assoc].
+namespace y.harness
+
+const RELATIVE_POSITION: u8 = 96
+const READ_POSITION: u8 = 97
+
+priv fn position_step(op: u8, mut r: std.bytes.Reader, mut docs: Vec<y.Doc>, mut response: std.bytes.Bytes) fails { BadRequest } {
+    let doc = read_doc(mut r, docs)?
+    if op == RELATIVE_POSITION {
+        relative_position_step(mut r, mut docs[doc], mut response)?
+    } else if op == READ_POSITION {
+        read_position_step(mut r, docs[doc], mut response)?
+    } else {
+        fail BadRequest {}
+    }
+}
+
+/// Answers an error where the place is another kind of type, or a map.
+priv fn relative_position_step(mut r: std.bytes.Reader, mut doc: y.Doc, mut response: std.bytes.Bytes) fails { BadRequest } {
+    let place = read_place(mut r)?
+    let index = read_u64(mut r)?
+    let assoc = read_i64(mut r)?
+    let found: Option<y.Shared> = try place_of(mut doc, place)
+    let made: Option<y.RelativePosition> = match found {
+        .Some(shared) => match shared {
+            .Array(a) => try a.relative_position(doc, index, assoc),
+            .Text(t) => try t.relative_position(doc, index, assoc),
+            .Map(_) => {
+                response.push_byte(ERROR)
+                return
+            }
+        },
+        .None => {
+            response.push_byte(ERROR)
+            return
+        }
+    }
+    let .Some(position) = made else {
+        push_value_result(mut response, .Bool(false))
+        return
+    }
+    push_value_result(mut response, .Array([.Binary(position.encode()), json_wire(position)]))
+}
+
+priv fn json_wire(position: y.RelativePosition) -> Wire {
+    // A position holds only strings and numbers, two deep.
+    let written = try position.to_value().to_json()
+    let .Ok(.Some(text)) = move written else { assert false }
+    string_wire(text)
+}
+
+priv fn read_position_step(mut r: std.bytes.Reader, doc: y.Doc, mut response: std.bytes.Bytes) fails { BadRequest } {
+    let form = read_u8(mut r)?
+    let read: Option<y.RelativePosition> = if form == 0 {
+        let len = read_u32(mut r)?.to_u64()
+        let .Some(bytes) = r.take(len) else { fail BadRequest {} }
+        try y.RelativePosition.decode(bytes)
+    } else if form == 1 {
+        let text = read_str(mut r)?
+        let parsed: Option<y.Value> = try y.Value.from_json(text)
+        match parsed {
+            .Some(value) => try y.RelativePosition.from_value(value),
+            .None => .None,
+        }
+    } else {
+        fail BadRequest {}
+    }
+    let follow = read_u8(mut r)? != 0
+    let .Some(position) = read else {
+        push_value_result(mut response, .Bool(false))
+        return
+    }
+    let resolved = if follow { doc.absolute_position(position) } else { doc.absolute_position_ignoring_undo(position) }
+    let place: Wire = match resolved {
+        .Some(found) => absolute_wire(doc, found),
+        .None => .Null,
+    }
+    push_value_result(mut response, .Array([.Binary(position.encode()), json_wire(position), place]))
+}
+
+priv fn absolute_wire(doc: y.Doc, position: y.AbsolutePosition) -> Wire {
+    let root: Wire = .Undefined
+    let nested: Wire = .Undefined
+    match position.target {
+        .Root(name) => root = string_wire(name),
+        .Nested(shared) => {
+            let kind = match shared {
+                .Array(_) => ARRAY_KIND,
+                .Map(_) => MAP_KIND,
+                .Text(_) => TEXT_KIND,
+            }
+            // A type too deep for a value is compared by its kind alone.
+            let value: Wire = match try shared.to_value(doc) {
+                .Ok(value) => value_wire(value),
+                .Err(_) => .Undefined,
+            }
+            nested = .Array([number_wire(kind.to_u64()), value])
+        }
+    }
+    .Array([root, nested, number_wire(position.index), .Number(position.assoc.to_f64().to_bits())])
+}

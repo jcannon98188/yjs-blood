@@ -85,6 +85,28 @@ export type Modification = 'keep' | 'wrap' | 'null' | 'zero' | 'forget'
  */
 export type UpdatePick = { from: number; damage: 'none' | 'cut' | 'flip' | 'append'; at: number; byte: number }
 
+/**
+ * A relative position the generator leaves open: one an earlier step made, perhaps damaged. Running
+ * the script on Yjs turns it into `bytes` or `text`. In JSON, `flip` puts junk in a field and
+ * `append` takes one out.
+ */
+export type PositionPick = {
+  from: number
+  form: 'binary' | 'json'
+  damage: 'none' | 'cut' | 'flip' | 'append'
+  at: number
+  byte: number
+}
+
+export type PositionStep =
+  /** Answers the binary and JSON forms of a place in an array or text, or false past its end. */
+  | { op: 'relativePosition'; doc: number; at: Place; index?: number; assoc: number; pick?: Pick }
+  /**
+   * Reads one form. Answers false if it was refused, else both forms of what was read, then null if
+   * it does not resolve, else the root name, the kind and value of a nested type, index and assoc.
+   */
+  | { op: 'readPosition'; doc: number; follow: boolean; bytes?: Uint8Array; text?: string; pick?: PositionPick }
+
 /** `awareness` is the index of an instance in creation order. */
 export type AwarenessStep =
   | { op: 'newAwareness'; clientID: number }
@@ -162,6 +184,7 @@ export type Step =
    * `doc` reported, then null if the port refused it.
    */
   | { op: 'apply'; doc: number; update: Uint8Array }
+  | PositionStep
   | AwarenessStep
   | SyncStep
   /** Only the port: it traps, which tests the driver. */
