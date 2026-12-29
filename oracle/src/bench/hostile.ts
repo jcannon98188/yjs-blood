@@ -265,7 +265,7 @@ export const HOSTILE: Workload[] = [
   {
     name: 'overlapping delete ranges',
     what: 'apply one update of N one-letter structs and N delete ranges, each of all of them',
-    n: 4_000,
+    n: 1_000,
     steps: (n) => applied(structsOf(n, writeLetter, Array.from({ length: n }, (): Range => [0, n]))),
   },
   {
@@ -283,7 +283,7 @@ export const HOSTILE: Workload[] = [
   {
     name: 'string split from the left',
     what: 'apply one update of a string of N characters that deletes every eighth one, each cutting what is left',
-    n: 10_000,
+    n: 40_000,
     steps: (n) =>
       applied(
         structsOf(
