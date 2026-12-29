@@ -32,6 +32,18 @@ _Avoid_: property
 An XML element, XML text or XML hook. A peer can put other things among an XML element's children, and those are not XML nodes.
 _Avoid_: DOM node
 
+**Snapshot**:
+A record of what a document contained at one moment, without the contents themselves. Reading or restoring it needs a document that still has them.
+_Avoid_: version, checkpoint
+
+**Relative position**:
+A place in a shared type tied to the content around it, so that it stays put as others edit. It can be sent to peers.
+_Avoid_: cursor, anchor
+
+**Absolute position**:
+Where a relative position is in one document right now: a type and an index.
+_Avoid_: offset
+
 **Transaction**:
 A batch of changes to one document that observers are told about together. In the Blood implementation every write happens in one.
 
