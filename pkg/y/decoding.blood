@@ -8,6 +8,7 @@ namespace y
 pub struct Malformed {}
 
 /// What one update may still decode to. A few bytes of v2 can declare millions of structs.
+@derive(Copy)
 struct Budget {
     left: u64
     /// Whether it ran out, which refuses the whole update.

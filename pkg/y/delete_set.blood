@@ -105,13 +105,13 @@ priv fn point_of(points: Vec<(u64, u64)>, client: u64, clock: u64) -> u64 {
 
 /// The first piece from `at` on that no range has named, halving the way there for the next look.
 priv fn unnamed(mut next: Vec<u64>, at: u64) -> u64 {
-    loop (at: u64 = at) {
-        let after = next[at]
-        if after == at {
-            return at
+    loop (from: u64 = at) {
+        let after = next[from]
+        if after == from {
+            return from
         }
-        next[at] = next[after]
-        continue(next[at])
+        next[from] = next[after]
+        continue(next[from])
     }
 }
 
