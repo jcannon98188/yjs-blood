@@ -283,6 +283,13 @@ priv fn hide(mut cache: Replacements, mut ref: StructRef, number: u64) {
             }
             ref.content = .Any(move hidden)
         }
+        .Json(values) => {
+            let hidden: Vec<y.Value> = []
+            for _ in 0..values.len() {
+                hidden.push(.Number(number.to_f64()))
+            }
+            ref.content = .Json(move hidden)
+        }
         .Binary(_) => ref.content = .Binary([(number % 256).to_u8()]),
         .String(units) => {
             // The ASCII digit.
