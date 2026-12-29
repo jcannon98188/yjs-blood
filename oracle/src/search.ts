@@ -80,7 +80,13 @@ function prune(script: Script, stillWrong: (script: Script) => boolean): Script 
     if (step.op === 'newAwareness') continue
     const without =
       step.op === 'newDoc'
-        ? script.with(i, { op: 'newDoc', clientID: step.clientID, ...(step.seed !== undefined && { seed: step.seed }) })
+        ? script.with(i, {
+            op: 'newDoc',
+            clientID: step.clientID,
+            ...(step.seed !== undefined && { seed: step.seed }),
+            // Without it, two documents would write as one client, which nothing promises to survive.
+            ...(step.twin && { twin: true }),
+          })
         : script.toSpliced(i, 1)
     if (stillWrong(without)) script = without
   }
@@ -96,7 +102,9 @@ async function shrink(
   index: number,
   kind: Fault['kind'],
 ): Promise<Script> {
-  const stillWrong = (script: Script) => faultsOf(port, [script])[0]?.kind === kind
+  // A copy, as running a script on Yjs writes into its steps what a twin may write, which the next cut
+  // can change.
+  const stillWrong = (script: Script) => faultsOf(port, [structuredClone(script)])[0]?.kind === kind
   // `fast-check` shrinks only what it ran itself, so it goes through the seed again. The scripts
   // before the failing one are known to pass.
   let run = 0
@@ -104,7 +112,9 @@ async function shrink(
   if (!smallest) throw new Error(`script ${index} of seed ${seed} went right the second time`)
   const resolved = structuredClone(smallest)
   runOnYjs(resolved)
-  return prune(resolved, stillWrong)
+  const pruned = prune(resolved, stillWrong)
+  runOnYjs(pruned)
+  return pruned
 }
 
 export async function search(

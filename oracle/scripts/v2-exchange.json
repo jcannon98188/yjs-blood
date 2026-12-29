@@ -1,0 +1,33 @@
+[
+  { "op": "reportV2" },
+  { "op": "newDoc", "clientID": 1, "seed": 0 },
+  { "op": "newDoc", "clientID": 2, "gc": false },
+  { "op": "newDoc", "clientID": 1, "seed": 7 },
+  { "op": "newDoc", "clientID": 3 },
+  {
+    "op": "transact",
+    "doc": 0,
+    "ops": [
+      { "op": "push", "array": "x", "values": [1, 2, 3] },
+      { "op": "set", "map": "m", "key": "a", "value": "one" },
+      { "op": "textInsert", "text": "t", "index": 0, "string": "a😀b" },
+      { "op": "pushType", "array": "x", "type": "map" }
+    ]
+  },
+  { "op": "deliver", "to": 2, "count": 1, "v2": true },
+  { "op": "transact", "doc": 2, "ops": [{ "op": "push", "array": "x", "values": ["as another client"] }] },
+  { "op": "deliver", "to": 0, "count": 100, "v2": true },
+  { "op": "transact", "doc": 0, "ops": [{ "op": "textDelete", "text": "t", "index": 2, "length": 1 }] },
+  { "op": "transact", "doc": 0, "ops": [{ "op": "set", "map": "m", "key": "a", "value": "two" }] },
+  { "op": "redeliver", "to": 1, "at": 2, "v2": true },
+  { "op": "updateV2", "doc": 1 },
+  { "op": "updateV1", "doc": 1 },
+  { "op": "sync", "from": 1, "to": 3, "v2": true },
+  { "op": "sync", "from": 0, "to": 1, "v2": true },
+  { "op": "redeliver", "to": 3, "at": 0 },
+  { "op": "updateV2", "doc": 0 },
+  { "op": "updateV2", "doc": 1 },
+  { "op": "updateV2", "doc": 2 },
+  { "op": "updateV2", "doc": 3 },
+  { "op": "nestedRead", "doc": 2, "at": { "kind": "array", "root": "x", "path": [] } }
+]

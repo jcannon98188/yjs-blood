@@ -1,14 +1,20 @@
 // The steps that carry updates between documents.
 //
 // Every update a transaction reports goes on one log. A delivery applies the next of them to a
-// document, in the order they were written; a step may also give it any one of them again.
+// document, in the order they were written; a step may also give it any one of them again. Once a
+// script asks for v2 updates, a report is the v1 update and then the v2 one in an array of its own,
+// the log keeps both, and a step may apply either.
 namespace y.harness
 
 struct Peers {
     /// The updates the script's transactions reported, oldest first.
     log: Vec<Vec<u8>>
+    /// The v2 form of each, empty where none was asked for.
+    log_v2: Vec<Vec<u8>>
     /// How much of the log each document has been given.
     delivered: Vec<u64>
+    /// Whether the script has asked for v2 updates.
+    report_v2: bool
 }
 
 /// Puts the updates of one transaction on the log.
@@ -17,23 +23,53 @@ priv fn record(mut peers: Peers, outcome: Wire) {
         for result in results {
             if result is .Binary(update) {
                 peers.log.push(update.clone())
+                peers.log_v2.push([])
+            } else if result is .Array(v2) {
+                if v2[0] is .Binary(update) {
+                    let newest = peers.log_v2.len() - 1
+                    peers.log_v2[newest] = update.clone()
+                }
             }
         }
     }
 }
 
+/// Applies the update of the log at `index`, if it has the form asked for.
+priv fn give(mut doc: y.Doc, filter: u8, peers: Peers, index: u64, v2: bool, mut results: Vec<Wire>) {
+    let update = if v2 { peers.log_v2[index].clone() } else { peers.log[index].clone() }
+    if !update.is_empty() {
+        apply_step(mut doc, filter, update.view_of(), v2, peers.report_v2, mut results)
+    }
+}
+
 /// Applies `update` and answers the updates the document reported, then null if it was refused.
-priv fn apply_step(mut doc: y.Doc, filter: u8, update: [u8], mut results: Vec<Wire>) {
+priv fn apply_step(mut doc: y.Doc, filter: u8, update: [u8], v2: bool, report_v2: bool, mut results: Vec<Wire>) {
     let failed = false
     try {
-        doc.apply_update_filtered(update, .{}, { item => collects(filter, item) }, { mut d, event =>
-            if event == .Update { results.push(.Binary(d.update_v1())) }
-        })?
+        if v2 {
+            doc.apply_update_v2_filtered(update, .{}, { item => collects(filter, item) }, { mut d, event =>
+                report(mut d, event, report_v2, mut results)
+            })?
+        } else {
+            doc.apply_update_filtered(update, .{}, { item => collects(filter, item) }, { mut d, event =>
+                report(mut d, event, report_v2, mut results)
+            })?
+        }
     } catch {
         y.Malformed { .. } => failed = true,
     }
     if failed {
         results.push(.Null)
+    }
+}
+
+/// Adds what an observer is told of a transaction to `results`.
+priv fn report(mut doc: y.Doc, event: y.Event, report_v2: bool, mut results: Vec<Wire>) {
+    if event == .Update {
+        results.push(.Binary(doc.update_v1()))
+    } else if event == .UpdateV2 && report_v2 {
+        let v2: Vec<Wire> = [.Binary(doc.update_v2())]
+        results.push(.Array(v2))
     }
 }
 
@@ -43,6 +79,7 @@ priv fn deliver_step(
     mut docs: Vec<y.Doc>,
     filters: Vec<u8>,
     mut peers: Peers,
+    v2: bool,
 ) -> Wire fails { BadRequest } {
     let to = read_doc(mut r, docs)?
     let count = read_u32(mut r)?.to_u64()
@@ -56,8 +93,7 @@ priv fn deliver_step(
     let next = peers.delivered[to]
     let end = std.num.min(peers.log.len(), next + count)
     for i in next..end {
-        let update = peers.log[i].clone()
-        apply_step(mut docs[to], filters[to], update.view_of(), mut results)
+        give(mut docs[to], filters[to], peers, i, v2, mut results)
     }
     peers.delivered[to] = end
     .Array(results)
@@ -68,12 +104,13 @@ priv fn bytes_step(
     mut r: std.bytes.Reader,
     mut docs: Vec<y.Doc>,
     filters: Vec<u8>,
+    report_v2: bool,
 ) -> Wire fails { BadRequest } {
     let doc = read_doc(mut r, docs)?
     let len = read_u32(mut r)?.to_u64()
     let .Some(update) = r.take(len) else { fail BadRequest {} }
     let results: Vec<Wire> = []
-    apply_step(mut docs[doc], filters[doc], update, mut results)
+    apply_step(mut docs[doc], filters[doc], update, false, report_v2, mut results)
     .Array(results)
 }
 
@@ -84,13 +121,13 @@ priv fn redeliver_step(
     mut docs: Vec<y.Doc>,
     filters: Vec<u8>,
     peers: Peers,
+    v2: bool,
 ) -> Wire fails { BadRequest } {
     let to = read_doc(mut r, docs)?
     let at = read_u32(mut r)?.to_u64()
     let results: Vec<Wire> = []
     if !peers.log.is_empty() {
-        let update = peers.log[at % peers.log.len()].clone()
-        apply_step(mut docs[to], filters[to], update.view_of(), mut results)
+        give(mut docs[to], filters[to], peers, at % peers.log.len(), v2, mut results)
     }
     .Array(results)
 }
@@ -101,14 +138,20 @@ priv fn sync_step(
     mut r: std.bytes.Reader,
     mut docs: Vec<y.Doc>,
     filters: Vec<u8>,
+    v2: bool,
+    report_v2: bool,
 ) -> Wire fails { BadRequest } {
     let from = read_doc(mut r, docs)?
     let to = read_doc(mut r, docs)?
     let state = docs[to].encode_state_vector()
-    let encoded = try docs[from].encode_state_as_update(state.view_of())
+    let encoded = if v2 {
+        try docs[from].encode_state_as_update_v2(state.view_of())
+    } else {
+        try docs[from].encode_state_as_update(state.view_of())
+    }
     // Pending structs that a peer garbled cannot be encoded.
     let .Ok(update) = move encoded else { return .Array([.Null]) }
     let results: Vec<Wire> = [.Binary(update.clone())]
-    apply_step(mut docs[to], filters[to], update.view_of(), mut results)
+    apply_step(mut docs[to], filters[to], update.view_of(), v2, report_v2, mut results)
     .Array(results)
 }
