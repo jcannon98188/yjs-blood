@@ -13,6 +13,10 @@ function name(step: Step): string {
       return `v1 update of doc ${step.doc}`
     case 'echo':
       return 'echo'
+    case 'toJson':
+      return 'toJson'
+    case 'parseJson':
+      return `parseJson ${inspect(step.text)}`
     case 'trap':
       return 'trap'
     case 'transact':

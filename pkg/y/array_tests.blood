@@ -21,7 +21,7 @@ test "inserting and then pushing strings packs them into one struct" {
     let a = doc.array("a")?
     let updates: Vec<Vec<u8>> = []
     run_on(mut doc, mut updates, { mut tx => a.insert(mut tx, 0, [.Str("a"), .Str("b")])? })?
-    run_on(mut doc, mut updates, { mut tx => a.push(mut tx, [.Str("c")]) })
+    run_on(mut doc, mut updates, { mut tx => a.push(mut tx, [.Str("c")])? })?
     assert updates.len() == 2
     assert updates[0].view_of() == [1, 1, 7, 0, 8, 1, 1, 97, 2, 119, 1, 97, 119, 1, 98, 0]
     assert updates[1].view_of() == [1, 1, 7, 2, 136, 7, 1, 1, 119, 1, 99, 0]
@@ -40,11 +40,11 @@ test "after a tail deletion, push follows the tombstone and insert at the end go
     let updates: Vec<Vec<u8>> = []
     for doc_index in 0..2 {
         if doc_index == 0 {
-            run_on(mut pushed, mut updates, { mut tx => a.push(mut tx, numbers(1, 4)) })
+            run_on(mut pushed, mut updates, { mut tx => a.push(mut tx, numbers(1, 4))? })?
             run_on(mut pushed, mut updates, { mut tx => a.delete(mut tx, 2, 1)? })?
-            run_on(mut pushed, mut updates, { mut tx => a.push(mut tx, numbers(4, 5)) })
+            run_on(mut pushed, mut updates, { mut tx => a.push(mut tx, numbers(4, 5))? })?
         } else {
-            run_on(mut inserted, mut updates, { mut tx => b.push(mut tx, numbers(1, 4)) })
+            run_on(mut inserted, mut updates, { mut tx => b.push(mut tx, numbers(1, 4))? })?
             run_on(mut inserted, mut updates, { mut tx => b.delete(mut tx, 2, 1)? })?
             run_on(mut inserted, mut updates, { mut tx => b.insert(mut tx, 2, numbers(4, 5))? })?
         }
@@ -63,10 +63,10 @@ test "inserting, deleting and unshifting in the middle split and merge as Yjs do
     let doc = Doc.new(7, 0)
     let a = doc.array("a")?
     let updates: Vec<Vec<u8>> = []
-    run_on(mut doc, mut updates, { mut tx => a.push(mut tx, numbers(1, 5)) })
+    run_on(mut doc, mut updates, { mut tx => a.push(mut tx, numbers(1, 5))? })?
     run_on(mut doc, mut updates, { mut tx => a.insert(mut tx, 2, numbers(9, 10))? })?
     run_on(mut doc, mut updates, { mut tx => a.delete(mut tx, 1, 3)? })?
-    run_on(mut doc, mut updates, { mut tx => a.unshift(mut tx, numbers(0, 1)) })
+    run_on(mut doc, mut updates, { mut tx => a.unshift(mut tx, numbers(0, 1))? })?
     assert updates[1].view_of() == [1, 1, 7, 4, 200, 7, 1, 7, 2, 1, 125, 9, 0]
     assert updates[2].view_of() == [0, 1, 7, 2, 1, 2, 4, 1]
     assert updates[3].view_of() == [1, 1, 7, 5, 72, 7, 0, 1, 125, 0, 0]
@@ -80,7 +80,7 @@ test "a delete past the end removes what there is and then fails" {
     let doc = Doc.new(7, 0)
     let a = doc.array("a")?
     let updates: Vec<Vec<u8>> = []
-    run_on(mut doc, mut updates, { mut tx => a.push(mut tx, numbers(1, 4)) })
+    run_on(mut doc, mut updates, { mut tx => a.push(mut tx, numbers(1, 4))? })?
     let failed = try run_on(mut doc, mut updates, { mut tx => a.delete(mut tx, 1, 9)? })
     assert failed.is_err()
     assert updates.len() == 2
@@ -101,10 +101,10 @@ test "an insert past the end fails and writes nothing, and an empty insert split
     let doc = Doc.new(7, 0)
     let a = doc.array("a")?
     let updates: Vec<Vec<u8>> = []
-    run_on(mut doc, mut updates, { mut tx => a.push(mut tx, numbers(1, 3)) })
+    run_on(mut doc, mut updates, { mut tx => a.push(mut tx, numbers(1, 3))? })?
     run_on(mut doc, mut updates, { mut tx => a.insert(mut tx, 1, [])? })?
-    let failed = try run_on(mut doc, mut updates, { mut tx => a.insert(mut tx, 5, [])? })
-    assert failed.is_err() && updates.len() == 1
+    let failed: Option<()> = try run_on(mut doc, mut updates, { mut tx => a.insert(mut tx, 5, [])? })
+    assert failed.is_none() && updates.len() == 1
     let full = doc.encode_state_as_update()
     assert full.view_of() == [1, 1, 7, 0, 8, 1, 1, 97, 2, 125, 1, 125, 2, 0]
     check_store(doc.store)
@@ -119,7 +119,7 @@ test "after a delete that failed, positions still follow the list, unlike Yjs's 
     let first = try run_on(mut doc, mut updates, { mut tx => a.delete(mut tx, 1, 2)? })
     let second = try run_on(mut doc, mut updates, { mut tx => a.delete(mut tx, 0, 6)? })
     assert first.is_err() && second.is_err()
-    run_on(mut doc, mut updates, { mut tx => a.push(mut tx, numbers(2, 4)) })
+    run_on(mut doc, mut updates, { mut tx => a.push(mut tx, numbers(2, 4))? })?
     run_on(mut doc, mut updates, { mut tx => a.insert(mut tx, 2, numbers(4, 5))? })?
     // Yjs leaves a search marker stale when a delete throws, then puts the 4 before the 3.
     assert a.to_vec(doc) == numbers(2, 5)
@@ -131,7 +131,7 @@ test "get and slice read across tombstones, with negative indices from the end" 
     let doc = Doc.new(7, 0)
     let a = doc.array("a")?
     doc.transact(.{}, { mut tx =>
-        a.push(mut tx, numbers(0, 6))
+        a.push(mut tx, numbers(0, 6))?
         a.delete(mut tx, 2, 2)?
     }, { _, _ => })?
     assert a.get(doc, 0) == Option.Some(.Number(0.0))
@@ -178,7 +178,7 @@ test "random edits keep the store whole and the values those of a plain list" {
             if choice < 3 {
                 a.insert(mut tx, at, numbers(step, step + count))?
             } else if choice == 3 {
-                a.push(mut tx, numbers(step, step + count))
+                a.push(mut tx, numbers(step, step + count))?
             } else if at + count <= model.len() {
                 a.delete(mut tx, at, count)?
             }
@@ -214,4 +214,36 @@ test "random edits keep the store whole and the values those of a plain list" {
             }
         }
     }
+}
+
+// What Yjs does with the same calls: binary is a struct of its own, and each call that throws keeps
+// what `typeListInsertGenericsAfter` had written by then.
+test "binary in an array is its own struct, between the packed runs" {
+    let doc = Doc.new(7, 0)
+    let a = doc.array("a")?
+    let updates: Vec<Vec<u8>> = []
+    run_on(mut doc, mut updates, { mut tx => a.push(mut tx, [.Number(1.0), .Binary([9]), .Number(2.0), .Number(3.0)])? })?
+    assert updates[0].view_of() == [
+        1, 3, 7, 0, 8, 1, 1, 97, 1, 125, 1, 131, 7, 0, 1, 9, 136, 7, 1, 2, 125, 2, 125, 3, 0,
+    ]
+    assert a.to_vec(doc) == [.Number(1.0), .Binary([9]), .Number(2.0), .Number(3.0)]
+    assert a.get(doc, 1) == Option.Some(Value.Binary([9]))
+    assert a.slice(doc, 1, 3) == [.Binary([9]), .Number(2.0)]
+    check_store(doc.store)
+}
+
+test "an array takes no undefined, bigint or constructor key, and keeps what Yjs would have" {
+    let doc = Doc.new(7, 0)
+    let a = doc.array("a")?
+    let updates: Vec<Vec<u8>> = []
+    let keyed = y.Object.new()
+    keyed.set("constructor", .Null)
+    // Undefined throws before the run it ends is written; the others, after.
+    let first: Option<()> = try run_on(mut doc, mut updates, { mut tx => a.push(mut tx, [.Number(1.0), .Undefined])? })
+    assert first.is_none() && a.len(doc) == 0
+    let second: Option<()> = try run_on(mut doc, mut updates, { mut tx => a.push(mut tx, [.Number(1.0), .Bigint(2)])? })
+    assert second.is_none() && a.to_vec(doc) == [.Number(1.0)]
+    let third: Option<()> = try run_on(mut doc, mut updates, { mut tx => a.unshift(mut tx, [.Null, .Object(keyed.clone())])? })
+    assert third.is_none() && a.to_vec(doc) == [.Null, .Number(1.0)]
+    check_store(doc.store)
 }

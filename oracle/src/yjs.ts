@@ -4,11 +4,14 @@ import type { ArrayOperation, Operation, Pick, Result, Script, Step, Value } fro
 
 class ScriptFailed extends Error {}
 
-/** What Yjs throws for a call the script is meant to make and see fail. */
+/**
+ * What Yjs throws for a call the script is meant to make and see fail. A map refuses a plain object
+ * with a `constructor` property of its own. An array refuses that, a bigint and undefined.
+ */
 function expected(error: unknown): boolean {
   return (
     error instanceof ScriptFailed ||
-    (error instanceof Error && /^Length exceeded!$|different constructor/.test(error.message))
+    (error instanceof Error && /^Length exceeded!$|different constructor|^Unexpected content type|reading 'constructor'/.test(error.message))
   )
 }
 
@@ -30,26 +33,28 @@ function resolve(operation: ArrayOperation & { pick?: Pick }, length: number) {
 function applyArray(doc: Y.Doc, operation: ArrayOperation) {
   const array = doc.getArray(operation.array)
   resolve(operation, array.length)
+  // Yjs moves its search markers before it writes, and leaves them as they are when a call fails part
+  // way, so later positions would be wrong. The port has none to leave.
+  const forget = <T>(call: () => T): T => {
+    try {
+      return call()
+    } catch (error) {
+      ;(array as unknown as { _searchMarker: unknown[] })._searchMarker.length = 0
+      throw error
+    }
+  }
   switch (operation.op) {
     case 'insert':
-      array.insert(operation.index!, operation.values)
+      forget(() => array.insert(operation.index!, operation.values))
       break
     case 'push':
-      array.push(operation.values)
+      forget(() => array.push(operation.values))
       break
     case 'unshift':
-      array.unshift(operation.values)
+      forget(() => array.unshift(operation.values))
       break
     case 'remove':
-      try {
-        array.delete(operation.index!, operation.length!)
-      } catch (error) {
-        // Yjs leaves its search markers as they were before the part it did delete, so later
-        // positions would be wrong. The port has none to leave.
-        const markers = (array as unknown as { _searchMarker: unknown[] })._searchMarker
-        markers.length = 0
-        throw error
-      }
+      forget(() => array.delete(operation.index!, operation.length!))
       break
   }
 }
@@ -92,11 +97,34 @@ function apply(doc: Y.Doc, operations: Operation[]) {
       case 'transact':
         doc.transact(() => apply(doc, operation.ops))
         break
+      case 'clear':
+        doc.getMap(operation.map).clear()
+        break
       case 'fail':
         throw new ScriptFailed()
       default:
         applyArray(doc, operation)
     }
+  }
+}
+
+/** `JSON.stringify` answers no text for undefined, and throws for a bigint. */
+function toJson(value: Value): Value {
+  try {
+    return JSON.stringify(value)
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error
+    return false
+  }
+}
+
+function parseJson(text: string): Value {
+  try {
+    const value: Value = JSON.parse(text)
+    return [value, JSON.stringify(value)]
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error
+    return false
   }
 }
 
@@ -133,6 +161,10 @@ export function runOnYjs(script: Script): Result[] {
         return { kind: 'bytes', bytes: Y.encodeStateAsUpdate(docs[step.doc]) }
       case 'echo':
         return { kind: 'value', value: step.value }
+      case 'toJson':
+        return { kind: 'value', value: toJson(step.value) }
+      case 'parseJson':
+        return { kind: 'value', value: parseJson(step.text) }
       case 'trap':
         throw new Error('Yjs has no trap step')
       case 'transact':

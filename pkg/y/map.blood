@@ -13,7 +13,8 @@ pub fn Doc.map(mut doc: y.Doc, name: str) -> y.Map fails { y.TypeMismatch } {
     y.Map { index: root_type(mut doc.store, name, .Map)? }
 }
 
-pub fn Map.set(m: y.Map, mut tx: y.Txn, key: str, move value: y.Value) {
+pub fn Map.set(m: y.Map, mut tx: y.Txn, key: str, move value: y.Value) fails { y.ValueError } {
+    check_content(value)?
     let left = tx.doc.store.types[m.index].map.get_cloned(key)
     let origin: Option<Id> = match left {
         .Some(k) => .Some(last_id(item(tx.doc.store, k))),
@@ -29,7 +30,10 @@ pub fn Map.set(m: y.Map, mut tx: y.Txn, key: str, move value: y.Value) {
         right: .None,
         parent: m.index,
         sub: .Some(key.clone()),
-        content: .Any([value]),
+        content: match move value {
+            .Binary(bytes) => .Binary(bytes),
+            other => .Any([other]),
+        },
     })
 }
 
@@ -37,6 +41,14 @@ pub fn Map.set(m: y.Map, mut tx: y.Txn, key: str, move value: y.Value) {
 pub fn Map.delete(m: y.Map, mut tx: y.Txn, key: str) {
     if tx.doc.store.types[m.index].map.get_cloned(key) is .Some(current) {
         delete_item(mut tx.doc.store, mut tx.doc.current.deleted, current)
+    }
+}
+
+/// Deletes every entry.
+pub fn Map.clear(m: y.Map, mut tx: y.Txn) {
+    let keys = tx.doc.store.types[m.index].keys.clone()
+    for key in keys {
+        m.delete(mut tx, key)
     }
 }
 
@@ -105,6 +117,7 @@ priv fn entry_value(store: Store, key: std.SlotMap.Key<Item>) -> Option<y.Value>
     if it.deleted {
         return .None
     }
-    let .Any(values) = it.content else { assert false }
-    .Some(values[it.len - 1].clone())
+    match it.content {
+        _ => .Some(value_at(it, it.len - 1)),
+    }
 }

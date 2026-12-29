@@ -89,6 +89,8 @@ priv fn split_item(mut store: Store, key: std.SlotMap.Key<Item>, at: u64) -> (st
             values.truncate(at)
             items[place].content = .Any(move values)
         }
+        // Its one unit is never cut.
+        .Binary(_) => assert false,
         .Deleted => {}
     }
     items[place].len = at
@@ -143,6 +145,7 @@ priv fn insert_struct(mut store: Store, client: u64, position: u64, key: std.Slo
 priv fn content_len(content: Content) -> u64 {
     match content {
         .Any(values) => values.len(),
+        .Binary(_) => 1,
         .Deleted => assert false,
     }
 }

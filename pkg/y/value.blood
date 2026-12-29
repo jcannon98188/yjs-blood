@@ -1,10 +1,211 @@
+// Plain data as JavaScript has it. The object's property order is ECMA-262's `OrdinaryOwnPropertyKeys`
+// for string keys.
 namespace y
 
-/// Plain data: what a map entry holds.
+/// Plain data: what a map entry holds. A string is UTF-8, so a lone surrogate cannot be in one.
 @derive(Eq)
 pub enum Value {
+    Undefined
     Null
     Bool(bool)
+    /// A NaN keeps its bits; `Value.number` makes the one JavaScript does.
     Number(f64)
+    Bigint(i64)
     Str(str)
+    Binary(Vec<u8>)
+    Array(Vec<y.Value>)
+    Object(y.Object)
+}
+
+@derive(Copy)
+pub enum ValueError {
+    /// Arrays and objects nest more than 512 deep.
+    TooDeep
+    /// An object with a `constructor` key, which Yjs refuses to take as content.
+    ConstructorKey
+    /// Undefined or a bigint as a value of an array, which Yjs's arrays do not take.
+    NotInArray
+    /// An integer that a number cannot hold exactly.
+    UnsafeInteger
+}
+
+/// How deep arrays and objects may nest.
+const MAX_DEPTH: u64 = 512
+/// The largest integer below which every integer is a number.
+const MAX_SAFE: u64 = 0x20_0000_0000_0000
+
+/// A number, with any NaN as JavaScript's.
+pub fn Value.number(x: f64) -> y.Value {
+    if std.f64.is_nan(x) {
+        .Number(std.f64.from_bits(0x7ff8_0000_0000_0000))
+    } else {
+        .Number(x)
+    }
+}
+
+pub fn Value.from_u64(n: u64) -> y.Value fails { y.ValueError } {
+    if n > MAX_SAFE {
+        fail .UnsafeInteger
+    }
+    .Number(n.to_f64())
+}
+
+pub fn Value.from_i64(n: i64) -> y.Value fails { y.ValueError } {
+    let limit = MAX_SAFE.to_i64()
+    if n > limit || n < -limit {
+        fail .UnsafeInteger
+    }
+    .Number(n.to_f64())
+}
+
+/// The bits of a number.
+pub fn Value.number_bits(v: y.Value) -> Option<u64> {
+    match v {
+        .Number(x) => .Some(x.to_bits()),
+        _ => .None,
+    }
+}
+
+/// One property of an object.
+@derive(Eq)
+pub struct Field {
+    pub key: str
+    pub value: y.Value
+}
+
+/// A JavaScript plain object. Keys that are array indices (`0` to `4294967294`) come first, in
+/// numeric order, and the rest follow in the order they were first set.
+pub struct Object {
+    /// In the order first set.
+    priv fields: Vec<y.Field>
+    /// Position in `fields` by key: keys are peer data.
+    priv at: std.BTreeMap<str, u64>
+    /// Position in `fields` of each index key, by its number.
+    priv indices: std.BTreeMap<u64, u64>
+}
+
+pub fn Object.new() -> y.Object {
+    y.Object { fields: [], at: std.BTreeMap.new(), indices: std.BTreeMap.new() }
+}
+
+/// Sets a property. A key already there keeps its place.
+pub fn Object.set(mut o: y.Object, key: str, move value: y.Value) {
+    if o.at.get_cloned(key) is .Some(position) {
+        o.fields[position].value = value
+        return
+    }
+    let position = o.fields.len()
+    if array_index(key) is .Some(index) {
+        o.indices.insert(index, position)
+    }
+    o.at.insert(key.clone(), position)
+    o.fields.push(y.Field { key: key.clone(), value })
+}
+
+pub fn Object.get(o: y.Object, key: str) -> Option<y.Value> {
+    match o.at.get_cloned(key) {
+        .Some(position) => .Some(o.fields[position].value.clone()),
+        .None => .None,
+    }
+}
+
+pub fn Object.contains(o: y.Object, key: str) -> bool {
+    o.at.contains(key)
+}
+
+pub fn Object.len(o: y.Object) -> u64 {
+    o.fields.len()
+}
+
+/// The keys in property order.
+pub fn Object.keys(o: y.Object) -> Vec<str> {
+    let keys: Vec<str> = []
+    for position in property_order(o) {
+        keys.push(o.fields[position].key.clone())
+    }
+    keys
+}
+
+/// Equal when both hold equal values under the same keys, whatever order they were set in.
+impl std.Eq for y.Object {
+    fn eq(a: y.Object, b: y.Object) -> bool {
+        if a.fields.len() != b.fields.len() {
+            return false
+        }
+        for field in a.fields {
+            let .Some(position) = b.at.get_cloned(field.key) else { return false }
+            if b.fields[position].value != field.value {
+                return false
+            }
+        }
+        true
+    }
+}
+
+priv fn field_at(o: y.Object, position: u64) -> view y.Field {
+    let .Some(field) = o.fields.get_view(position) else { assert false }
+    field
+}
+
+/// Where each property is in `fields`, in property order.
+priv fn property_order(o: y.Object) -> Vec<u64> {
+    let order: Vec<u64> = []
+    o.indices.for_each({ _, position => order.push(position) })
+    for position in 0..o.fields.len() {
+        if array_index(o.fields[position].key).is_none() {
+            order.push(position)
+        }
+    }
+    order
+}
+
+/// The number `key` is the canonical text of, if it is an array index.
+priv fn array_index(key: str) -> Option<u64> {
+    let len = key.len()
+    if len == 0 || len > 10 || (len > 1 && key.byte(0) == '0') {
+        return .None
+    }
+    let n: u64 = 0
+    for i in 0..len {
+        let digit = key.byte(i)
+        if digit < '0' || digit > '9' {
+            return .None
+        }
+        n = n * 10 + (digit - '0').to_u64()
+    }
+    if n < 0xffff_ffff { .Some(n) } else { .None }
+}
+
+/// Fails if arrays and objects nest more than `left` deep. It recurses no deeper than that.
+priv fn check_depth(value: y.Value, left: u64) fails { y.ValueError } {
+    match value {
+        .Array(items) => {
+            if left == 0 {
+                fail .TooDeep
+            }
+            for item in items {
+                check_depth(item, left - 1)?
+            }
+        }
+        .Object(o) => {
+            if left == 0 {
+                fail .TooDeep
+            }
+            for field in o.fields {
+                check_depth(field.value, left - 1)?
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Whether a shared type takes `value` as content. Yjs picks the content by `value.constructor`, so
+/// a property of that name makes it throw.
+priv fn check_content(value: y.Value) fails { y.ValueError } {
+    if value is .Object(o) {
+        if o.contains("constructor") {
+            fail .ConstructorKey
+        }
+    }
+    check_depth(value, MAX_DEPTH)?
 }

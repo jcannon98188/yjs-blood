@@ -32,6 +32,15 @@ test('setting and deleting map keys matches Yjs on every target, saved and gener
   }
 })
 
+test('every kind of value, the JSON steps and clear match Yjs on every target', () => {
+  const script = fileURLToPath(new URL('../scripts/every-value.json', import.meta.url))
+  const run = spawnSync(process.execPath, [driver, script], { encoding: 'utf8' })
+  assert.equal(run.status, 0, run.stdout + run.stderr)
+  for (const target of ['native', 'wasm32-wasip1', 'wasm32-unknown-unknown']) {
+    assert.match(run.stdout, new RegExp(`^every-value on ${target}: match$`, 'm'))
+  }
+})
+
 test('array operations match Yjs on every target', () => {
   const run = spawnSync(process.execPath, [driver], { encoding: 'utf8' })
   assert.equal(run.status, 0, run.stdout + run.stderr)

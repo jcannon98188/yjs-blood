@@ -45,7 +45,7 @@ priv fn read_values(mut r: std.bytes.Reader) -> Vec<y.Value> fails { BadRequest 
     let count = read_u32(mut r)?
     let values: Vec<y.Value> = []
     for _ in 0..count {
-        values.push(read_plain(mut r)?)
+        values.push(plain(read_value(mut r)?))
     }
     values
 }
@@ -54,17 +54,24 @@ priv fn apply_array(mut tx: y.Txn, operation: ArrayOperation) fails { ScriptFail
     match operation {
         .Insert { array, index, values } => {
             let handle = array_in(mut tx, array)?
-            handle.insert(mut tx, index, values.clone()) catch {
-                y.LengthExceeded {} => fail ScriptFailed {}
+            let written: Option<()> = try handle.insert(mut tx, index, values.clone())
+            if written.is_none() {
+                fail ScriptFailed {}
             }
         }
         .Push { array, values } => {
             let handle = array_in(mut tx, array)?
-            handle.push(mut tx, values.clone())
+            let written: Option<()> = try handle.push(mut tx, values.clone())
+            if written.is_none() {
+                fail ScriptFailed {}
+            }
         }
         .Unshift { array, values } => {
             let handle = array_in(mut tx, array)?
-            handle.unshift(mut tx, values.clone())
+            let written: Option<()> = try handle.unshift(mut tx, values.clone())
+            if written.is_none() {
+                fail ScriptFailed {}
+            }
         }
         .Delete { array, index, length } => {
             let handle = array_in(mut tx, array)?

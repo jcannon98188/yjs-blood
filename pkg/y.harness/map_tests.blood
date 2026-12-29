@@ -49,14 +49,72 @@ test "a transaction nested deeper than the protocol allows is refused" {
     assert answered.is_err()
 }
 
-test "a value that is not yet plain data is refused" {
+test "a value of any kind comes back as it was set, until the map is cleared" {
+    let request: Vec<u8> = [
+        1, 5, 0, 0, 0,
+        1, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        6, 0, 0, 0, 0,
+        1, 0, 0, 0,
+        1, 1, 0, 0, 0, 0x6D, 0, 1, 0, 0, 0, 0x6B, 0, // m.set("k", -2n)
+        5, 0xFE, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+        7, 0, 0, 0, 0, 1, 0, 0, 0, 0x6D, 0, 1, 0, 0, 0, 0x6B, 0, // m.get("k")
+        6, 0, 0, 0, 0,
+        1, 0, 0, 0,
+        5, 1, 0, 0, 0, 0x6D, 0, // m.clear()
+        9, 0, 0, 0, 0, 1, 0, 0, 0, 0x6D, 0, // m.size
+    ]
+    let response = run(request)?
+    let got: [u8] = [2, 5, 0xFE, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]
+    let size: [u8] = [2, 4, 0, 0, 0, 0, 0, 0, 0, 0]
+    let all = response.view_of()
+    assert all[all.len() - size.len()..all.len()] == size
+    let found = false
+    for i in 0..all.len() - got.len() {
+        found = found || all[i..i + got.len()] == got
+    }
+    assert found
+}
+
+test "a value the document cannot hold fails the body, as a fail operation does" {
     let request: Vec<u8> = [
         1, 2, 0, 0, 0,
         1, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
         6, 0, 0, 0, 0,
         1, 0, 0, 0,
-        1, 1, 0, 0, 0, 0x6D, 0, 1, 0, 0, 0, 0x6B, 0, 0, // m.set("k", undefined)
+        1, 1, 0, 0, 0, 0x6D, 0, 1, 0, 0, 0, 0x6B, 0, // m.set("k", { constructor: null })
+        9, 1, 0, 0, 0, 11, 0, 0, 0,
+        0x63, 0, 0x6F, 0, 0x6E, 0, 0x73, 0, 0x74, 0, 0x72, 0, 0x75, 0, 0x63, 0, 0x74, 0, 0x6F, 0, 0x72, 0, 1,
     ]
-    let answered = try run(request)
-    assert answered.is_err()
+    let response = run(request)?
+    assert response.view_of() == [1, 2, 0, 0, 0, 0, 2, 8, 1, 0, 0, 0, 1]
+}
+
+test "a value nested deeper than the protocol reads is refused" {
+    let request = std.bytes.Bytes.new()
+    request.push_bytes([1, 1, 0, 0, 0, 4])
+    for _ in 0..100_000 {
+        request.push_bytes([8, 1, 0, 0, 0]) // an array of one
+    }
+    request.push_byte(1)
+    assert (try run(request.view_of())).is_err()
+}
+
+test "JSON steps answer the text or the value, and false when refused" {
+    let request: Vec<u8> = [
+        1, 4, 0, 0, 0,
+        11, 8, 1, 0, 0, 0, 0, // toJson([undefined])
+        11, 5, 1, 0, 0, 0, 0, 0, 0, 0, // toJson(1n)
+        12, 3, 0, 0, 0, 0x5B, 0, 0x31, 0, 0x5D, 0, // parseJson("[1]")
+        12, 1, 0, 0, 0, 0x5B, 0, // parseJson("[")
+    ]
+    let response = run(request)?
+    assert response.view_of() == [
+        1, 4, 0, 0, 0,
+        2, 6, 6, 0, 0, 0, 0x5B, 0, 0x6E, 0, 0x75, 0, 0x6C, 0, 0x6C, 0, 0x5D, 0,
+        2, 2,
+        2, 8, 2, 0, 0, 0,
+        8, 1, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0xF0, 0x3F,
+        6, 3, 0, 0, 0, 0x5B, 0, 0x31, 0, 0x5D, 0,
+        2, 2,
+    ]
 }
