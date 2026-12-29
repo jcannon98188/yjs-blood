@@ -29,12 +29,13 @@ const ARRAY_LEN: u8 = 17 // doc:u32, array:string
 const ARRAY_SLICE: u8 = 18 // doc:u32, array:string, start:u64, end:u64 (the bits of an i64)
 const ARRAY_TO_VEC: u8 = 19 // doc:u32, array:string
 const ARRAY_TO_VALUE: u8 = 20 // doc:u32, array:string
+const REDELIVER: u8 = 21 // to:u32, at:u32
 const TEXT_LEN: u8 = 32 // doc:u32, text:string
 const TEXT_TO_STRING: u8 = 33 // doc:u32, text:string
 const TEXT_BYTE_OFFSET: u8 = 34 // doc:u32, text:string, index:u64
 const TEXT_UTF16_INDEX: u8 = 35 // doc:u32, text:string, byte:u64
 const NESTED_READ: u8 = 36 // doc:u32, place (see nested_steps.blood)
-const APPLY: u8 = 21 // doc:u32, len:u32, u8* (see peer_steps.blood)
+const APPLY: u8 = 22 // doc:u32, len:u32, u8* (see peer_steps.blood)
 
 // A result is a kind and its payload.
 const NOTHING: u8 = 0
@@ -112,6 +113,8 @@ priv fn step(
         push_value_result(mut response, deliver_step(mut r, mut docs, filters, mut peers)?)
     } else if op == APPLY {
         push_value_result(mut response, bytes_step(mut r, mut docs, filters)?)
+    } else if op == REDELIVER {
+        push_value_result(mut response, redeliver_step(mut r, mut docs, filters, peers)?)
     } else if op == SYNC {
         push_value_result(mut response, sync_step(mut r, mut docs, filters)?)
     } else if op == MAP_GET {

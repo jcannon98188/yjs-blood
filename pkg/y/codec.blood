@@ -1,0 +1,322 @@
+// The two update formats. Everything that reads or writes an update goes through these methods, so
+// this file is where v1 and v2 differ. Ported from yjs 13.6.33, `utils/UpdateEncoder.js` and
+// `utils/UpdateDecoder.js` (MIT, (c) Kevin Jahns and contributors).
+namespace y
+
+/// What an update is written through. v1 writes everything to `rest`; v2 sorts most of it into
+/// columns.
+struct UpdateEncoder {
+    v2: bool
+    rest: lib0.Encoder
+    client: lib0.UintOptRleEncoder
+    left_clock: lib0.IntDiffOptRleEncoder
+    right_clock: lib0.IntDiffOptRleEncoder
+    info: lib0.RleEncoder
+    string: lib0.StringEncoder
+    parent_info: lib0.RleEncoder
+    type_ref: lib0.UintOptRleEncoder
+    len: lib0.UintOptRleEncoder
+    /// v2 writes a delete set's clocks as differences.
+    ds_clock: u64
+}
+
+priv fn update_encoder(v2: bool) -> UpdateEncoder {
+    UpdateEncoder {
+        v2,
+        rest: lib0.Encoder.new(),
+        client: lib0.UintOptRleEncoder.new(),
+        left_clock: lib0.IntDiffOptRleEncoder.new(),
+        right_clock: lib0.IntDiffOptRleEncoder.new(),
+        info: lib0.RleEncoder.new(),
+        string: lib0.StringEncoder.new(),
+        parent_info: lib0.RleEncoder.new(),
+        type_ref: lib0.UintOptRleEncoder.new(),
+        len: lib0.UintOptRleEncoder.new(),
+        ds_clock: 0,
+    }
+}
+
+fn UpdateEncoder.write_count(mut e: UpdateEncoder, n: u64) {
+    e.rest.write_var_uint(n)
+}
+
+fn UpdateEncoder.write_client(mut e: UpdateEncoder, client: u64) {
+    if e.v2 {
+        e.client.write(client)
+    } else {
+        e.rest.write_var_uint(client)
+    }
+}
+
+/// The clock a client's block starts at.
+fn UpdateEncoder.write_clock(mut e: UpdateEncoder, clock: u64) {
+    e.rest.write_var_uint(clock)
+}
+
+fn UpdateEncoder.write_info(mut e: UpdateEncoder, info: u8) {
+    if e.v2 {
+        e.info.write(info)
+    } else {
+        e.rest.write_u8(info)
+    }
+}
+
+fn UpdateEncoder.write_left_id(mut e: UpdateEncoder, id: Id) {
+    if e.v2 {
+        e.client.write(id.client)
+        e.left_clock.write(id.clock)
+    } else {
+        e.rest.write_var_uint(id.client)
+        e.rest.write_var_uint(id.clock)
+    }
+}
+
+fn UpdateEncoder.write_right_id(mut e: UpdateEncoder, id: Id) {
+    if e.v2 {
+        e.client.write(id.client)
+        e.right_clock.write(id.clock)
+    } else {
+        e.rest.write_var_uint(id.client)
+        e.rest.write_var_uint(id.clock)
+    }
+}
+
+/// The parent is a root, named by the string that follows.
+fn UpdateEncoder.write_root_parent(mut e: UpdateEncoder, name: str) {
+    if e.v2 {
+        e.parent_info.write(1)
+    } else {
+        e.rest.write_var_uint(1)
+    }
+    e.write_string(name)
+}
+
+/// The parent is a nested type, named by the ID of the item that holds it.
+fn UpdateEncoder.write_nested_parent(mut e: UpdateEncoder, id: Id) {
+    if e.v2 {
+        e.parent_info.write(0)
+    } else {
+        e.rest.write_var_uint(0)
+    }
+    e.write_left_id(id)
+}
+
+fn UpdateEncoder.write_type(mut e: UpdateEncoder, kind: TypeKind) {
+    let type_ref = match kind {
+        .Array => ARRAY_TYPE,
+        .Map => MAP_TYPE,
+        .Text => TEXT_TYPE,
+        .Unfetched => assert false,
+    }
+    if e.v2 {
+        e.type_ref.write(type_ref)
+    } else {
+        e.rest.write_var_uint(type_ref)
+    }
+}
+
+fn UpdateEncoder.write_string(mut e: UpdateEncoder, s: str) {
+    if e.v2 {
+        e.string.write(s)
+    } else {
+        e.rest.write_var_string(s)
+    }
+}
+
+fn UpdateEncoder.write_len(mut e: UpdateEncoder, len: u64) {
+    if e.v2 {
+        e.len.write(len)
+    } else {
+        e.rest.write_var_uint(len)
+    }
+}
+
+fn UpdateEncoder.write_binary(mut e: UpdateEncoder, bytes: Vec<u8>) {
+    e.rest.write_var_bytes(bytes.view_of())
+}
+
+/// A client's ranges follow in the delete set.
+fn UpdateEncoder.write_ds_client(mut e: UpdateEncoder, client: u64) {
+    e.ds_clock = 0
+    e.rest.write_var_uint(client)
+}
+
+fn UpdateEncoder.write_ds_clock(mut e: UpdateEncoder, clock: u64) {
+    if !e.v2 {
+        e.rest.write_var_uint(clock)
+    } else if clock >= e.ds_clock {
+        e.rest.write_var_uint(clock - e.ds_clock)
+        e.ds_clock = clock
+    } else {
+        // Ranges out of order: lib0 writes a negative number as its low seven bits.
+        e.rest.write_u8(((128 - (e.ds_clock - clock) % 128) % 128).to_u8())
+        e.ds_clock = clock
+    }
+}
+
+/// v2 cannot write a range of no units.
+fn UpdateEncoder.write_ds_len(mut e: UpdateEncoder, len: u64) {
+    if !e.v2 {
+        e.rest.write_var_uint(len)
+        return
+    }
+    assert len > 0
+    e.rest.write_var_uint(len - 1)
+    e.ds_clock += len
+}
+
+fn UpdateEncoder.into_bytes(move e: UpdateEncoder) -> Vec<u8> {
+    let all = e
+    let rest = std.mem.replace(mut all.rest, lib0.Encoder.new()).into_bytes()
+    if !all.v2 {
+        return rest
+    }
+    let out = lib0.Encoder.new()
+    // A feature flag.
+    out.write_var_uint(0)
+    // Key clocks: only formats have keys, and none are held yet.
+    out.write_var_uint(0)
+    let client = std.mem.replace(mut all.client, lib0.UintOptRleEncoder.new()).into_bytes()
+    out.write_var_bytes(client.view_of())
+    let left = std.mem.replace(mut all.left_clock, lib0.IntDiffOptRleEncoder.new()).into_bytes()
+    out.write_var_bytes(left.view_of())
+    let right = std.mem.replace(mut all.right_clock, lib0.IntDiffOptRleEncoder.new()).into_bytes()
+    out.write_var_bytes(right.view_of())
+    let info = std.mem.replace(mut all.info, lib0.RleEncoder.new()).into_bytes()
+    out.write_var_bytes(info.view_of())
+    let string = std.mem.replace(mut all.string, lib0.StringEncoder.new()).into_bytes()
+    out.write_var_bytes(string.view_of())
+    let parent_info = std.mem.replace(mut all.parent_info, lib0.RleEncoder.new()).into_bytes()
+    out.write_var_bytes(parent_info.view_of())
+    let type_ref = std.mem.replace(mut all.type_ref, lib0.UintOptRleEncoder.new()).into_bytes()
+    out.write_var_bytes(type_ref.view_of())
+    let len = std.mem.replace(mut all.len, lib0.UintOptRleEncoder.new()).into_bytes()
+    out.write_var_bytes(len.view_of())
+    for byte in rest {
+        out.write_u8(byte)
+    }
+    out.into_bytes()
+}
+
+/// What an update is read through, together with the reader of its `rest`.
+struct UpdateDecoder {
+    v2: bool
+    client: lib0.UintOptRleDecoder
+    left_clock: lib0.IntDiffOptRleDecoder
+    right_clock: lib0.IntDiffOptRleDecoder
+    info: lib0.RleDecoder
+    string: lib0.StringDecoder
+    parent_info: lib0.RleDecoder
+    type_ref: lib0.UintOptRleDecoder
+    len: lib0.UintOptRleDecoder
+    ds_clock: u64
+}
+
+priv fn decoder_v1() -> UpdateDecoder fails { lib0.Malformed } {
+    let empty: [u8; 1] = [0]
+    UpdateDecoder {
+        v2: false,
+        client: lib0.UintOptRleDecoder.new([]),
+        left_clock: lib0.IntDiffOptRleDecoder.new([]),
+        right_clock: lib0.IntDiffOptRleDecoder.new([]),
+        info: lib0.RleDecoder.new([]),
+        string: lib0.StringDecoder.new(copy_of(empty[0..1]))?,
+        parent_info: lib0.RleDecoder.new([]),
+        type_ref: lib0.UintOptRleDecoder.new([]),
+        len: lib0.UintOptRleDecoder.new([]),
+        ds_clock: 0,
+    }
+}
+
+priv fn copy_of(bytes: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for byte in bytes {
+        out.push(byte)
+    }
+    out
+}
+
+/// Takes the columns off the front of `r`, which is left at the rest.
+priv fn decoder_v2(mut r: std.bytes.Reader) -> UpdateDecoder fails { lib0.Malformed } {
+    let _feature_flag = lib0.read_var_uint(mut r)?
+    let _key_clocks = lib0.read_var_bytes(mut r)?
+    let client = lib0.UintOptRleDecoder.new(lib0.read_var_bytes(mut r)?)
+    let left_clock = lib0.IntDiffOptRleDecoder.new(lib0.read_var_bytes(mut r)?)
+    let right_clock = lib0.IntDiffOptRleDecoder.new(lib0.read_var_bytes(mut r)?)
+    let info = lib0.RleDecoder.new(lib0.read_var_bytes(mut r)?)
+    let string = lib0.StringDecoder.new(lib0.read_var_bytes(mut r)?)?
+    let parent_info = lib0.RleDecoder.new(lib0.read_var_bytes(mut r)?)
+    let type_ref = lib0.UintOptRleDecoder.new(lib0.read_var_bytes(mut r)?)
+    let len = lib0.UintOptRleDecoder.new(lib0.read_var_bytes(mut r)?)
+    UpdateDecoder { v2: true, client, left_clock, right_clock, info, string, parent_info, type_ref, len, ds_clock: 0 }
+}
+
+fn UpdateDecoder.read_client(mut d: UpdateDecoder, mut r: std.bytes.Reader) -> u64 fails { lib0.Malformed } {
+    if d.v2 { d.client.read()? } else { lib0.read_var_uint(mut r)? }
+}
+
+fn UpdateDecoder.read_info(mut d: UpdateDecoder, mut r: std.bytes.Reader) -> u8 fails { lib0.Malformed } {
+    if d.v2 { d.info.read()? } else { lib0.read_u8(mut r)? }
+}
+
+fn UpdateDecoder.read_left_id(mut d: UpdateDecoder, mut r: std.bytes.Reader) -> Id fails { lib0.Malformed } {
+    let client = d.read_client(mut r)?
+    let clock = if d.v2 { d.left_clock.read()? } else { lib0.read_var_uint(mut r)? }
+    Id { client, clock }
+}
+
+fn UpdateDecoder.read_right_id(mut d: UpdateDecoder, mut r: std.bytes.Reader) -> Id fails { lib0.Malformed } {
+    let client = d.read_client(mut r)?
+    let clock = if d.v2 { d.right_clock.read()? } else { lib0.read_var_uint(mut r)? }
+    Id { client, clock }
+}
+
+/// Whether the parent is a root, whose name follows.
+fn UpdateDecoder.read_parent_info(mut d: UpdateDecoder, mut r: std.bytes.Reader) -> bool fails { lib0.Malformed } {
+    if d.v2 { d.parent_info.read()? == 1 } else { lib0.read_var_uint(mut r)? == 1 }
+}
+
+fn UpdateDecoder.read_type_ref(mut d: UpdateDecoder, mut r: std.bytes.Reader) -> u64 fails { lib0.Malformed } {
+    if d.v2 { d.type_ref.read()? } else { lib0.read_var_uint(mut r)? }
+}
+
+fn UpdateDecoder.read_string(mut d: UpdateDecoder, mut r: std.bytes.Reader) -> str fails { lib0.Malformed } {
+    if d.v2 { d.string.read()? } else { lib0.read_var_string(mut r)? }
+}
+
+fn UpdateDecoder.read_len(mut d: UpdateDecoder, mut r: std.bytes.Reader) -> u64 fails { lib0.Malformed } {
+    if d.v2 { d.len.read()? } else { lib0.read_var_uint(mut r)? }
+}
+
+/// A client's ranges follow in the delete set.
+fn UpdateDecoder.read_ds_client(mut d: UpdateDecoder, mut r: std.bytes.Reader) -> u64 fails { lib0.Malformed } {
+    d.ds_clock = 0
+    lib0.read_var_uint(mut r)?
+}
+
+fn UpdateDecoder.read_ds_clock(mut d: UpdateDecoder, mut r: std.bytes.Reader) -> u64 fails { lib0.Malformed } {
+    let n = lib0.read_var_uint(mut r)?
+    if !d.v2 {
+        return n
+    }
+    d.ds_clock = checked_sum(d.ds_clock, n)?
+    d.ds_clock
+}
+
+fn UpdateDecoder.read_ds_len(mut d: UpdateDecoder, mut r: std.bytes.Reader) -> u64 fails { lib0.Malformed } {
+    let n = lib0.read_var_uint(mut r)?
+    if !d.v2 {
+        return n
+    }
+    // At most 2^53, so this cannot overflow.
+    d.ds_clock = checked_sum(d.ds_clock, n + 1)?
+    n + 1
+}
+
+/// The sum of two numbers of at most 2^53, if it is at most 2^53 - 1.
+priv fn checked_sum(a: u64, b: u64) -> u64 fails { lib0.Malformed } {
+    if a + b > MAX_SAFE {
+        fail lib0.Malformed {}
+    }
+    a + b
+}

@@ -101,6 +101,18 @@ for (const target of TARGETS) {
       agrees(peers())
     })
 
+    // The port never fetches the root of such a copy, so Yjs must not either.
+    test('a copy that becomes a failed body leaves the root it would copy unfetched', () => {
+      agrees([
+        { op: 'newDoc', clientID: 5 },
+        { op: 'newDoc', clientID: 7 },
+        { op: 'transact', doc: 0, ops: [{ op: 'pushType', array: 'x', type: 'map' }] },
+        { op: 'sync', from: 0, to: 1 },
+        { op: 'transact', doc: 0, ops: [{ op: 'pushCopy', array: 'y', from: { doc: 1, kind: 'text', root: 'x' } }] },
+        { op: 'arrayToVec', doc: 1, array: 'x' },
+      ])
+    })
+
     test('a chain of types from a peer is deleted as Yjs deletes it', () => {
       agrees(deleteChain(1000))
     })

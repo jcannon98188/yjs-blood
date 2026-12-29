@@ -1,0 +1,284 @@
+// The run-length coders that the columns of the v2 format use, from lib0 0.2.121 `encoding.js` and
+// `decoding.js` (MIT, (c) Kevin Jahns). Every decoder fails rather than read past the end.
+namespace lib0
+
+/// Bytes, each followed by how often it repeats. The last run's count is left out: it repeats for
+/// as long as it is read.
+pub struct RleEncoder {
+    priv out: lib0.Encoder
+    priv last: u8
+    priv count: u64
+}
+
+pub fn RleEncoder.new() -> RleEncoder {
+    RleEncoder { out: lib0.Encoder.new(), last: 0, count: 0 }
+}
+
+pub fn RleEncoder.write(mut e: RleEncoder, value: u8) {
+    if e.count > 0 && e.last == value {
+        e.count += 1
+        return
+    }
+    if e.count > 0 {
+        e.out.write_var_uint(e.count - 1)
+    }
+    e.count = 1
+    e.out.write_u8(value)
+    e.last = value
+}
+
+pub fn RleEncoder.into_bytes(move e: RleEncoder) -> Vec<u8> {
+    e.out.into_bytes()
+}
+
+/// Unsigned integers; a negated one is followed by how often it repeats.
+pub struct UintOptRleEncoder {
+    priv out: lib0.Encoder
+    priv last: u64
+    priv count: u64
+}
+
+pub fn UintOptRleEncoder.new() -> UintOptRleEncoder {
+    UintOptRleEncoder { out: lib0.Encoder.new(), last: 0, count: 0 }
+}
+
+pub fn UintOptRleEncoder.write(mut e: UintOptRleEncoder, value: u64) {
+    if e.last == value {
+        e.count += 1
+        return
+    }
+    e.flush()
+    e.count = 1
+    e.last = value
+}
+
+priv fn UintOptRleEncoder.flush(mut e: UintOptRleEncoder) {
+    if e.count > 0 {
+        // 0 is negated too, to `-0`.
+        e.out.write_var_int(e.count > 1, e.last)
+        if e.count > 1 {
+            e.out.write_var_uint(e.count - 2)
+        }
+    }
+}
+
+pub fn UintOptRleEncoder.into_bytes(move e: UintOptRleEncoder) -> Vec<u8> {
+    let last = e
+    last.flush()
+    last.out.into_bytes()
+}
+
+/// Unsigned integers as the difference to the one before; the low bit of the difference says that a
+/// count follows of how often it repeats.
+pub struct IntDiffOptRleEncoder {
+    priv out: lib0.Encoder
+    priv last: u64
+    priv diff: i64
+    priv count: u64
+}
+
+pub fn IntDiffOptRleEncoder.new() -> IntDiffOptRleEncoder {
+    IntDiffOptRleEncoder { out: lib0.Encoder.new(), last: 0, diff: 0, count: 0 }
+}
+
+/// `value` is at most 2^53 - 1.
+pub fn IntDiffOptRleEncoder.write(mut e: IntDiffOptRleEncoder, value: u64) {
+    let diff = value.to_i64() - e.last.to_i64()
+    e.last = value
+    if e.diff == diff {
+        e.count += 1
+        return
+    }
+    e.flush()
+    e.count = 1
+    e.diff = diff
+}
+
+priv fn IntDiffOptRleEncoder.flush(mut e: IntDiffOptRleEncoder) {
+    if e.count > 0 {
+        let coded = e.diff * 2 + (if e.count == 1 { 0 } else { 1 })
+        let magnitude = if coded < 0 { (0 - coded).to_u64() } else { coded.to_u64() }
+        e.out.write_var_int(coded < 0, magnitude)
+        if e.count > 1 {
+            e.out.write_var_uint(e.count - 2)
+        }
+    }
+}
+
+pub fn IntDiffOptRleEncoder.into_bytes(move e: IntDiffOptRleEncoder) -> Vec<u8> {
+    let last = e
+    last.flush()
+    last.out.into_bytes()
+}
+
+/// Strings joined into one, then their lengths in UTF-16 units.
+pub struct StringEncoder {
+    priv joined: str
+    priv lens: lib0.UintOptRleEncoder
+}
+
+pub fn StringEncoder.new() -> StringEncoder {
+    StringEncoder { joined: "", lens: lib0.UintOptRleEncoder.new() }
+}
+
+pub fn StringEncoder.write(mut e: StringEncoder, s: str) {
+    e.joined.push(s)
+    let units: u64 = 0
+    for c in s.chars() {
+        units += if c >= 0x10000 { 2 } else { 1 }
+    }
+    e.lens.write(units)
+}
+
+pub fn StringEncoder.into_bytes(move e: StringEncoder) -> Vec<u8> {
+    let all = e
+    let out = lib0.Encoder.new()
+    out.write_var_string(all.joined)
+    for byte in std.mem.replace(mut all.lens, lib0.UintOptRleEncoder.new()).into_bytes() {
+        out.write_u8(byte)
+    }
+    out.into_bytes()
+}
+
+/// Bytes being read, and how far.
+struct Column {
+    bytes: Vec<u8>
+    pos: u64
+}
+
+priv fn column(move bytes: Vec<u8>) -> Column {
+    Column { bytes, pos: 0 }
+}
+
+priv fn Column.byte(mut c: Column) -> u8 fails { lib0.Malformed } {
+    if c.pos >= c.bytes.len() {
+        fail lib0.Malformed {}
+    }
+    let byte = c.bytes[c.pos]
+    c.pos += 1
+    byte
+}
+
+priv fn Column.var_uint(mut c: Column) -> u64 fails { lib0.Malformed } {
+    let r = std.bytes.Reader.new(c.bytes.view_of())
+    let _read = r.take(c.pos)
+    let n = lib0.read_var_uint(mut r)?
+    c.pos = r.pos()
+    n
+}
+
+priv fn Column.var_int(mut c: Column) -> (bool, u64) fails { lib0.Malformed } {
+    let r = std.bytes.Reader.new(c.bytes.view_of())
+    let _read = r.take(c.pos)
+    let n = lib0.read_var_int(mut r)?
+    c.pos = r.pos()
+    n
+}
+
+pub struct RleDecoder {
+    priv column: Column
+    priv value: u8
+    /// How often `value` is still to be read.
+    priv left: u64
+}
+
+pub fn RleDecoder.new(move bytes: Vec<u8>) -> RleDecoder {
+    RleDecoder { column: column(move bytes), value: 0, left: 0 }
+}
+
+pub fn RleDecoder.read(mut d: RleDecoder) -> u8 fails { lib0.Malformed } {
+    if d.left == 0 {
+        d.value = d.column.byte()?
+        d.left = if d.column.pos < d.column.bytes.len() { d.column.var_uint()? + 1 } else { std.u64.MAX }
+    }
+    d.left -= 1
+    d.value
+}
+
+pub struct UintOptRleDecoder {
+    priv column: Column
+    priv value: u64
+    priv left: u64
+}
+
+pub fn UintOptRleDecoder.new(move bytes: Vec<u8>) -> UintOptRleDecoder {
+    UintOptRleDecoder { column: column(move bytes), value: 0, left: 0 }
+}
+
+pub fn UintOptRleDecoder.read(mut d: UintOptRleDecoder) -> u64 fails { lib0.Malformed } {
+    if d.left == 0 {
+        let (repeats, value) = d.column.var_int()?
+        d.value = value
+        d.left = if repeats { d.column.var_uint()? + 2 } else { 1 }
+    }
+    d.left -= 1
+    d.value
+}
+
+pub struct IntDiffOptRleDecoder {
+    priv column: Column
+    priv value: i64
+    priv diff: i64
+    priv left: u64
+}
+
+pub fn IntDiffOptRleDecoder.new(move bytes: Vec<u8>) -> IntDiffOptRleDecoder {
+    IntDiffOptRleDecoder { column: column(move bytes), value: 0, diff: 0, left: 0 }
+}
+
+/// A value below 0 or above 2^53 - 1 fails.
+pub fn IntDiffOptRleDecoder.read(mut d: IntDiffOptRleDecoder) -> u64 fails { lib0.Malformed } {
+    if d.left == 0 {
+        let (negative, magnitude) = d.column.var_int()?
+        let odd = magnitude & 1 == 1
+        let coded = if negative { 0 - magnitude.to_i64() } else { magnitude.to_i64() }
+        // Rounds down, as `Math.floor` does.
+        d.diff = coded >> 1
+        d.left = if odd { d.column.var_uint()? + 2 } else { 1 }
+    }
+    d.left -= 1
+    let value = d.value + d.diff
+    if value < 0 || value.to_u64() > MAX_SAFE_INTEGER {
+        fail lib0.Malformed {}
+    }
+    d.value = value
+    value.to_u64()
+}
+
+pub struct StringDecoder {
+    priv lens: lib0.UintOptRleDecoder
+    priv joined: str
+    /// The byte the next string starts at.
+    priv pos: u64
+}
+
+pub fn StringDecoder.new(move bytes: Vec<u8>) -> StringDecoder fails { lib0.Malformed } {
+    let r = std.bytes.Reader.new(bytes.view_of())
+    let joined = lib0.read_var_string(mut r)?
+    let rest: Vec<u8> = []
+    for i in r.pos()..bytes.len() {
+        rest.push(bytes[i])
+    }
+    StringDecoder { lens: lib0.UintOptRleDecoder.new(move rest), joined, pos: 0 }
+}
+
+/// Past the end the string is cut short, as `slice` does. A length that ends inside a surrogate
+/// pair fails, where JavaScript keeps half a pair.
+pub fn StringDecoder.read(mut d: StringDecoder) -> str fails { lib0.Malformed } {
+    let units = d.lens.read()?
+    let end = d.pos
+    let taken: u64 = 0
+    for c in d.joined[d.pos..d.joined.len()].chars() {
+        if taken >= units {
+            break
+        }
+        taken += if c >= 0x10000 { 2 } else { 1 }
+        end += if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 }
+    }
+    if taken > units {
+        fail lib0.Malformed {}
+    }
+    let s = d.joined[d.pos..end].clone()
+    d.pos = end
+    s
+}

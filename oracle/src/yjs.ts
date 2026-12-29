@@ -222,14 +222,19 @@ function find(doc: Y.Doc, place: Place): Shared {
 }
 
 /** Whether a text anywhere in `type` holds a type. */
+function holdsTypes(text: { _start: Y.Item | null }): boolean {
+  for (let item = text._start; item !== null; item = item.right) {
+    if (!item.deleted && item.content instanceof Y.ContentType) return true
+  }
+  return false
+}
+
 function textHoldsTypes(type: Shared): boolean {
   const left = [type]
   while (left.length > 0) {
     const next = left.pop()!
     if (next instanceof Y.Text) {
-      for (let item = next._start; item !== null; item = item.right) {
-        if (!item.deleted && item.content instanceof Y.ContentType) return true
-      }
+      if (holdsTypes(next)) return true
     } else {
       for (const [, child] of children(next)) left.push(child)
     }
@@ -250,11 +255,17 @@ function clone(docs: Docs, operation: Operation & { from: Source }): Shared {
   const source = operation.from
   // Before anything can fail, as the port reads the whole operation first.
   source.doc = (source.doc ?? docs.current) % docs.all.length
-  const found = find(docs.all[source.doc], source)
-  if (textHoldsTypes(found)) {
+  const doc = docs.all[source.doc]
+  const refuse = () => {
     Object.assign(operation, { op: 'fail' })
     throw new ScriptFailed()
   }
+  // A root nobody has fetched takes its kind from the first fetch. The port never gets an operation
+  // that is turned into a failed body, so such a root is looked at without fetching it.
+  const raw = source.kind === 'text' ? doc.share.get(source.root) : undefined
+  if (raw !== undefined && raw.constructor === Y.AbstractType && holdsTypes(raw)) refuse()
+  const found = find(doc, source)
+  if (textHoldsTypes(found)) refuse()
   return found.clone() as Shared
 }
 
@@ -440,6 +451,10 @@ export function runKeeping(script: Script, docs: Y.Doc[]): Result[] {
       }
       case 'apply':
         return { kind: 'value', value: deliver(docs[step.doc], step.update) }
+      case 'redeliver': {
+        const due = log.length === 0 ? [] : [log[step.at % log.length]]
+        return { kind: 'value', value: due.flatMap((update) => deliver(docs[step.to], update)) }
+      }
       case 'sync': {
         const update = Y.encodeStateAsUpdate(docs[step.from], Y.encodeStateVector(docs[step.to]))
         return { kind: 'value', value: [update, ...deliver(docs[step.to], update)] }

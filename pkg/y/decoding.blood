@@ -1,4 +1,4 @@
-// Reading the v1 format. Ported from yjs 13.6.33, `utils/encoding.js` and `utils/UpdateDecoder.js`,
+// Reading updates. Ported from yjs 13.6.33, `utils/encoding.js` and `utils/UpdateDecoder.js`,
 // and lib0 0.2.121 `readAny` (MIT, (c) Kevin Jahns and contributors). Every byte here is peer data:
 // nothing may trap, and nothing recurses.
 namespace y
@@ -21,52 +21,74 @@ struct StructRef {
     content: Content
     /// The kind of the type a `.Type` content holds. The type is made when the struct goes in.
     holds: Option<TypeKind>
+    /// A Skip struct: a gap in its client's structs, which says nothing about them.
+    skip: bool
 }
 
-/// The structs of one client, the next one last.
+/// The structs of one client.
 struct Refs {
     client: u64
     refs: Vec<StructRef>
 }
 
-priv fn read_id(mut r: std.bytes.Reader) -> Id fails { lib0.Malformed } {
-    let client = lib0.read_var_uint(mut r)?
-    let clock = lib0.read_var_uint(mut r)?
-    Id { client, clock }
-}
-
-/// An update's structs, by client ID, lowest first. A client written twice keeps its last block.
-priv fn read_structs(mut r: std.bytes.Reader) -> std.BTreeMap<u64, Vec<StructRef>> fails { lib0.Malformed } {
-    let clients: std.BTreeMap<u64, Vec<StructRef>> = std.BTreeMap.new()
-    let blocks = lib0.read_var_uint(mut r)?
-    for _ in 0..blocks {
-        let count = lib0.read_var_uint(mut r)?
-        let client = lib0.read_var_uint(mut r)?
+/// An update's blocks of structs, as they are written: one client may have several.
+priv fn read_blocks(mut d: UpdateDecoder, mut r: std.bytes.Reader) -> Vec<Refs> fails { lib0.Malformed } {
+    let blocks: Vec<Refs> = []
+    let count = lib0.read_var_uint(mut r)?
+    for _ in 0..count {
+        let structs = lib0.read_var_uint(mut r)?
+        let client = d.read_client(mut r)?
         let clock = lib0.read_var_uint(mut r)?
         let refs: Vec<StructRef> = []
-        loop (left: u64 = count, clock: u64 = clock) {
+        loop (left: u64 = structs, clock: u64 = clock) {
             if left == 0 {
                 break
             }
-            let next = read_struct(mut r, Id { client, clock })?
+            let next = read_struct(mut d, mut r, Id { client, clock })?
             let end = clock + next.len
             refs.push(next)
             continue(left - 1, end)
         }
-        refs.reverse()
-        clients.insert(client, refs)
+        blocks.push(Refs { client, refs })
+    }
+    blocks
+}
+
+/// An update's structs, by client ID, lowest first, each client's next one last. A client written
+/// twice keeps its last block.
+priv fn read_structs(
+    mut d: UpdateDecoder,
+    mut r: std.bytes.Reader,
+) -> std.BTreeMap<u64, Vec<StructRef>> fails { lib0.Malformed } {
+    let clients: std.BTreeMap<u64, Vec<StructRef>> = std.BTreeMap.new()
+    let blocks = read_blocks(mut d, mut r)?
+    while pop_last(mut blocks) is .Some(block) {
+        let next = block
+        if clients.get_cloned(next.client).is_none() {
+            let refs = std.mem.replace(mut next.refs, [])
+            refs.reverse()
+            clients.insert(next.client, move refs)
+        }
     }
     clients
 }
 
-/// One struct. A struct of no units fails, and so does one that would end past the largest clock.
-priv fn read_struct(mut r: std.bytes.Reader, id: Id) -> StructRef fails { lib0.Malformed } {
-    let info = lib0.read_u8(mut r)?
+/// One struct.
+priv fn read_struct(mut d: UpdateDecoder, mut r: std.bytes.Reader, id: Id) -> StructRef fails { lib0.Malformed } {
+    let info = d.read_info(mut r)?
+    if info == SKIP_REF {
+        // Its length is not in v2's length column.
+        let len = lib0.read_var_uint(mut r)?
+        if id.clock + len >= MAX_SAFE {
+            fail lib0.Malformed {}
+        }
+        return gap(id, len)
+    }
     let kind = info & 0x1f
     if kind == GC_REF {
         // Nothing but a length, whatever the other bits say.
-        let len = lib0.read_var_uint(mut r)?
-        check_end(id, len)?
+        let len = d.read_len(mut r)?
+        checked_end(id.clock, len)?
         return StructRef {
             id,
             len,
@@ -77,43 +99,44 @@ priv fn read_struct(mut r: std.bytes.Reader, id: Id) -> StructRef fails { lib0.M
             sub: .None,
             content: .Gc,
             holds: .None,
+            skip: false,
         }
     }
-    let origin: Option<Id> = if info & HAS_ORIGIN != 0 { .Some(read_id(mut r)?) } else { .None }
-    let right_origin: Option<Id> = if info & HAS_RIGHT_ORIGIN != 0 { .Some(read_id(mut r)?) } else { .None }
+    let origin: Option<Id> = if info & HAS_ORIGIN != 0 { .Some(d.read_left_id(mut r)?) } else { .None }
+    let right_origin: Option<Id> = if info & HAS_RIGHT_ORIGIN != 0 { .Some(d.read_right_id(mut r)?) } else { .None }
     let parent: Option<str> = .None
     let parent_id: Option<Id> = .None
     let sub: Option<str> = .None
     if origin.is_none() && right_origin.is_none() {
-        if lib0.read_var_uint(mut r)? == 1 {
-            parent = .Some(lib0.read_var_string(mut r)?)
+        if d.read_parent_info(mut r)? {
+            parent = .Some(d.read_string(mut r)?)
         } else {
-            parent_id = .Some(read_id(mut r)?)
+            parent_id = .Some(d.read_left_id(mut r)?)
         }
         if info & HAS_SUB != 0 {
-            sub = .Some(lib0.read_var_string(mut r)?)
+            sub = .Some(d.read_string(mut r)?)
         }
     }
     let len: u64 = 1
     let content: Content = .Deleted
     let holds: Option<TypeKind> = .None
     if kind == DELETED_REF {
-        len = lib0.read_var_uint(mut r)?
+        len = d.read_len(mut r)?
     } else if kind == BINARY_REF {
         content = .Binary(lib0.read_var_bytes(mut r)?)
     } else if kind == STRING_REF {
-        let units = utf16_of(lib0.read_var_string(mut r)?)
+        let units = utf16_of(d.read_string(mut r)?)
         len = units.len()
         content = .String(move units)
     } else if kind == ANY_REF {
-        len = lib0.read_var_uint(mut r)?
+        len = d.read_len(mut r)?
         let values: Vec<y.Value> = []
         for _ in 0..len {
             values.push(read_any(mut r)?)
         }
         content = .Any(move values)
     } else if kind == TYPE_REF {
-        let type_ref = lib0.read_var_uint(mut r)?
+        let type_ref = d.read_type_ref(mut r)?
         holds = if type_ref == ARRAY_TYPE {
             .Some(.Array)
         } else if type_ref == MAP_TYPE {
@@ -128,14 +151,14 @@ priv fn read_struct(mut r: std.bytes.Reader, id: Id) -> StructRef fails { lib0.M
     } else {
         fail lib0.Malformed {}
     }
-    check_end(id, len)?
-    StructRef { id, len, origin, right_origin, parent, parent_id, sub, content, holds }
+    checked_end(id.clock, len)?
+    StructRef { id, len, origin, right_origin, parent, parent_id, sub, content, holds, skip: false }
 }
 
-/// A struct has units, and the clock after it is at most 2^53 - 1.
-priv fn check_end(id: Id, len: u64) fails { lib0.Malformed } {
-    // The clock is below 2^53, and the length is checked before it is added.
-    if len == 0 || len >= MAX_SAFE || id.clock + len >= MAX_SAFE {
+/// A struct of no units fails, and so does one that would end past the largest clock. Both are at
+/// most 2^53 - 1, so the sum cannot overflow.
+priv fn checked_end(clock: u64, len: u64) fails { lib0.Malformed } {
+    if len == 0 || clock + len >= MAX_SAFE {
         fail lib0.Malformed {}
     }
 }

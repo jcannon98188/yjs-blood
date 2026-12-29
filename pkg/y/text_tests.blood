@@ -133,7 +133,7 @@ test "writing from a clock inside a surrogate pair leaves the document alone" {
     assert t.to_str(doc) == "a😀b"
 }
 
-priv fn taken(mut doc: y.Doc, update: [u8]) fails { y.Malformed, y.Missing } {
+priv fn taken(mut doc: y.Doc, update: [u8]) fails { y.Malformed } {
     doc.apply_update(update, .{}, { _, _ => })?
 }
 

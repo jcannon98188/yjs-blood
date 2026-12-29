@@ -119,7 +119,7 @@ test "a type that loses its map entry is collected, and writes into it arrive de
     check_store(doc.store)
 }
 
-priv fn take(mut doc: y.Doc, update: [u8], mut updates: Vec<Vec<u8>>) fails { y.Malformed, y.Missing } {
+priv fn take(mut doc: y.Doc, update: [u8], mut updates: Vec<Vec<u8>>) fails { y.Malformed } {
     doc.apply_update(update, .{}, { mut d, event =>
         if event == .Update { updates.push(d.update_v1()) }
     })?

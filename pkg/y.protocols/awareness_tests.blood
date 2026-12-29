@@ -245,6 +245,45 @@ test "a state is compared as lib0 compares it" {
     assert a.apply_update(update([(3, 3, "{\"a\":1,\"c\":[2]}")]))?.changed == [3]
 }
 
+/// Whether going from `before` to `after` reports the local state as changed.
+fn differs(move before: y.Object, move after: y.Object) -> bool fails { y.JsonError } {
+    let a = y.protocols.Awareness.new(1)
+    let _ = a.set_local_state(.Some(.Object(before)))?
+    !a.set_local_state(.Some(.Object(after)))?.changed.is_empty()
+}
+
+fn one(key: str, move value: y.Value) -> y.Object {
+    let object = y.Object.new()
+    object.set(key, value)
+    object
+}
+
+test "an undefined `constructor` property leaves a state equal to itself" {
+    assert !differs(one("constructor", .Undefined), one("constructor", .Undefined))?
+    // Any other value there does not, falsy or not.
+    assert differs(one("constructor", .Null), one("constructor", .Null))?
+    assert differs(one("constructor", .Number(0.0)), one("constructor", .Number(0.0)))?
+    assert differs(one("constructor", .Undefined), one("constructor", .Number(0.0)))?
+    assert differs(one("x", .Number(1.0)), one("constructor", .Undefined))?
+}
+
+test "a key the other state lacks reads as what a JavaScript object inherits" {
+    assert !differs(one("n", .Undefined), one("x", .Number(1.0)))?
+    assert differs(one("constructor", .Undefined), one("x", .Number(1.0)))?
+    assert differs(one("toString", .Undefined), one("x", .Number(1.0)))?
+    // `__proto__` is inherited as an object with no keys.
+    assert differs(one("__proto__", .Undefined), one("x", .Number(1.0)))?
+    assert !differs(one("__proto__", .Object(y.Object.new())), one("x", .Number(1.0)))?
+}
+
+test "a peer's state is compared from the new side, and the app's from the old" {
+    // lib0 looks up the keys of its first argument in its second, so the order shows.
+    let a = y.protocols.Awareness.new(0)
+    let _ = a.set_local_state_field("a", .Undefined)?
+    assert a.apply_update(update([(0, 2, "{\"n\":2}")]))?.changed == [0]
+    assert !differs(one("a", .Undefined), one("n", .Number(2.0)))?
+}
+
 test "a state set again is compared by value, not by identity" {
     // Yjs calls a part two states share equal to itself, so setting one field twice can report no
     // change where lib0 would compare unequal. Values here have no identity.

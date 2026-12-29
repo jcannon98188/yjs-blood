@@ -5,7 +5,7 @@ namespace y
 
 /// Client 5's arrays and maps: `a` is `[1, {t: "a😀", u: undefined, a: [[], 3]}, "x", <04>, 2]`, the
 /// map also has a deleted `gone`, and there are tombstones in between.
-priv fn source() -> y.Doc fails { y.Malformed, y.Missing } {
+priv fn source() -> y.Doc fails { y.Malformed } {
     let update: [u8] = [
         1, 13, 5, 0, 8, 1, 1, 97, 1, 125, 1, 135, 5, 0, 1, 136, 5, 1, 1, 119, 1, 120, 131, 5, 2, 1, 4,
         136, 5, 3, 1, 125, 2, 39, 0, 5, 1, 1, 116, 2, 4, 0, 5, 5, 5, 97, 240, 159, 152, 128, 40, 0, 5,
