@@ -1,0 +1,84 @@
+namespace y
+
+struct Boom { at: str }
+
+fn quiet(mut d: y.Doc, event: y.Event) {}
+
+test "body writes through the txn and the observer sees them" {
+    let doc = y.Doc.new()
+    let seen: Vec<str> = []
+    doc.transact("a", { mut tx => tx.append("hi") }, { mut d, event =>
+        if event == .Update { seen.push("${d.origin}:${d.text}") }
+    })
+    assert seen.len() == 1 && seen[0] == "a:hi"
+    assert doc.text == "hi"
+}
+
+test "a transaction from an observer runs at once and reports after the current one" {
+    let doc = y.Doc.new()
+    let seen: Vec<str> = []
+    doc.transact("outer", { mut tx => tx.append("a") }, { mut d, event =>
+        seen.push("${d.origin} $event ${d.text}")
+        if event == .Update && d.origin == "outer" {
+            d.transact("inner", { mut tx => tx.append("b") }, { _, _ => })
+            seen.push("after nested call")
+        }
+    })
+    assert seen.len() == 5
+    assert seen[0] == "outer Event.Update a"
+    assert seen[1] == "after nested call"
+    assert seen[2] == "outer Event.AfterTransaction ab"
+    assert seen[3] == "inner Event.Update ab"
+    assert seen[4] == "inner Event.AfterTransaction ab"
+}
+
+test "transact inside a body joins the open transaction" {
+    let doc = y.Doc.new()
+    let updates: u64 = 0
+    doc.transact("outer", { mut tx =>
+        tx.append("a")
+        tx.doc.transact("inner", { mut tx2 => tx2.append("b") }, { _, _ => })
+        tx.append("c")
+    }, { mut d, event =>
+        if event == .Update { updates += 1 }
+    })
+    assert doc.text == "abc" && updates == 1
+}
+
+test "a failing body keeps its writes, is reported, and the doc stays usable" {
+    let doc = y.Doc.new()
+    let updates: u64 = 0
+    let failed = try doc.transact("a", { mut tx =>
+        tx.append("half")
+        fail Boom { at: "body" }
+    }, { mut d, event =>
+        if event == .Update { updates += 1 }
+    })
+    assert failed.is_err()
+    assert doc.text == "half" && updates == 1
+    doc.transact("b", { mut tx => tx.append("!") }, quiet)
+    assert doc.text == "half!"
+}
+
+test "an observer keeps its own failures and reports them after transact" {
+    let doc = y.Doc.new()
+    let failures: Vec<str> = []
+    doc.transact("a", { mut tx => tx.append("x") }, { mut d, event =>
+        try { check(d.text)? } catch { Boom { at } => failures.push("$event $at") }
+    })
+    assert failures.len() == 2
+}
+
+fn check(text: str) fails { Boom } {
+    if text == "x" { fail Boom { at: text.clone() } }
+}
+
+test "a body reads the document through the txn" {
+    let doc = y.Doc.new()
+    doc.transact("a", { mut tx =>
+        tx.append("ab")
+        let n = tx.doc().text.len()
+        tx.append("$n")
+    }, quiet)
+    assert doc.text == "ab2"
+}

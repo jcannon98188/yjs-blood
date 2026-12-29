@@ -1,0 +1,69 @@
+// PROTOTYPE (throwaway). A transaction owns the document by holding it: `transact`
+// moves the document into a `Txn`, runs the body, and moves it back from a `defer`. The document's
+// contents are one string; only the control flow is real.
+namespace y
+
+pub struct Doc {
+    pub text: str = ""
+    pub origin: str = ""
+    priv open: bool = false
+    priv cleaning: bool = false
+    priv queue: Vec<str> = []
+}
+
+pub struct Txn {
+    priv doc: y.Doc
+}
+
+/// Reading inside a transaction. The field is private so a body cannot swap the document.
+pub fn Txn.doc(tx: y.Txn) -> view y.Doc { tx.doc }
+
+@derive(Copy, Eq, Show)
+pub enum Event {
+    Update
+    AfterTransaction
+}
+
+pub fn Doc.new() -> y.Doc { y.Doc {} }
+
+pub fn Txn.append(mut tx: y.Txn, s: str) { tx.doc.text.push(s) }
+
+// The body may fail, the observer may not. A failure row forwarded from a callback
+// cannot be caught, so everything after the body runs from a `defer`.
+pub fn Doc.transact(
+    mut doc: y.Doc,
+    origin: str,
+    body: (mut y.Txn) -> () fails E,
+    observe: (mut y.Doc, y.Event) -> (),
+) fails E {
+    let joined = doc.open
+    let tx = y.Txn { doc: std.mem.replace(mut doc, y.Doc.new()) }
+    tx.doc.open = true
+    defer finish(mut doc, mut tx, joined, origin, observe)
+    body(mut tx)?
+}
+
+priv fn finish(mut doc: y.Doc, mut tx: y.Txn, joined: bool, origin: str, observe: (mut y.Doc, y.Event) -> ()) {
+    let back = std.mem.replace(mut tx.doc, y.Doc.new())
+    let placeholder = std.mem.replace(mut doc, move back)
+    if !joined {
+        doc.open = false
+        doc.queue.push(origin.clone())
+        drain(mut doc, observe)
+    }
+}
+
+priv fn drain(mut doc: y.Doc, observe: (mut y.Doc, y.Event) -> ()) {
+    if doc.cleaning { return }
+    doc.cleaning = true
+    let i: u64 = 0
+    while i < doc.queue.len() {
+        doc.origin = doc.queue[i].clone()
+        observe(mut doc, .Update)
+        observe(mut doc, .AfterTransaction)
+        i += 1
+    }
+    doc.queue.clear()
+    doc.origin = ""
+    doc.cleaning = false
+}
