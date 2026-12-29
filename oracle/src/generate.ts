@@ -223,7 +223,30 @@ const json: Family = {
   finalReads: [],
 }
 
-export const families = [maps, arrays, texts, nested, json]
+// Few, and often roots, so that changes land within them.
+const watched = fc.array(
+  fc.oneof({ weight: 3, arbitrary: place.map((place) => ({ ...place, picks: [] })) }, { weight: 1, arbitrary: place }),
+  { maxLength: 3 },
+)
+const observe = fc.record({ op: fc.constant('observe' as const), doc, within: watched })
+
+/** The observer, and what it read. */
+const observers: Family = {
+  operations: [],
+  reads: [
+    { weight: 2, arbitrary: observe },
+    { weight: 1, arbitrary: fc.record({ op: fc.constant('events' as const), doc }) },
+  ],
+  finalReads: [{ op: 'events', doc: 0 }],
+}
+
+export const families = [maps, arrays, texts, nested, json, observers]
+
+/** Most documents are watched from the start. */
+const watching = fc.oneof(
+  { weight: 3, arbitrary: watched.map((within): Step[] => [{ op: 'observe', doc: 0, within }]) },
+  { weight: 1, arbitrary: fc.constant<Step[]>([]) },
+)
 
 const { operations } = fc.letrec<{ operation: Operation; operations: Operation[] }>((tie) => ({
   operation: fc.oneof(
@@ -249,9 +272,10 @@ export const options = fc.oneof(
 
 /** One peer: transactions and reads, then everything it holds. */
 const onePeer: fc.Arbitrary<Script> = fc
-  .tuple(fc.maxSafeNat(), options, fc.array(step, { minLength: 1, maxLength: 12, size: 'max' }))
-  .map(([clientID, options, steps]) => [
+  .tuple(fc.maxSafeNat(), options, watching, fc.array(step, { minLength: 1, maxLength: 12, size: 'max' }))
+  .map(([clientID, options, watching, steps]) => [
     { op: 'newDoc', clientID, ...options },
+    ...watching,
     ...steps,
     ...families.flatMap((family) => family.finalReads),
     { op: 'stateVector', doc: 0 },
@@ -298,7 +322,9 @@ function peerStep(peers: number): fc.Arbitrary<Step> {
 const manyPeers: fc.Arbitrary<Script> = fc
   .uniqueArray(fc.tuple(fc.maxSafeNat(), options), { minLength: 2, maxLength: 5, selector: ([clientID]) => clientID })
   .chain((peers) =>
-    fc.array(peerStep(peers.length), { minLength: 1, maxLength: 24, size: 'max' }).map((steps) => {
+    fc
+      .tuple(fc.array(peerStep(peers.length), { minLength: 1, maxLength: 24, size: 'max' }), watching)
+      .map(([steps, watching]) => {
       const docs = peers.map((_, doc) => doc)
       const state = (doc: number): Step[] => [
         ...families.flatMap((family) => family.finalReads).map((read) => ({ ...read, doc }) as Step),
@@ -307,6 +333,7 @@ const manyPeers: fc.Arbitrary<Script> = fc
       ]
       return [
         ...peers.map(([clientID, options]): Step => ({ op: 'newDoc', clientID, ...options })),
+        ...docs.flatMap((doc) => watching.map((step) => structuredClone({ ...step, doc }) as Step)),
         ...withoutProto(steps),
         ...docs.flatMap(state),
         // More than any script's transactions report.

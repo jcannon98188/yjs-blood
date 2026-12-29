@@ -240,3 +240,43 @@ test "writes from a starting observer join the transaction, and later ones follo
         assert order[i] == want[i]
     }
 }
+
+// Yjs runs an empty transaction, events and all, when it first creates a root array. `doc.array`
+// takes no observer, so the port reports nothing for it, then or later.
+test "creating a root array is not a transaction" {
+    let doc = Doc.new(1, 0)
+    let _a = doc.array("a")?
+    let order: Vec<str> = []
+    doc.transact(.{}, { _ => }, { _, event => order.push(name_of(event)) })
+    assert order.len() == 6
+    assert order[0] == "beforeAll" && order[5] == "afterAll"
+}
+
+// The root is a peer's, and nothing here has said what kind it is.
+test "a changed type under a root nobody has fetched has a path" {
+    let doc = Doc.new(1, 0)
+    let a = doc.array("x")?
+    let updates: Vec<Vec<u8>> = []
+    doc.transact(.{}, { mut tx => let _m = a.push_map(mut tx) }, { mut d, event =>
+        if event == .Update { updates.push(d.update_v1()) }
+    })
+    doc.transact(.{}, { mut tx =>
+        let .Some(made) = a.get_shared(tx.doc(), 0) else { assert false }
+        let .Map(m) = made else { assert false }
+        m.set(mut tx, "k", .Number(1.0))?
+    }, { mut d, event =>
+        if event == .Update { updates.push(d.update_v1()) }
+    })?
+    let peer = Doc.new(2, 0)
+    let paths: Vec<u64> = []
+    for update in updates {
+        peer.apply_update(update.view_of(), .{}, { mut d, event =>
+            if event is .Changed(shared) {
+                assert d.path(shared) == [.Index(0)]
+                assert d.root_name(shared) == "x"
+                paths.push(1)
+            }
+        })?
+    }
+    assert paths.len() == 1
+}

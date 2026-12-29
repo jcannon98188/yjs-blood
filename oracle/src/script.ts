@@ -162,6 +162,13 @@ export type Step =
    * `doc` reported, then null if the port refused it.
    */
   | { op: 'apply'; doc: number; update: Uint8Array }
+  /**
+   * Sets what the observer of `doc` reads from now on: everything about each event, and which of the
+   * types at `within` each changed type is within.
+   */
+  | { op: 'observe'; doc: number; within: Place[] }
+  /** Answers what the observer of `doc` read since the last such step. */
+  | { op: 'events'; doc: number }
   | AwarenessStep
   | SyncStep
   /** Only the port: it traps, which tests the driver. */

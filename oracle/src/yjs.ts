@@ -2,6 +2,7 @@
 // First, as it sets the clock before lib0 loads.
 import { awarenessOracle } from './awareness.ts'
 import * as Y from 'yjs'
+import { observerOracle } from './observe.ts'
 import { syncOracle } from './sync.ts'
 import type { ArrayOperation, GcFilter, NestedOperation, Operation, Pick, Place, Result, Script, Source, Step, TextOperation, TypeKind, Value } from './script.ts'
 
@@ -420,6 +421,8 @@ export function runKeeping(script: Script, docs: Y.Doc[]): Result[] {
   const log: Uint8Array[] = []
   const delivered: number[] = []
   const sync = syncOracle(docs, log)
+  const observer = observerOracle(docs, { find, expected, wellFormed: deepWellFormed })
+  const apply = (doc: Y.Doc, update: Uint8Array) => observer.during(doc, () => deliver(doc, update))
   return script.map((step): Result => {
     switch (step.op) {
       case 'newDoc': {
@@ -441,7 +444,7 @@ export function runKeeping(script: Script, docs: Y.Doc[]): Result[] {
       case 'trap':
         throw new Error('Yjs has no trap step')
       case 'transact': {
-        const updates = transact({ all: docs, current: step.doc }, step.ops)
+        const updates = observer.during(docs[step.doc], () => transact({ all: docs, current: step.doc }, step.ops))
         log.push(...updates.filter((update) => update !== null))
         return { kind: 'value', value: updates }
       }
@@ -449,18 +452,23 @@ export function runKeeping(script: Script, docs: Y.Doc[]): Result[] {
         const next = delivered[step.to] ?? 0
         const due = log.slice(next, next + step.count)
         delivered[step.to] = next + due.length
-        return { kind: 'value', value: due.flatMap((update) => deliver(docs[step.to], update)) }
+        return { kind: 'value', value: due.flatMap((update) => apply(docs[step.to], update)) }
       }
       case 'apply':
-        return { kind: 'value', value: deliver(docs[step.doc], step.update) }
+        return { kind: 'value', value: apply(docs[step.doc], step.update) }
       case 'redeliver': {
         const due = log.length === 0 ? [] : [log[step.at % log.length]]
-        return { kind: 'value', value: due.flatMap((update) => deliver(docs[step.to], update)) }
+        return { kind: 'value', value: due.flatMap((update) => apply(docs[step.to], update)) }
       }
       case 'sync': {
         const update = Y.encodeStateAsUpdate(docs[step.from], Y.encodeStateVector(docs[step.to]))
-        return { kind: 'value', value: [update, ...deliver(docs[step.to], update)] }
+        return { kind: 'value', value: [update, ...apply(docs[step.to], update)] }
       }
+      case 'observe':
+        observer.observe(step.doc, step.within)
+        return { kind: 'nothing' }
+      case 'events':
+        return { kind: 'value', value: observer.events(step.doc) }
       case 'mapGet':
         return read(() => plain(docs[step.doc].getMap(step.map).get(step.key)))
       case 'mapHas':
@@ -487,8 +495,9 @@ export function runKeeping(script: Script, docs: Y.Doc[]): Result[] {
         return read(() => readText(docs[step.doc].getText(step.text), step))
       case 'syncStep1':
       case 'syncUpdate':
-      case 'syncRead':
         return sync(step)
+      case 'syncRead':
+        return observer.during(docs[step.doc], () => sync(step))
       default:
         return awareness(step)
     }

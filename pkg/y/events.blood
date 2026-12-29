@@ -356,27 +356,31 @@ pub fn Doc.is_within(doc: y.Doc, inner: y.Shared, outer: y.Shared) -> bool {
 
 /// The way from `outer` down to `inner`, or none if `inner` is not within it.
 pub fn Doc.path_from(doc: y.Doc, outer: y.Shared, inner: y.Shared) -> Option<Vec<y.PathStep>> {
-    let target = index_of_shared(outer)
-    let at = index_of_shared(inner)
-    // From the bottom up.
-    let steps: Vec<y.PathStep> = []
-    while at != target {
-        let .Some(holder) = holder_of(doc.store, at) else { return .None }
-        let it = item(doc.store, holder)
-        if it.sub is .Some(key) {
-            steps.push(.Key(key.clone()))
-        } else {
-            steps.push(.Index(units_before(doc.store, holder)))
-        }
-        at = it.parent
-    }
-    .Some(top_down(steps))
+    way_down(doc.store, index_of_shared(outer), index_of_shared(inner))
 }
 
 /// The way from its root down to a type: empty for a root.
 pub fn Doc.path(doc: y.Doc, shared: y.Shared) -> Vec<y.PathStep> {
-    let root = root_of(doc.store, index_of_shared(shared))
-    doc.path_from(shared_at(doc.store, root), shared) ?? []
+    let at = index_of_shared(shared)
+    // By index: a root that nobody has fetched has no handle.
+    way_down(doc.store, root_of(doc.store, at), at) ?? []
+}
+
+priv fn way_down(store: Store, outer: u64, inner: u64) -> Option<Vec<y.PathStep>> {
+    // From the bottom up.
+    let steps: Vec<y.PathStep> = []
+    let at = inner
+    while at != outer {
+        let .Some(holder) = holder_of(store, at) else { return .None }
+        let it = item(store, holder)
+        if it.sub is .Some(key) {
+            steps.push(.Key(key.clone()))
+        } else {
+            steps.push(.Index(units_before(store, holder)))
+        }
+        at = it.parent
+    }
+    .Some(top_down(steps))
 }
 
 /// The name of the root that a type is, or is within.

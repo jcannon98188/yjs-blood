@@ -10,7 +10,7 @@ import type { Script } from '../src/script.ts'
 import { faultsOf, save, search } from '../src/search.ts'
 
 // A seed whose first failures shrink all the way: a script of several peers does not.
-const SEARCH = { seed: 49, count: 100 }
+const SEARCH = { seed: 53, count: 100 }
 
 let real: Port
 

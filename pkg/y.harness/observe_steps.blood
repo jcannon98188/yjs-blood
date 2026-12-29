@@ -1,0 +1,181 @@
+// The steps that watch a document. `observe` says what the observer of a document reads from then on,
+// and `events` answers what it read, so every read is one the script asked for.
+//
+// observe = doc:u32, count:u32, place*   the types to ask `is_within` of
+// events  = doc:u32                      answers the records since the last one, and drops them
+//
+// The observer records every event, with whether the transaction is local, the update bytes, and for
+// each changed type its root, its path, the watched places it is within with the path from each, and
+// the changed keys of a map or the delta, added and deleted content of an array.
+namespace y.harness
+
+const OBSERVE: u8 = 90
+const EVENTS: u8 = 91
+
+/// What the observer of one document does.
+struct Watch {
+    on: bool
+    within: Vec<Place>
+    /// The type at each of `within` for the transaction being reported.
+    found: Vec<Option<y.Shared>>
+    log: Vec<Wire>
+}
+
+priv fn new_watch() -> Watch {
+    Watch { on: false, within: [], found: [], log: [] }
+}
+
+priv fn observe_step(
+    mut r: std.bytes.Reader,
+    mut docs: Vec<y.Doc>,
+    mut watches: Vec<Watch>,
+) fails { BadRequest } {
+    let doc = read_doc(mut r, docs)?
+    let count = read_u32(mut r)?
+    let within: Vec<Place> = []
+    for _ in 0..count {
+        let place = read_place(mut r)?
+        // Yjs creates the root when the script names it.
+        let _root: Option<y.Shared> = try place_of(mut docs[doc], root_only(place))
+        within.push(move place)
+    }
+    watches[doc].on = true
+    watches[doc].within = move within
+}
+
+priv fn root_only(place: Place) -> Place {
+    Place { kind: place.kind, name: place.name.clone(), path: [] }
+}
+
+priv fn events_step(
+    mut r: std.bytes.Reader,
+    docs: Vec<y.Doc>,
+    mut watches: Vec<Watch>,
+) -> Wire fails { BadRequest } {
+    let doc = read_doc(mut r, docs)?
+    .Array(std.mem.replace(mut watches[doc].log, []))
+}
+
+/// Reads what the script asked for of one event.
+priv fn note_event(mut watch: Watch, mut doc: y.Doc, event: y.Event) {
+    if !watch.on {
+        return
+    }
+    let record: Vec<Wire> = []
+    match event {
+        .BeforeAllTransactions => record.push(string_wire("beforeAllTransactions")),
+        .BeforeTransaction => {
+            record.push(string_wire("beforeTransaction"))
+            record.push(.Bool(doc.is_local()))
+        }
+        .BeforeObserverCalls => {
+            let found: Vec<Option<y.Shared>> = []
+            for i in 0..watch.within.len() {
+                let at: Option<y.Shared> = try place_of(mut doc, watch.within[i])
+                found.push(at)
+            }
+            watch.found = move found
+            record.push(string_wire("beforeObserverCalls"))
+        }
+        .Changed(shared) => {
+            record.push(string_wire("changed"))
+            record.push(string_wire(doc.root_name(shared)))
+            record.push(path_wire(doc.path(shared)))
+            record.push(number_wire(kind_of(shared).to_u64()))
+            record.push(within_wire(doc, shared, watch.found))
+            record.push(changes_wire(doc, shared))
+        }
+        .AfterTransaction => record.push(string_wire("afterTransaction")),
+        .AfterTransactionCleanup => record.push(string_wire("afterTransactionCleanup")),
+        .Update => {
+            record.push(string_wire("update"))
+            record.push(.Binary(doc.update_v1()))
+        }
+        .UpdateV2 => {
+            record.push(string_wire("updateV2"))
+            record.push(.Binary(doc.v2_update()))
+        }
+        .AfterAllTransactions => record.push(string_wire("afterAllTransactions")),
+    }
+    watch.log.push(.Array(record))
+}
+
+priv fn kind_of(shared: y.Shared) -> u8 {
+    match shared {
+        .Array(_) => ARRAY_KIND,
+        .Map(_) => MAP_KIND,
+        .Text(_) => TEXT_KIND,
+    }
+}
+
+priv fn path_wire(path: Vec<y.PathStep>) -> Wire {
+    let out: Vec<Wire> = []
+    for step in path {
+        match step {
+            .Key(key) => out.push(string_wire(key)),
+            .Index(index) => out.push(number_wire(index)),
+        }
+    }
+    .Array(out)
+}
+
+/// The watched places `shared` is within, each with the path from it.
+priv fn within_wire(doc: y.Doc, shared: y.Shared, found: Vec<Option<y.Shared>>) -> Wire {
+    let out: Vec<Wire> = []
+    for i in 0..found.len() {
+        if found[i] is .Some(outer) && doc.is_within(shared, outer) {
+            let .Some(path) = doc.path_from(outer, shared) else { assert false }
+            out.push(.Array([number_wire(i), path_wire(path)]))
+        }
+    }
+    .Array(out)
+}
+
+priv fn changes_wire(doc: y.Doc, shared: y.Shared) -> Wire {
+    match shared {
+        .Map(map) => {
+            let keys: Vec<Wire> = []
+            for change in map.changes(doc) {
+                let action = match change.action {
+                    .Add => "add",
+                    .Update => "update",
+                    .Delete => "delete",
+                }
+                let entry: Vec<Wire> = [string_wire(change.key), string_wire(action)]
+                if change.old is .Some(old) {
+                    entry.push(element_wire(old))
+                }
+                keys.push(.Array(entry))
+            }
+            .Array(keys)
+        }
+        .Array(array) => {
+            let delta: Vec<Wire> = []
+            for step in array.delta(doc) {
+                match step {
+                    .Insert(run) => delta.push(.Array([string_wire("insert"), elements_wire(run)])),
+                    .Retain(n) => delta.push(.Array([string_wire("retain"), number_wire(n)])),
+                    .Delete(n) => delta.push(.Array([string_wire("delete"), number_wire(n)])),
+                }
+            }
+            .Array([.Array(delta), elements_wire(array.added(doc)), elements_wire(array.deleted(doc))])
+        }
+        // A text's delta comes with formatting.
+        .Text(_) => .Null,
+    }
+}
+
+priv fn elements_wire(elements: Vec<y.Element>) -> Wire {
+    let out: Vec<Wire> = []
+    for element in elements {
+        out.push(element_wire(element))
+    }
+    .Array(out)
+}
+
+priv fn element_wire(element: y.Element) -> Wire {
+    match element {
+        .Value(value) => .Array([string_wire("value"), value_wire(value)]),
+        .Shared(shared) => .Array([string_wire("type"), number_wire(kind_of(shared).to_u64())]),
+    }
+}
