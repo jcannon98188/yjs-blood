@@ -7,7 +7,7 @@ namespace y
 
 /// A shared type that another one holds. Like a root's handle it is only a place in one document,
 /// and it stays good after the type is deleted: it then reads as empty.
-@derive(Copy, Eq)
+@derive(Copy)
 pub enum Shared {
     Array(y.Array)
     Map(y.Map)
