@@ -80,7 +80,7 @@ export const WORKLOADS: Workload[] = [
   {
     name: 'map set distinct',
     what: 'set N keys, one a transaction',
-    n: 10_000,
+    n: 20_000,
     transactions: (n) => each(n, (i) => ({ op: 'set', map, key: `key ${i}`, value: i })),
   },
   {

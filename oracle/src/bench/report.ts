@@ -1,7 +1,8 @@
 // The results file, in Markdown.
 import { execFileSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
 import { cpus, release, totalmem } from 'node:os'
+import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { blood } from '../port.ts'
 import type { Verdict } from './check.ts'
@@ -16,14 +17,20 @@ const version = (name: string): string =>
 
 const output = (command: string, ...args: string[]) => execFileSync(command, args).toString().trim()
 
-/** Windows git answers for a checkout that it made: Linux git cannot read one of its worktrees. */
+/**
+ * The commit measured. A worktree made by Windows git names its git directory by a Windows path,
+ * which Linux git cannot follow by itself.
+ */
 function commit(): string {
-  const args = ['rev-parse', '--short', 'HEAD']
-  try {
-    return output('git', ...args)
-  } catch {
-    return output('git.exe', ...args)
-  }
+  const root = fileURLToPath(new URL('../../../', import.meta.url))
+  const pointer = join(root, '.git')
+  const gitDir = statSync(pointer).isFile()
+    ? readFileSync(pointer, 'utf8')
+        .replace(/^gitdir: */, '')
+        .trim()
+        .replace(/^([A-Za-z]):/, (_, drive: string) => '/mnt/' + drive.toLowerCase())
+    : pointer
+  return output('git', '--git-dir', resolve(root, gitDir), 'rev-parse', '--short', 'HEAD')
 }
 
 /** A figure with the few digits its noise allows. */
