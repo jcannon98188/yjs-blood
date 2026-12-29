@@ -32,6 +32,15 @@ const OP = {
   textByteOffset: 34,
   textUtf16Index: 35,
   nestedRead: 36,
+  reportV2: 37,
+  updateV2: 38,
+  deliverV2: 39,
+  redeliverV2: 40,
+  syncV2: 41,
+  textToDelta: 42,
+  textAttributes: 43,
+  relativePosition: 96,
+  readPosition: 97,
   newAwareness: 64,
   awarenessSetTime: 65,
   awarenessTick: 66,
@@ -45,9 +54,11 @@ const OP = {
   syncStep1: 80,
   syncUpdate: 81,
   syncRead: 82,
+  observe: 90,
+  events: 91,
 } as const
 const MODIFICATION = { keep: 0, wrap: 1, null: 2, zero: 3, forget: 4 } as const
-const OPERATION = { set: 1, delete: 2, transact: 3, fail: 4, clear: 5, insert: 16, push: 17, unshift: 18, remove: 19, textInsert: 32, textDelete: 33, within: 48, insertType: 49, pushType: 50, setType: 51, insertCopy: 52, pushCopy: 53, setCopy: 54 } as const
+const OPERATION = { set: 1, delete: 2, transact: 3, fail: 4, clear: 5, insert: 16, push: 17, unshift: 18, remove: 19, textInsert: 32, textDelete: 33, textFormat: 34, textInsertWith: 35, textEmbed: 36, textApplyDelta: 37, textSetAttribute: 38, textRemoveAttribute: 39, textInsertInto: 40, within: 48, insertType: 49, pushType: 50, setType: 51, insertCopy: 52, pushCopy: 53, setCopy: 54 } as const
 const TYPE_KIND: Record<TypeKind, number> = { array: 0, map: 1, text: 2 }
 const KIND = { nothing: 0, bytes: 1, value: 2, error: 3 } as const
 const TAG = {
@@ -200,6 +211,62 @@ class Writer {
           this.position(operation.index)
           this.position(operation.length)
           break
+        case 'textFormat':
+          this.string(operation.text)
+          this.position(operation.index)
+          this.position(operation.length)
+          this.value(operation.attributes)
+          break
+        case 'textInsertWith':
+          this.string(operation.text)
+          this.position(operation.index)
+          this.string(operation.string)
+          this.value(operation.attributes)
+          break
+        case 'textEmbed':
+          this.string(operation.text)
+          this.position(operation.index)
+          this.value(operation.embed)
+          this.value(operation.attributes)
+          break
+        case 'textApplyDelta':
+          this.string(operation.text)
+          this.u8(operation.dropFinalNewline ? 1 : 0)
+          this.u32(operation.delta.length)
+          for (const step of operation.delta) {
+            if ('insert' in step) {
+              this.u8(0)
+              this.string(step.insert)
+              this.value(step.attributes)
+            } else if ('embed' in step) {
+              this.u8(1)
+              this.value(step.embed)
+              this.value(step.attributes)
+            } else if ('retain' in step) {
+              this.u8(2)
+              this.u64(BigInt(step.retain))
+              this.value(step.attributes)
+            } else {
+              this.u8(3)
+              this.u64(BigInt(step.delete))
+            }
+          }
+          break
+        case 'textSetAttribute':
+          this.string(operation.text)
+          this.string(operation.name)
+          this.value(operation.value)
+          break
+        case 'textRemoveAttribute':
+          this.string(operation.text)
+          this.string(operation.name)
+          break
+        case 'textInsertInto':
+          this.string(operation.text)
+          this.position(operation.index)
+          this.u8(TYPE_KIND[operation.type])
+          this.value(operation.attributes)
+          break
         case 'within':
           this.place(operation.at)
           // One still open belongs to an operation after a failure.
@@ -241,8 +308,11 @@ class Writer {
   step(step: Step) {
     // A document with options has an opcode of its own.
     const options = step.op === 'newDoc' && (step.gc !== undefined || step.gcFilter !== undefined)
-    this.u8(options ? OP.newDocWith : OP[step.op])
+    const v2 = (step.op === 'deliver' || step.op === 'redeliver' || step.op === 'sync') && step.v2
+    this.u8(options ? OP.newDocWith : v2 ? OP[`${step.op}V2`] : OP[step.op])
     switch (step.op) {
+      case 'reportV2':
+        break
       case 'newDoc':
         this.u64(BigInt(step.clientID))
         this.u64(BigInt(step.seed ?? 0))
@@ -254,6 +324,7 @@ class Writer {
         break
       case 'stateVector':
       case 'updateV1':
+      case 'updateV2':
         this.u32(step.doc)
         break
       case 'echo':
@@ -280,6 +351,14 @@ class Writer {
         break
       case 'parseJson':
         this.string(step.text)
+        break
+      case 'observe':
+        this.u32(step.doc)
+        this.u32(step.within.length)
+        for (const place of step.within) this.place(place)
+        break
+      case 'events':
+        this.u32(step.doc)
         break
       case 'nestedRead':
         this.u32(step.doc)
@@ -319,6 +398,8 @@ class Writer {
         break
       case 'textLen':
       case 'textToString':
+      case 'textToDelta':
+      case 'textAttributes':
         this.u32(step.doc)
         this.string(step.text)
         break
@@ -331,6 +412,20 @@ class Writer {
         this.u32(step.doc)
         this.string(step.text)
         this.u64(BigInt(step.byte))
+        break
+      case 'relativePosition':
+        this.u32(step.doc)
+        this.place(step.at)
+        this.position(step.index)
+        this.u64(BigInt.asUintN(64, BigInt(step.assoc)))
+        break
+      case 'readPosition':
+        this.u32(step.doc)
+        this.u8(step.bytes === undefined ? 1 : 0)
+        // A form still open belongs to a script that has not been run on Yjs.
+        if (step.bytes === undefined) this.string(step.text!)
+        else this.bytes(step.bytes)
+        this.u8(step.follow ? 1 : 0)
         break
       case 'syncStep1':
         this.u32(step.doc)

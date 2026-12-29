@@ -27,6 +27,12 @@ pub enum ValueError {
     NotInArray
     /// An integer that a number cannot hold exactly.
     UnsafeInteger
+    /// Undefined as a format's value or as an embed.
+    Undefined
+    /// A bigint in a format's value or an embed: the v1 format writes those as JSON.
+    Bigint
+    /// A delta that inserts a shared type.
+    SharedInDelta
 }
 
 /// How deep arrays and objects may nest.

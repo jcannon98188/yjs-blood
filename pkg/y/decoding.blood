@@ -7,6 +7,26 @@ namespace y
 @derive(Copy, Eq)
 pub struct Malformed {}
 
+/// What one update may still decode to. A few bytes of v2 can declare millions of structs.
+struct Budget {
+    left: u64
+    /// Whether it ran out, which refuses the whole update.
+    over: bool
+}
+
+priv fn new_budget(cap: u64) -> Budget {
+    Budget { left: cap, over: false }
+}
+
+/// Counts one struct, value or delete range.
+priv fn spend(mut budget: Budget) fails { lib0.Malformed } {
+    if budget.left == 0 {
+        budget.over = true
+        fail lib0.Malformed {}
+    }
+    budget.left -= 1
+}
+
 /// A struct as an update holds it.
 struct StructRef {
     id: Id
@@ -32,7 +52,11 @@ struct Refs {
 }
 
 /// An update's blocks of structs, as they are written: one client may have several.
-priv fn read_blocks(mut d: UpdateDecoder, mut r: std.bytes.Reader) -> Vec<Refs> fails { lib0.Malformed } {
+priv fn read_blocks(
+    mut d: UpdateDecoder,
+    mut r: std.bytes.Reader,
+    mut budget: Budget,
+) -> Vec<Refs> fails { lib0.Malformed } {
     let blocks: Vec<Refs> = []
     let count = lib0.read_var_uint(mut r)?
     for _ in 0..count {
@@ -44,7 +68,8 @@ priv fn read_blocks(mut d: UpdateDecoder, mut r: std.bytes.Reader) -> Vec<Refs> 
             if left == 0 {
                 break
             }
-            let next = read_struct(mut d, mut r, Id { client, clock })?
+            spend(mut budget)?
+            let next = read_struct(mut d, mut r, mut budget, Id { client, clock })?
             let end = clock + next.len
             refs.push(next)
             continue(left - 1, end)
@@ -59,9 +84,10 @@ priv fn read_blocks(mut d: UpdateDecoder, mut r: std.bytes.Reader) -> Vec<Refs> 
 priv fn read_structs(
     mut d: UpdateDecoder,
     mut r: std.bytes.Reader,
+    mut budget: Budget,
 ) -> std.BTreeMap<u64, Vec<StructRef>> fails { lib0.Malformed } {
     let clients: std.BTreeMap<u64, Vec<StructRef>> = std.BTreeMap.new()
-    let blocks = read_blocks(mut d, mut r)?
+    let blocks = read_blocks(mut d, mut r, mut budget)?
     while pop_last(mut blocks) is .Some(block) {
         let next = block
         if clients.get_cloned(next.client).is_none() {
@@ -74,7 +100,12 @@ priv fn read_structs(
 }
 
 /// One struct.
-priv fn read_struct(mut d: UpdateDecoder, mut r: std.bytes.Reader, id: Id) -> StructRef fails { lib0.Malformed } {
+priv fn read_struct(
+    mut d: UpdateDecoder,
+    mut r: std.bytes.Reader,
+    mut budget: Budget,
+    id: Id,
+) -> StructRef fails { lib0.Malformed } {
     let info = d.read_info(mut r)?
     if info == SKIP_REF {
         // Its length is not in v2's length column.
@@ -125,16 +156,21 @@ priv fn read_struct(mut d: UpdateDecoder, mut r: std.bytes.Reader, id: Id) -> St
     } else if kind == BINARY_REF {
         content = .Binary(lib0.read_var_bytes(mut r)?)
     } else if kind == STRING_REF {
-        let units = utf16_of(d.read_string(mut r)?)
+        let units = d.read_units(mut r)?
         len = units.len()
         content = .String(move units)
     } else if kind == ANY_REF {
         len = d.read_len(mut r)?
         let values: Vec<y.Value> = []
         for _ in 0..len {
-            values.push(read_any(mut r)?)
+            values.push(read_any(mut r, mut budget)?)
         }
         content = .Any(move values)
+    } else if kind == FORMAT_REF {
+        let key = d.read_key(mut r)?
+        content = .Format { key, value: read_json(mut d, mut r, mut budget)?, object: 0 }
+    } else if kind == EMBED_REF {
+        content = .Embed(read_json(mut d, mut r, mut budget)?)
     } else if kind == TYPE_REF {
         let type_ref = d.read_type_ref(mut r)?
         holds = if type_ref == ARRAY_TYPE {
@@ -155,6 +191,21 @@ priv fn read_struct(mut d: UpdateDecoder, mut r: std.bytes.Reader, id: Id) -> St
     StructRef { id, len, origin, right_origin, parent, parent_id, sub, content, holds, skip: false }
 }
 
+/// What `UpdateEncoder.write_json` writes.
+priv fn read_json(
+    mut d: UpdateDecoder,
+    mut r: std.bytes.Reader,
+    mut budget: Budget,
+) -> y.Value fails { lib0.Malformed } {
+    if d.v2 {
+        return read_any(mut r, mut budget)?
+    }
+    let text = lib0.read_var_string(mut r)?
+    let parsed: Result<y.Value, y.JsonError> = try y.Value.from_json(text)
+    let .Ok(value) = move parsed else { fail lib0.Malformed {} }
+    value
+}
+
 /// A struct of no units fails, and so does one that would end past the largest clock. Both are at
 /// most 2^53 - 1, so the sum cannot overflow.
 priv fn checked_end(clock: u64, len: u64) fails { lib0.Malformed } {
@@ -171,7 +222,7 @@ enum Reading {
 
 /// lib0's `readAny`: a tag, then the value. Arrays and objects may nest `MAX_DEPTH` deep, and a
 /// `__proto__` key is dropped, as Yjs's object assignment does not set it as a property.
-priv fn read_any(mut r: std.bytes.Reader) -> y.Value fails { lib0.Malformed } {
+priv fn read_any(mut r: std.bytes.Reader, mut budget: Budget) -> y.Value fails { lib0.Malformed } {
     let open: Vec<Reading> = []
     loop () {
         if pop_last(mut open) is .Some(top) {
@@ -183,6 +234,7 @@ priv fn read_any(mut r: std.bytes.Reader) -> y.Value fails { lib0.Malformed } {
                 other => open.push(move other),
             }
         }
+        spend(mut budget)?
         let tag = lib0.read_u8(mut r)?
         let value: y.Value = .Undefined
         if tag == 127 {

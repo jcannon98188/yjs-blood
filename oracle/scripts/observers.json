@@ -1,0 +1,60 @@
+[
+  { "op": "newDoc", "clientID": 7 },
+  { "op": "newDoc", "clientID": 8 },
+  { "op": "observe", "doc": 0, "within": [{ "kind": "array", "root": "x", "path": [] }, { "kind": "map", "root": "m", "path": [] }] },
+  { "op": "observe", "doc": 1, "within": [{ "kind": "array", "root": "x", "path": [] }] },
+  { "op": "transact", "doc": 0, "ops": [] },
+  { "op": "events", "doc": 0 },
+  {
+    "op": "transact",
+    "doc": 0,
+    "ops": [
+      { "op": "set", "map": "m", "key": "a", "value": 1 },
+      { "op": "set", "map": "m", "key": "b", "value": 2 },
+      { "op": "setType", "map": "m", "key": "c", "type": "map" },
+      { "op": "push", "array": "x", "values": [1, 2, 3, 4] },
+      { "op": "pushType", "array": "x", "type": "map" },
+      { "op": "within", "at": { "kind": "array", "root": "x", "path": [4] }, "inner": { "op": "setType", "map": "", "key": "list", "type": "array" } },
+      { "op": "within", "at": { "kind": "array", "root": "x", "path": [4, "list"] }, "inner": { "op": "push", "array": "", "values": [0] } }
+    ]
+  },
+  { "op": "events", "doc": 0 },
+  { "op": "observe", "doc": 0, "within": [{ "kind": "array", "root": "x", "path": [] }, { "kind": "map", "root": "m", "path": [] }, { "kind": "map", "root": "x", "path": [] }, { "kind": "array", "root": "x", "path": [4, "list"] }] },
+  {
+    "op": "transact",
+    "doc": 0,
+    "ops": [
+      { "op": "within", "at": { "kind": "array", "root": "x", "path": [4, "list"] }, "inner": { "op": "push", "array": "", "values": [9] } },
+      { "op": "set", "map": "m", "key": "a", "value": 10 },
+      { "op": "delete", "map": "m", "key": "b" },
+      { "op": "set", "map": "m", "key": "d", "value": 4 },
+      { "op": "set", "map": "m", "key": "e", "value": 5 },
+      { "op": "delete", "map": "m", "key": "e" },
+      { "op": "delete", "map": "m", "key": "c" },
+      { "op": "remove", "array": "x", "index": 1, "length": 2 },
+      { "op": "insert", "array": "x", "index": 1, "values": ["x", "y"] },
+      { "op": "pushType", "array": "x", "type": "text" },
+      { "op": "pushType", "array": "x", "type": "map" },
+      { "op": "within", "at": { "kind": "array", "root": "x", "path": [6] }, "inner": { "op": "set", "map": "", "key": "k", "value": 1 } },
+      { "op": "textInsert", "text": "t", "index": 0, "string": "a😀b" }
+    ]
+  },
+  { "op": "events", "doc": 0 },
+  {
+    "op": "transact",
+    "doc": 0,
+    "ops": [
+      { "op": "set", "map": "m", "key": "kept", "value": true },
+      { "op": "fail" }
+    ]
+  },
+  { "op": "events", "doc": 0 },
+  { "op": "redeliver", "to": 1, "at": 1 },
+  { "op": "events", "doc": 1 },
+  { "op": "deliver", "to": 1, "count": 10 },
+  { "op": "events", "doc": 1 },
+  { "op": "redeliver", "to": 1, "at": 0 },
+  { "op": "events", "doc": 1 },
+  { "op": "syncRead", "doc": 0, "message": { "$": "binary", "value": [1, 2, 0, 0] } },
+  { "op": "events", "doc": 0 }
+]

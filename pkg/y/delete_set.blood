@@ -10,6 +10,27 @@ struct Range {
     len: u64
 }
 
+/// Reads a delete set into `ranges`, in the order it is written. A failure leaves in them what was
+/// read before it.
+priv fn read_delete_set(
+    mut d: UpdateDecoder,
+    mut r: std.bytes.Reader,
+    mut budget: Budget,
+    mut ranges: Vec<Range>,
+) fails { lib0.Malformed } {
+    let clients = lib0.read_var_uint(mut r)?
+    for _ in 0..clients {
+        let client = d.read_ds_client(mut r)?
+        let count = lib0.read_var_uint(mut r)?
+        for _ in 0..count {
+            spend(mut budget)?
+            let clock = d.read_ds_clock(mut r)?
+            let len = d.read_ds_len(mut r)?
+            ranges.push(Range { client, clock, len })
+        }
+    }
+}
+
 /// Sorts ranges and joins those that touch.
 priv fn sort_and_merge(mut ranges: Vec<Range>) {
     ranges.sort_by({ a, b =>

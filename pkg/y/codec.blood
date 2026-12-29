@@ -8,6 +8,9 @@ namespace y
 struct UpdateEncoder {
     v2: bool
     rest: lib0.Encoder
+    key_clock: lib0.IntDiffOptRleEncoder
+    /// How many keys have been written.
+    keys: u64
     client: lib0.UintOptRleEncoder
     left_clock: lib0.IntDiffOptRleEncoder
     right_clock: lib0.IntDiffOptRleEncoder
@@ -24,6 +27,8 @@ priv fn update_encoder(v2: bool) -> UpdateEncoder {
     UpdateEncoder {
         v2,
         rest: lib0.Encoder.new(),
+        key_clock: lib0.IntDiffOptRleEncoder.new(),
+        keys: 0,
         client: lib0.UintOptRleEncoder.new(),
         left_clock: lib0.IntDiffOptRleEncoder.new(),
         right_clock: lib0.IntDiffOptRleEncoder.new(),
@@ -123,6 +128,28 @@ fn UpdateEncoder.write_string(mut e: UpdateEncoder, s: str) {
     }
 }
 
+/// A key of a format or an XML attribute. v2 numbers each one and writes it, never referring back to
+/// an earlier number, as Yjs does: a reader could follow a reference, but no writer makes one.
+fn UpdateEncoder.write_key(mut e: UpdateEncoder, key: str) {
+    if e.v2 {
+        e.key_clock.write(e.keys)
+        e.keys += 1
+        e.string.write(key)
+    } else {
+        e.rest.write_var_string(key)
+    }
+}
+
+/// A string held as UTF-16 units. v1 writes U+FFFD for half a surrogate pair; v2 can join it to the
+/// other half, in the next string.
+fn UpdateEncoder.write_units(mut e: UpdateEncoder, units: [u16]) {
+    if e.v2 {
+        e.string.write_units(units)
+    } else {
+        e.rest.write_var_string(str_of(units))
+    }
+}
+
 fn UpdateEncoder.write_len(mut e: UpdateEncoder, len: u64) {
     if e.v2 {
         e.len.write(len)
@@ -174,8 +201,8 @@ fn UpdateEncoder.into_bytes(move e: UpdateEncoder) -> Vec<u8> {
     let out = lib0.Encoder.new()
     // A feature flag.
     out.write_var_uint(0)
-    // Key clocks: only formats have keys, and none are held yet.
-    out.write_var_uint(0)
+    let key_clock = std.mem.replace(mut all.key_clock, lib0.IntDiffOptRleEncoder.new()).into_bytes()
+    out.write_var_bytes(key_clock.view_of())
     let client = std.mem.replace(mut all.client, lib0.UintOptRleEncoder.new()).into_bytes()
     out.write_var_bytes(client.view_of())
     let left = std.mem.replace(mut all.left_clock, lib0.IntDiffOptRleEncoder.new()).into_bytes()
@@ -201,6 +228,9 @@ fn UpdateEncoder.into_bytes(move e: UpdateEncoder) -> Vec<u8> {
 /// What an update is read through, together with the reader of its `rest`.
 struct UpdateDecoder {
     v2: bool
+    key_clock: lib0.IntDiffOptRleDecoder
+    /// The keys read so far, by number.
+    keys: Vec<str>
     client: lib0.UintOptRleDecoder
     left_clock: lib0.IntDiffOptRleDecoder
     right_clock: lib0.IntDiffOptRleDecoder
@@ -216,6 +246,8 @@ priv fn decoder_v1() -> UpdateDecoder fails { lib0.Malformed } {
     let empty: [u8; 1] = [0]
     UpdateDecoder {
         v2: false,
+        key_clock: lib0.IntDiffOptRleDecoder.new([]),
+        keys: [],
         client: lib0.UintOptRleDecoder.new([]),
         left_clock: lib0.IntDiffOptRleDecoder.new([]),
         right_clock: lib0.IntDiffOptRleDecoder.new([]),
@@ -239,7 +271,7 @@ priv fn copy_of(bytes: [u8]) -> Vec<u8> {
 /// Takes the columns off the front of `r`, which is left at the rest.
 priv fn decoder_v2(mut r: std.bytes.Reader) -> UpdateDecoder fails { lib0.Malformed } {
     let _feature_flag = lib0.read_var_uint(mut r)?
-    let _key_clocks = lib0.read_var_bytes(mut r)?
+    let key_clock = lib0.IntDiffOptRleDecoder.new(lib0.read_var_bytes(mut r)?)
     let client = lib0.UintOptRleDecoder.new(lib0.read_var_bytes(mut r)?)
     let left_clock = lib0.IntDiffOptRleDecoder.new(lib0.read_var_bytes(mut r)?)
     let right_clock = lib0.IntDiffOptRleDecoder.new(lib0.read_var_bytes(mut r)?)
@@ -248,7 +280,20 @@ priv fn decoder_v2(mut r: std.bytes.Reader) -> UpdateDecoder fails { lib0.Malfor
     let parent_info = lib0.RleDecoder.new(lib0.read_var_bytes(mut r)?)
     let type_ref = lib0.UintOptRleDecoder.new(lib0.read_var_bytes(mut r)?)
     let len = lib0.UintOptRleDecoder.new(lib0.read_var_bytes(mut r)?)
-    UpdateDecoder { v2: true, client, left_clock, right_clock, info, string, parent_info, type_ref, len, ds_clock: 0 }
+    UpdateDecoder {
+        v2: true,
+        key_clock,
+        keys: [],
+        client,
+        left_clock,
+        right_clock,
+        info,
+        string,
+        parent_info,
+        type_ref,
+        len,
+        ds_clock: 0,
+    }
 }
 
 fn UpdateDecoder.read_client(mut d: UpdateDecoder, mut r: std.bytes.Reader) -> u64 fails { lib0.Malformed } {
@@ -281,7 +326,32 @@ fn UpdateDecoder.read_type_ref(mut d: UpdateDecoder, mut r: std.bytes.Reader) ->
 }
 
 fn UpdateDecoder.read_string(mut d: UpdateDecoder, mut r: std.bytes.Reader) -> str fails { lib0.Malformed } {
-    if d.v2 { d.string.read()? } else { lib0.read_var_string(mut r)? }
+    if d.v2 {
+        let units = d.string.read()?
+        str_of(units.view_of())
+    } else {
+        lib0.read_var_string(mut r)?
+    }
+}
+
+/// `read_string` as UTF-16 units, which in v2 may hold half a surrogate pair.
+fn UpdateDecoder.read_units(mut d: UpdateDecoder, mut r: std.bytes.Reader) -> Vec<u16> fails { lib0.Malformed } {
+    if d.v2 { d.string.read()? } else { utf16_of(lib0.read_var_string(mut r)?) }
+}
+
+/// A key as `write_key` writes it, or the number of an earlier one.
+fn UpdateDecoder.read_key(mut d: UpdateDecoder, mut r: std.bytes.Reader) -> str fails { lib0.Malformed } {
+    if !d.v2 {
+        return lib0.read_var_string(mut r)?
+    }
+    let clock = d.key_clock.read()?
+    if clock < d.keys.len() {
+        return d.keys[clock].clone()
+    }
+    let units = d.string.read()?
+    let key = str_of(units.view_of())
+    d.keys.push(key.clone())
+    key
 }
 
 fn UpdateDecoder.read_len(mut d: UpdateDecoder, mut r: std.bytes.Reader) -> u64 fails { lib0.Malformed } {

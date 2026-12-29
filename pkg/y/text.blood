@@ -4,7 +4,7 @@
 namespace y
 
 /// A text in one document. It holds no borrow of the document.
-@derive(Copy)
+@derive(Copy, Eq)
 pub struct Text {
     priv index: u64
 }
@@ -14,36 +14,134 @@ pub fn Doc.text(mut doc: y.Doc, name: str) -> y.Text fails { y.TypeMismatch } {
     y.Text { index: root_type(mut doc.store, name, .Text)? }
 }
 
-/// Puts `s` before the unit at `index`: after anything deleted there.
+/// Puts `s` at `index` with the formats that hold there: after anything deleted, and inside a
+/// format that ends there.
 pub fn Text.insert(t: y.Text, mut tx: y.Txn, index: u64, s: str) fails { y.LengthExceeded } {
     if s.is_empty() {
         return
     }
-    let len = visible_len(tx.doc.store, t.index)
-    if index > len {
-        fail y.LengthExceeded {}
-    }
-    let left: Option<std.SlotMap.Key<Item>> = .None
-    if index == len {
-        left = last_item(tx.doc.store, t.index)
-    } else {
-        let (found, offset) = find_position(tx.doc.store, t.index, index)
-        if offset > 0 {
-            split(mut tx.doc, found, offset)
-            left = .Some(found)
-        } else {
-            left = item(tx.doc.store, found).left
-        }
-    }
-    let right = match left {
-        .Some(key) => item(tx.doc.store, key).right,
-        .None => tx.doc.store.types[t.index].start,
-    }
-    let _written = place_item(mut tx.doc, t.index, left, right, .String(utf16_of(s)))
+    reaches(tx.doc.store, t.index, index)?
+    let pos = text_position(mut tx.doc, t.index, index, true)
+    let inherited = copy_attrs(pos.current)
+    let _held = insert_formatted(mut tx.doc, t.index, mut pos, .String(utf16_of(s)), move inherited)
 }
 
-/// Deletes the characters in the `len` units from `index` on; anything else the text holds is
-/// stepped over. Past the end, it deletes those there are and then fails.
+/// Puts `s` at `index` with exactly the formats in `attributes`.
+pub fn Text.insert_with(
+    t: y.Text,
+    mut tx: y.Txn,
+    index: u64,
+    s: str,
+    attributes: y.Object,
+) fails { y.LengthExceeded, y.ValueError } {
+    check_attributes(attributes)?
+    if s.is_empty() {
+        return
+    }
+    reaches(tx.doc.store, t.index, index)?
+    let pos = text_position(mut tx.doc, t.index, index, false)
+    let _held = insert_formatted(mut tx.doc, t.index, mut pos, .String(utf16_of(s)), caller_attrs(attributes))
+}
+
+/// Puts a value at `index`, one unit long, with exactly the formats in `attributes`.
+pub fn Text.insert_embed(
+    t: y.Text,
+    mut tx: y.Txn,
+    index: u64,
+    embed: y.Value,
+    attributes: y.Object,
+) fails { y.LengthExceeded, y.ValueError } {
+    check_embed(embed)?
+    check_attributes(attributes)?
+    if embed == y.Value.Str("") {
+        return
+    }
+    reaches(tx.doc.store, t.index, index)?
+    let pos = text_position(mut tx.doc, t.index, index, false)
+    let _held = insert_formatted(mut tx.doc, t.index, mut pos, embedded(embed), caller_attrs(attributes))
+}
+
+/// Puts an empty array at `index` as `insert_embed` does, and answers it.
+pub fn Text.insert_array(
+    t: y.Text,
+    mut tx: y.Txn,
+    index: u64,
+    attributes: y.Object,
+) -> y.Array fails { y.LengthExceeded, y.ValueError } {
+    y.Array { index: insert_held(mut tx.doc, t.index, index, .Array, attributes)? }
+}
+
+/// Puts an empty map at `index` as `insert_embed` does, and answers it.
+pub fn Text.insert_map(
+    t: y.Text,
+    mut tx: y.Txn,
+    index: u64,
+    attributes: y.Object,
+) -> y.Map fails { y.LengthExceeded, y.ValueError } {
+    y.Map { index: insert_held(mut tx.doc, t.index, index, .Map, attributes)? }
+}
+
+/// Puts an empty text at `index` as `insert_embed` does, and answers it.
+pub fn Text.insert_text(
+    t: y.Text,
+    mut tx: y.Txn,
+    index: u64,
+    attributes: y.Object,
+) -> y.Text fails { y.LengthExceeded, y.ValueError } {
+    y.Text { index: insert_held(mut tx.doc, t.index, index, .Text, attributes)? }
+}
+
+priv fn insert_held(
+    mut doc: y.Doc,
+    parent: u64,
+    index: u64,
+    kind: TypeKind,
+    attributes: y.Object,
+) -> u64 fails { y.LengthExceeded, y.ValueError } {
+    check_attributes(attributes)?
+    reaches(doc.store, parent, index)?
+    let pos = text_position(mut doc, parent, index, false)
+    insert_formatted(mut doc, parent, mut pos, .Type(kind), caller_attrs(attributes))
+}
+
+/// The shared type at `index`, if it is one.
+pub fn Text.get_shared(t: y.Text, doc: y.Doc, index: u64) -> Option<y.Shared> {
+    if index >= visible_len(doc.store, t.index) {
+        return .None
+    }
+    let (key, _offset) = find_position(doc.store, t.index, index)
+    held_by(doc.store, key)
+}
+
+priv fn reaches(store: Store, parent: u64, index: u64) fails { y.LengthExceeded } {
+    if index > visible_len(store, parent) {
+        fail y.LengthExceeded {}
+    }
+}
+
+/// Gives the `len` units from `index` on the formats in `attributes`; a null value removes one.
+/// Past the end it fails and writes nothing.
+pub fn Text.format(
+    t: y.Text,
+    mut tx: y.Txn,
+    index: u64,
+    len: u64,
+    attributes: y.Object,
+) fails { y.LengthExceeded, y.ValueError } {
+    check_attributes(attributes)?
+    if len == 0 {
+        return
+    }
+    let text_len = visible_len(tx.doc.store, t.index)
+    if index >= text_len || len > text_len - index {
+        fail y.LengthExceeded {}
+    }
+    let pos = text_position(mut tx.doc, t.index, index, false)
+    format_range(mut tx.doc, t.index, mut pos, len, caller_attrs(attributes))
+}
+
+/// Deletes the characters, embeds and shared types in the `len` units from `index` on, and the
+/// formats that no longer do anything. Past the end, it deletes those there are and then fails.
 pub fn Text.delete(t: y.Text, mut tx: y.Txn, index: u64, len: u64) fails { y.LengthExceeded } {
     if len == 0 {
         return
@@ -53,27 +151,34 @@ pub fn Text.delete(t: y.Text, mut tx: y.Txn, index: u64, len: u64) fails { y.Len
         fail y.LengthExceeded {}
     }
     let past_end = len > text_len - index
-    let (found, offset) = find_position(tx.doc.store, t.index, index)
-    let first = if offset > 0 { split(mut tx.doc, found, offset) } else { found }
-    loop (next: Option<std.SlotMap.Key<Item>> = .Some(first), rest: u64 = len) {
-        if rest == 0 {
-            break
-        }
-        let .Some(key) = next else { break }
-        let it = item(tx.doc.store, key)
-        if it.deleted || !(it.content is .String(_) || it.content is .Type(_)) {
-            continue(it.right, rest)
-        }
-        let size = it.len
-        if rest < size {
-            split(mut tx.doc, key, rest)
-        }
-        delete_item(mut tx.doc.store, mut tx.doc.current.deleted, key)
-        continue(item(tx.doc.store, key).right, rest - std.num.min(rest, size))
-    }
+    let pos = text_position(mut tx.doc, t.index, index, true)
+    delete_range_at(mut tx.doc, t.index, mut pos, len)
     if past_end {
         fail y.LengthExceeded {}
     }
+}
+
+/// Sets an attribute of the text itself, which is no part of its content.
+pub fn Text.set_attribute(t: y.Text, mut tx: y.Txn, name: str, move value: y.Value) fails { y.ValueError } {
+    set_value(mut tx.doc, t.index, name, move value)?
+}
+
+pub fn Text.remove_attribute(t: y.Text, mut tx: y.Txn, name: str) {
+    y.Map { index: t.index }.delete(mut tx, name)
+}
+
+pub fn Text.get_attribute(t: y.Text, doc: y.Doc, name: str) -> Option<y.Value> {
+    y.Map { index: t.index }.get(doc, name)
+}
+
+/// The attributes as entries, in the order they were first set.
+pub fn Text.attributes(t: y.Text, doc: y.Doc) -> Vec<y.MapEntry> {
+    y.Map { index: t.index }.entries(doc)
+}
+
+/// What the reported transaction did to the text's attributes.
+pub fn Text.attribute_changes(t: y.Text, doc: y.Doc) -> Vec<y.KeyChange> {
+    y.Map { index: t.index }.changes(doc)
 }
 
 /// The number of UTF-16 units.
@@ -121,7 +226,7 @@ priv fn boundary(store: Store, parent: u64, units: u64, bytes: u64) -> (u64, u64
     let next = store.types[parent].start
     while next is .Some(key) {
         let it = item(store, key)
-        if !it.deleted {
+        if !it.deleted && countable(it) {
             if it.content is .String(run) {
                 // A surrogate pair never spans items: a cut replaces both halves.
                 for unit in run {

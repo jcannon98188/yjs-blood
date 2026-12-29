@@ -97,6 +97,8 @@ test "a copy of a text copies the types it holds, unlike Yjs's clone" {
     let update: [u8] = [1, 4, 7, 0, 4, 1, 1, 116, 1, 97, 132, 7, 0, 1, 98, 199, 7, 0, 7, 1, 0, 8, 0, 7, 2, 1, 125, 5, 0]
     let doc = Doc.new(7, 0)
     doc.apply_update(update, .{}, { _, _ => })?
+    // The update is in the document's own client ID, so it took a new one.
+    doc.client_id = 7
     let t = doc.text("t")?
     let b = doc.array("b")?
     let updates: Vec<Vec<u8>> = []

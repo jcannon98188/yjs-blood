@@ -287,8 +287,9 @@ Each is a thin vertical slice (local edit, encoding, harness). The v1/v2 encoder
 - The quick run agrees byte for byte on all three targets.
 - `blood check` and `blood lint` are clean.
 - Its new decoders reject malformed input without trapping.
-- A one-hour deep run finds no new failure.
 - Its benchmark growth checks pass (from milestone 2).
+
+The one-hour deep run is not a condition for each milestone. It is run once, on the integration branch with everything merged, and whatever it finds is fixed then. This overrides the deep run line in the tickets. The growth checks stay per milestone, and a Blood upgrade still needs its own deep run.
 
 ## Toolchain
 
@@ -322,6 +323,12 @@ Each is a thin vertical slice (local edit, encoding, harness). The v1/v2 encoder
 - Text writes past the end fail (Yjs appends, truncates, pads or ignores). `insert` does not add null keys to the caller's attributes. `apply_delta` rejects shared types and subdocuments. Undefined format values fail at the call.
 - "Insert a copy" keeps text attributes, `XmlText` attributes and copies `XmlHook` nesting deeply, where `clone` does not.
 - `toDOM` is omitted. XML children inserted through the API are XML nodes only. Query and walker skip non-nodes where Yjs throws. Case mapping ignores locale.
+- `apply_delta` with a delete on a text with no items does nothing (Yjs throws a `TypeError`).
+- An empty string embed writes nothing (Yjs `insertEmbed` writes a zero-length struct).
+- A `null` embed is refused before writing (Yjs throws partway through).
+- `apply_delta` refuses a delta adding more than 16,777,216 padding newlines.
+- A format value with a nested object or array, written again, is not treated as the one already stored.
+- `__proto__` as a format key is an ordinary key: `to_delta` lists it (Yjs leaves it out), `insert_with` other attributes removes it (Yjs keeps it), and `insert` inside an object value of it adds no formats (Yjs writes the object's properties as formats).
 
 ### Snapshots and positions
 
@@ -373,6 +380,10 @@ Each is a thin vertical slice (local edit, encoding, harness). The v1/v2 encoder
 
 - An update with a client ID or clock above 2^53-1 is rejected as malformed (Yjs rounds it).
 - States are compared by value. Yjs can report "unchanged" for states that share a nested object by reference where equal copies count as changed (only visible with a nested `constructor` key or NaN).
+
+### Relative positions (found in "Change events" deep run)
+
+- A relative position with a client ID above 2^53-1 is rejected as malformed (Yjs rounds it).
 
 ### Updates (found in "Peers exchange updates in order")
 

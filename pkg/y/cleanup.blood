@@ -13,6 +13,10 @@ pub enum ContentKind {
     Deleted
     /// A shared type, with everything in it.
     Type
+    /// The start or end of a text's format.
+    Format
+    /// A value inside a text.
+    Embed
 }
 
 /// What a `gc_filter` is told about a deleted struct: the units from `clock` on that `client` wrote
@@ -41,6 +45,8 @@ priv fn info(store: Store, it: Item) -> y.ItemInfo {
             .String(_) => .String,
             .Deleted => .Deleted,
             .Type(_) => .Type,
+            .Format { key: _, value: _, object: _ } => .Format,
+            .Embed(_) => .Embed,
             .Gc => assert false,
         },
     }
@@ -127,11 +133,11 @@ priv fn merge_deleted(mut store: Store, deleted: Vec<Range>) {
     }
 }
 
-/// Joins the structs written since `before`.
-priv fn merge_new(mut store: Store, before: Vec<u64>) {
-    for client in 0..store.clients.len() {
+/// Joins the structs the transaction wrote: the clients that had moved from `before` to `after`.
+priv fn merge_new(mut store: Store, before: Vec<u64>, after: Vec<u64>) {
+    for client in 0..after.len() {
         let was = if client < before.len() { before[client] } else { 0 }
-        if client_state(store, client) == was {
+        if after[client] == was {
             continue
         }
         let first = std.num.max(find_index(store, client, was), 1)
@@ -198,6 +204,8 @@ priv fn mergeable(store: Store, left_key: std.SlotMap.Key<Item>, right_key: std.
         .String(_) => right.content is .String(_),
         .Deleted => right.content is .Deleted,
         .Type(_) => false,
+        .Format { key: _, value: _, object: _ } => false,
+        .Embed(_) => false,
         .Gc => false,
     }
     same_kind
@@ -212,6 +220,9 @@ priv fn mergeable(store: Store, left_key: std.SlotMap.Key<Item>, right_key: std.
 priv fn merge(mut store: Store, left: std.SlotMap.Key<Item>, right: std.SlotMap.Key<Item>) {
     let gone_item = item(store, right)
     let linked = !(gone_item.content is .Gc)
+    if linked {
+        merge_markers(mut store, left, right)
+    }
     if linked && item(store, right).sub.is_none() {
         tree_remove(mut store, right)
     }
@@ -243,6 +254,8 @@ priv fn merge(mut store: Store, left: std.SlotMap.Key<Item>, right: std.SlotMap.
         // Refused by `mergeable`.
         .Binary(_) => assert false,
         .Type(_) => assert false,
+        .Format { key: _, value: _, object: _ } => assert false,
+        .Embed(_) => assert false,
         .Deleted => {}
         .Gc => items[at].content = .Gc
     }

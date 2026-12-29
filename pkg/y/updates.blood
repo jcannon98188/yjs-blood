@@ -12,7 +12,9 @@ struct Update {
 priv fn decode_update(bytes: [u8], v2: bool) -> Update fails { lib0.Malformed } {
     let r = std.bytes.Reader.new(bytes)
     let d = if v2 { decoder_v2(mut r)? } else { decoder_v1()? }
-    let blocks = read_blocks(mut d, mut r)?
+    // Only the document's own bytes are read here, so there is no cap.
+    let uncapped = new_budget(std.u64.MAX)
+    let blocks = read_blocks(mut d, mut r, mut uncapped)?
     blocks.reverse()
     let structs: Vec<StructRef> = []
     while pop_last(mut blocks) is .Some(block) {
@@ -24,16 +26,7 @@ priv fn decode_update(bytes: [u8], v2: bool) -> Update fails { lib0.Malformed } 
         }
     }
     let deletes: Vec<Range> = []
-    let clients = lib0.read_var_uint(mut r)?
-    for _ in 0..clients {
-        let client = d.read_ds_client(mut r)?
-        let ranges = lib0.read_var_uint(mut r)?
-        for _ in 0..ranges {
-            let clock = d.read_ds_clock(mut r)?
-            let len = d.read_ds_len(mut r)?
-            deletes.push(Range { client, clock, len })
-        }
-    }
+    read_delete_set(mut d, mut r, mut uncapped, mut deletes)?
     Update { structs: move structs, deletes: move deletes }
 }
 

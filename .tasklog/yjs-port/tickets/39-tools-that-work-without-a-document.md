@@ -1,11 +1,12 @@
 ---
 kind: ticket
 title: Tools that work without a document
-status: open
+status: claimed
+claimed_by: impl-39
 blocked_by: [38]
 tags: [ready-for-agent, enhancement]
 created: 2026-12-29
-updated: 2026-12-29
+updated: 2026-12-29T15:10:19Z
 ---
 
 ## Question

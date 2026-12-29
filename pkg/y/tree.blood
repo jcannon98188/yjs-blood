@@ -19,7 +19,7 @@ priv fn loose_node() -> Node {
 }
 
 priv fn weight(item: Item) -> u64 {
-    if item.deleted { 0 } else { item.len }
+    if item.deleted || item.content is .Format { key: _, value: _, object: _ } { 0 } else { item.len }
 }
 
 priv fn node(store: Store, key: std.SlotMap.Key<Item>) -> Node {
@@ -68,6 +68,21 @@ priv fn find_position(store: Store, parent: u64, index: u64) -> (std.SlotMap.Key
             let .Some(right) = it.node.right else { assert false }
             continue(right, rest - before - weight(it))
         }
+    }
+}
+
+/// The visible length of what comes before an item in its sequence. A map entry is in no tree, so
+/// nothing is before it.
+priv fn visible_before(store: Store, key: std.SlotMap.Key<Item>) -> u64 {
+    let own = node(store, key)
+    let before = sum_of(store, own.left)
+    loop (at: std.SlotMap.Key<Item> = key, total: u64 = before) {
+        let .Some(above) = node(store, at).parent else { break total }
+        let up = item(store, above)
+        if up.node.right == Option.Some(at) {
+            continue(above, total + sum_of(store, up.node.left) + weight(up))
+        }
+        continue(above, total)
     }
 }
 

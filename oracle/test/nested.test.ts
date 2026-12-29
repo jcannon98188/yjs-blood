@@ -101,8 +101,8 @@ for (const target of TARGETS) {
       agrees(peers())
     })
 
-    // The port never fetches the root of such a copy, so Yjs must not either.
-    test('a copy that becomes a failed body leaves the root it would copy unfetched', () => {
+    // The peer's array, read as a text, holds a type, and the copy fetches that root on both sides.
+    test('a copy of a text that holds a type agrees with Yjs', () => {
       agrees([
         { op: 'newDoc', clientID: 5 },
         { op: 'newDoc', clientID: 7 },

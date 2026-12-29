@@ -45,10 +45,28 @@ export type ArrayOperation =
   | { op: 'unshift'; array: string; values: Value[] }
   | { op: 'remove'; array: string; index?: number; length?: number; pick?: Pick }
 
+/** The formats of a call. A null value removes one. */
+export type Attributes = { [name: string]: Value }
+
+export type DeltaStep =
+  | { insert: string; attributes: Attributes }
+  | { embed: Value; attributes: Attributes }
+  | { retain: number; attributes: Attributes }
+  | { delete: number }
+
 /** `text` is the name of a root text. Positions count UTF-16 units. */
 export type TextOperation =
   | { op: 'textInsert'; text: string; index?: number; string: string; pick?: Pick }
   | { op: 'textDelete'; text: string; index?: number; length?: number; pick?: Pick }
+  | { op: 'textFormat'; text: string; index?: number; length?: number; attributes: Attributes; pick?: Pick }
+  /** An insert with exactly these formats. */
+  | { op: 'textInsertWith'; text: string; index?: number; string: string; attributes: Attributes; pick?: Pick }
+  | { op: 'textEmbed'; text: string; index?: number; embed: Value; attributes: Attributes; pick?: Pick }
+  | { op: 'textApplyDelta'; text: string; dropFinalNewline: boolean; delta: DeltaStep[] }
+  | { op: 'textSetAttribute'; text: string; name: string; value: Value }
+  | { op: 'textRemoveAttribute'; text: string; name: string }
+  /** An empty shared type at a position, as an embed. */
+  | { op: 'textInsertInto'; text: string; index?: number; type: TypeKind; attributes: Attributes; pick?: Pick }
 
 /** What a transaction's body does. `map` is the name of a root map. */
 export type Operation =
@@ -85,6 +103,28 @@ export type Modification = 'keep' | 'wrap' | 'null' | 'zero' | 'forget'
  */
 export type UpdatePick = { from: number; damage: 'none' | 'cut' | 'flip' | 'append'; at: number; byte: number }
 
+/**
+ * A relative position the generator leaves open: one an earlier step made, perhaps damaged. Running
+ * the script on Yjs turns it into `bytes` or `text`. In JSON, `flip` puts junk in a field and
+ * `append` takes one out.
+ */
+export type PositionPick = {
+  from: number
+  form: 'binary' | 'json'
+  damage: 'none' | 'cut' | 'flip' | 'append'
+  at: number
+  byte: number
+}
+
+export type PositionStep =
+  /** Answers the binary and JSON forms of a place in an array or text, or false past its end. */
+  | { op: 'relativePosition'; doc: number; at: Place; index?: number; assoc: number; pick?: Pick }
+  /**
+   * Reads one form. Answers false if it was refused, else both forms of what was read, then null if
+   * it does not resolve, else the root name, the kind and value of a nested type, index and assoc.
+   */
+  | { op: 'readPosition'; doc: number; follow: boolean; bytes?: Uint8Array; text?: string; pick?: PositionPick }
+
 /** `awareness` is the index of an instance in creation order. */
 export type AwarenessStep =
   | { op: 'newAwareness'; clientID: number }
@@ -118,7 +158,14 @@ export type SyncStep =
 
 /** `doc` is the index of a document in creation order. */
 export type Step =
-  | { op: 'newDoc'; clientID: number; seed?: number; gc?: boolean; gcFilter?: GcFilter }
+  /** A twin, which shares another document's client ID, writes nothing until it has changed its own. */
+  | { op: 'newDoc'; clientID: number; seed?: number; gc?: boolean; gcFilter?: GcFilter; twin?: boolean }
+  /**
+   * From here on, each transaction answers its v2 update too, in an array after the v1 one, and
+   * keeps it for the deliveries. Before this, a delivery of a v2 update gives nothing.
+   */
+  | { op: 'reportV2' }
+  | { op: 'updateV2'; doc: number }
   | { op: 'stateVector'; doc: number }
   | { op: 'updateV1'; doc: number }
   | { op: 'echo'; value: Value }
@@ -141,6 +188,10 @@ export type Step =
   | { op: 'nestedRead'; doc: number; at: Place }
   | { op: 'textLen'; doc: number; text: string }
   | { op: 'textToString'; doc: number; text: string }
+  /** Each insert as [0, content, attributes], or [1, kind, attributes] for a shared type. */
+  | { op: 'textToDelta'; doc: number; text: string }
+  /** The text's own attributes as [name, value]. */
+  | { op: 'textAttributes'; doc: number; text: string }
   /** The UTF-8 bytes before a UTF-16 position, or undefined where there is no such place. */
   | { op: 'textByteOffset'; doc: number; text: string; index: number }
   /** The UTF-16 position `byte` bytes into the string, or undefined. */
@@ -149,19 +200,27 @@ export type Step =
    * Applies to `to` up to `count` more of the updates the script's transactions reported, oldest
    * first, so that each comes after what it builds on. Answers the updates `to` reported.
    */
-  | { op: 'deliver'; to: number; count: number }
+  | { op: 'deliver'; to: number; count: number; v2?: boolean }
   /**
    * Applies to `to` one of those updates, whichever `at` falls on, however early, late or often it
    * has had it. Leaves what `deliver` gives next as it is. Answers the updates `to` reported.
    */
-  | { op: 'redeliver'; to: number; at: number }
+  | { op: 'redeliver'; to: number; at: number; v2?: boolean }
   /** Applies to `to` what `from` says its state vector lacks. Answers that update, then the reports. */
-  | { op: 'sync'; from: number; to: number }
+  | { op: 'sync'; from: number; to: number; v2?: boolean }
   /**
    * Applies `update` to `doc`, as a benchmark does with updates made beforehand. Answers the updates
    * `doc` reported, then null if the port refused it.
    */
   | { op: 'apply'; doc: number; update: Uint8Array }
+  /**
+   * Sets what the observer of `doc` reads from now on: everything about each event, and which of the
+   * types at `within` each changed type is within.
+   */
+  | { op: 'observe'; doc: number; within: Place[] }
+  /** Answers what the observer of `doc` read since the last such step. */
+  | { op: 'events'; doc: number }
+  | PositionStep
   | AwarenessStep
   | SyncStep
   /** Only the port: it traps, which tests the driver. */
