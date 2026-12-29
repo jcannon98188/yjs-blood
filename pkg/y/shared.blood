@@ -157,14 +157,18 @@ struct Snapshot {
 }
 
 struct Part {
-    /// The map key, in a map.
+    /// The map key, in a map, or the name of a text's attribute.
     key: Option<str>
     held: Held
+    /// The formats of a part of a text's content.
+    attributes: Attrs
 }
 
 enum Held {
-    /// One value of a sequence or a map; in a text, a run of characters between two types.
+    /// One value of a sequence or a map; in a text, a run of characters.
     Value(y.Value)
+    /// A text's embed.
+    Embed(y.Value)
     /// A type, by its place in the snapshots.
     Type(u64)
 }
@@ -198,17 +202,47 @@ priv fn snapshot(store: Store, root: u64, in_texts: bool) -> Vec<Snapshot> {
                 next = item(store, key).right
             }
         }
+        // A text being copied is read with its formats, and its attributes after it.
+        if kind == .Text && in_texts {
+            for run in runs(store, index) {
+                let held: Held = match run.what {
+                    .String(units) => .Value(.Str(str_of(units.view_of()))),
+                    .Embed(value) => .Embed(value.clone()),
+                    .Type(_) => {
+                        types.push(run.held)
+                        depths.push(depth + 1)
+                        .Type(types.len() - 1)
+                    }
+                }
+                parts.push(Part { key: .None, held, attributes: copy_attrs(run.attributes) })
+            }
+            for name in store.types[index].keys {
+                let .Some(current) = store.types[index].map.get_cloned(name) else { continue }
+                let it = item(store, current)
+                if it.deleted {
+                    continue
+                }
+                let held: Held = if it.content is .Type(inner) {
+                    types.push(inner)
+                    depths.push(depth + 1)
+                    .Type(types.len() - 1)
+                } else {
+                    .Value(value_at(it, it.len - 1))
+                }
+                parts.push(Part { key: .Some(name.clone()), held, attributes: new_attrs() })
+            }
+            all.push(Snapshot { kind, depth, parts })
+            at += 1
+            continue
+        }
         let units: Vec<u16> = []
         for (name, key) in shown {
             let it = item(store, key)
             if it.content is .Type(inner) {
                 if kind == .Text {
-                    if !in_texts {
-                        continue
-                    }
-                    push_run(mut parts, mut units)
+                    continue
                 }
-                parts.push(Part { key: name.clone(), held: .Type(types.len()) })
+                parts.push(Part { key: name.clone(), held: .Type(types.len()), attributes: new_attrs() })
                 types.push(inner)
                 depths.push(depth + 1)
             } else if kind == .Text {
@@ -219,10 +253,10 @@ priv fn snapshot(store: Store, root: u64, in_texts: bool) -> Vec<Snapshot> {
                 }
             } else if kind == .Map {
                 // The last of its units, as `get` has it.
-                parts.push(Part { key: name.clone(), held: .Value(value_at(it, it.len - 1)) })
+                parts.push(Part { key: name.clone(), held: .Value(value_at(it, it.len - 1)), attributes: new_attrs() })
             } else {
                 for i in 0..it.len {
-                    parts.push(Part { key: .None, held: .Value(value_at(it, i)) })
+                    parts.push(Part { key: .None, held: .Value(value_at(it, i)), attributes: new_attrs() })
                 }
             }
         }
@@ -236,7 +270,7 @@ priv fn snapshot(store: Store, root: u64, in_texts: bool) -> Vec<Snapshot> {
 /// Ends a text's run of characters, if there is one.
 priv fn push_run(mut parts: Vec<Part>, mut units: Vec<u16>) {
     if !units.is_empty() {
-        parts.push(Part { key: .None, held: .Value(.Str(str_of(units.view_of()))) })
+        parts.push(Part { key: .None, held: .Value(.Str(str_of(units.view_of()))), attributes: new_attrs() })
         units.clear()
     }
 }
@@ -289,6 +323,8 @@ priv fn value_of(store: Store, root: u64) -> y.Value fails { y.ValueError } {
 priv fn take_part(held: Held, mut built: Vec<y.Value>, count: u64) -> y.Value {
     match held {
         .Value(value) => value.clone(),
+        // Only in a snapshot for a copy.
+        .Embed(_) => assert false,
         .Type(at) => std.mem.replace(mut built[count - 1 - at], .Undefined),
     }
 }
