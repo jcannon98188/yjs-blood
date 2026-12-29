@@ -49,6 +49,7 @@ A spec and architecture for a wire-compatible implementation of Yjs 13 in Blood,
 - [Shape of the XML types](tickets/17-shape-of-the-xml-types.md): Four `Copy` handles with no inheritance; the API inserts only XML nodes but reads whatever a peer sent; traversal, query and `toString` follow Yjs (Unicode case table included); only `toDOM` is omitted; every shared type gets "insert a copy" in place of `clone`.
 - [Rich-text formatting and deltas](tickets/18-rich-text-formatting-and-deltas.md): One delta type for reading and applying; inheriting inserts are a separate method from explicit formats; out-of-range text writes fail (except inside `apply_delta`); reading an event delta takes `mut` and writes as Yjs does; formatting cleanup is reproduced, quirks included.
 - [Snapshots and relative positions](tickets/19-snapshots-and-relative-positions.md): Restoring a snapshot returns update bytes the app applies itself; snapshot reads fix Yjs's merged-item bug; absolute positions name `Root(name)` or a nested handle and never create a root; positions past the end fail.
+- [How benchmarks against Yjs are set up](tickets/20-how-benchmarks-against-yjs-are-set-up.md): Speed against Yjs is reported and never gates, but growth from N to 4N worse than twice Yjs's fails; the oracle driver runs the same scripts on both (native and freestanding wasm), by hand at each milestone and release, from milestone 2.
 
 ## Not yet specified
 
