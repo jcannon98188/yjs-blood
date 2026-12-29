@@ -91,6 +91,7 @@ priv fn collect_children(mut store: Store, holder: u64) {
         store.types[parent].start = .None
         store.types[parent].root = .None
         store.types[parent].map = std.BTreeMap.new()
+        store.types[parent].first = std.BTreeMap.new()
         store.types[parent].keys = []
     }
 }

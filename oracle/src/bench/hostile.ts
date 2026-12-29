@@ -9,7 +9,9 @@ import type { Workload } from './workloads.ts'
 const PEER = 7
 
 const HAS_ORIGIN = 0x80
+const HAS_SUB = 0x20
 const STRING_REF = 4
+const ANY_REF = 8
 
 /** A range of the peer's units: its first clock and its length. */
 type Range = [number, number]
@@ -60,6 +62,48 @@ function writeRoot(encoder: encoding.Encoder, name: string): void {
   encoding.writeVarString(encoder, name)
 }
 
+/** An entry of the root map `map` under `key`, set to `null` with no neighbour. */
+function writeSet(encoder: encoding.Encoder, key: string): void {
+  encoding.writeUint8(encoder, ANY_REF | HAS_SUB)
+  writeRoot(encoder, 'map')
+  encoding.writeVarString(encoder, key)
+  writeNull(encoder)
+}
+
+function writeNull(encoder: encoding.Encoder): void {
+  encoding.writeVarUint(encoder, 1)
+  encoding.writeUint8(encoder, 126)
+}
+
+/** The client that writes the history which the peer's sets go in before. */
+const EARLIER = 9
+
+/**
+ * Client 9 sets one key N times, each after the last. Then the peer sets it N times as if it had seen
+ * none of that, so every one of its sets goes in before the whole history.
+ */
+function setsBeforeAHistory(n: number): Uint8Array {
+  const encoder = encoding.createEncoder()
+  encoding.writeVarUint(encoder, 2)
+  for (const client of [EARLIER, PEER]) {
+    encoding.writeVarUint(encoder, n)
+    encoding.writeVarUint(encoder, client)
+    encoding.writeVarUint(encoder, 0)
+    for (let i = 0; i < n; i++) {
+      if (client === PEER || i === 0) {
+        writeSet(encoder, 'key')
+      } else {
+        encoding.writeUint8(encoder, ANY_REF | HAS_ORIGIN)
+        encoding.writeVarUint(encoder, client)
+        encoding.writeVarUint(encoder, i - 1)
+        writeNull(encoder)
+      }
+    }
+  }
+  encoding.writeVarUint(encoder, 0)
+  return encoding.toUint8Array(encoder)
+}
+
 const applied = (update: Uint8Array): Step[] => [{ op: 'newDoc', clientID: 1 }, { op: 'apply', doc: 0, update }]
 
 export const HOSTILE: Workload[] = [
@@ -84,5 +128,11 @@ export const HOSTILE: Workload[] = [
     what: 'apply one update of N one-letter structs and N delete ranges, each of all of them',
     n: 4_000,
     steps: (n) => applied(structsOf(n, writeLetter, Array.from({ length: n }, (): Range => [0, n]))),
+  },
+  {
+    name: 'map sets with no origin',
+    what: 'apply one update that sets a key N times, then N times more as if from a peer that saw none of it',
+    n: 4_000,
+    steps: (n) => applied(setsBeforeAHistory(n)),
   },
 ]

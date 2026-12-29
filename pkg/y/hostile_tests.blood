@@ -58,3 +58,41 @@ test "a range that reaches past one before it and past the document is still pen
     assert doc.array("a")?.to_vec(doc) == []
     assert doc.store.pending_deletes.is_some()
 }
+
+/// Client 9 sets the key `k` of the root map `m` `n` times. Then client 5 sets it `sets` times, each
+/// time as if it had seen none: every one of those goes in before the whole history.
+priv fn sets_before_a_history(n: u64, sets: u64) -> Vec<u8> {
+    let e = lib0.Encoder.new()
+    e.write_var_uint(2)
+    for (client, count) in [(9u64, n), (5u64, sets)] {
+        e.write_var_uint(count)
+        e.write_var_uint(client)
+        e.write_var_uint(0)
+        for i in 0..count {
+            if i == 0 || client == 5 {
+                e.write_u8(40)
+                e.write_var_uint(1)
+                e.write_var_string("m")
+                e.write_var_string("k")
+            } else {
+                e.write_u8(136)
+                e.write_var_uint(client)
+                e.write_var_uint(i - 1)
+            }
+            // One value: `null`.
+            e.write_var_uint(1)
+            e.write_u8(126)
+        }
+    }
+    e.write_var_uint(0)
+    e.into_bytes()
+}
+
+// Yjs walks back through the history at every one of those sets, 16 million steps here.
+test "sets of a key with no origin do not walk its history" {
+    let update = sets_before_a_history(4000, 4000)
+    let doc = Doc.new(1, 0)
+    apply_within_budget(mut doc, update.view_of())?
+    check_store(doc.store)
+    assert doc.map("m")?.get(doc, "k") == Option.Some(y.Value.Null)
+}
