@@ -97,7 +97,8 @@ priv fn collect_children(mut store: Store, holder: u64) {
 
 /// Makes a child of a collected type a `GC` struct, and queues the type it held.
 priv fn bury(mut store: Store, mut pending: Vec<u64>, key: std.SlotMap.Key<Item>) {
-    if item(store, key).content is .Type(index) {
+    let found = item(store, key)
+    if found.content is .Type(index) {
         pending.push(index)
     }
     let at = slot(store, key)
@@ -209,7 +210,8 @@ priv fn mergeable(store: Store, left_key: std.SlotMap.Key<Item>, right_key: std.
 }
 
 priv fn merge(mut store: Store, left: std.SlotMap.Key<Item>, right: std.SlotMap.Key<Item>) {
-    let linked = !(item(store, right).content is .Gc)
+    let gone_item = item(store, right)
+    let linked = !(gone_item.content is .Gc)
     if linked && item(store, right).sub.is_none() {
         tree_remove(mut store, right)
     }
