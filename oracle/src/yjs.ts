@@ -138,12 +138,8 @@ const plain = (value: unknown): unknown => (value instanceof Y.AbstractType ? un
 function deepWellFormed(value: unknown): unknown {
   if (typeof value !== 'object' || value === null || value instanceof Uint8Array) return wellFormed(value)
   if (Array.isArray(value)) return value.map(deepWellFormed)
-  return Object.fromEntries(
-    Object.entries(value)
-      // The port's maps drop it, as its values do.
-      .filter(([key]) => key !== '__proto__')
-      .map(([key, item]) => [key, deepWellFormed(item)]),
-  )
+  // A map's `__proto__` key is already gone, as it is from the port's.
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, deepWellFormed(item)]))
 }
 
 type ArrayRead = Extract<Step, { op: 'arrayGet' | 'arrayLen' | 'arraySlice' | 'arrayToVec' | 'arrayToValue' }>
@@ -244,22 +240,22 @@ function textHoldsTypes(type: Shared): boolean {
 /** The documents of a script, and the one a transaction is on. */
 type Docs = { all: Y.Doc[]; current: number }
 
-/** Yjs's `clone` of the type to copy, not yet in any document. */
-function clone(docs: Docs, source: Source): Shared {
-  source.doc = (source.doc ?? docs.current) % docs.all.length
-  return find(docs.all[source.doc], source).clone() as Shared
-}
-
 /**
- * Yjs's `clone` puts the same instance of a type held by a text into both texts, where the port
- * copies it, which a Blood test covers. Such a copy becomes a failed body on both sides.
+ * Yjs's `clone` of the type to copy, not yet in any document.
+ *
+ * It puts the same instance of a type held by a text into both texts, where the port copies it,
+ * which a Blood test covers. Such a copy becomes a failed body on both sides.
  */
-function refuseBrokenClone(docs: Docs, operation: Operation & { from: Source }) {
-  const doc = (operation.from.doc ?? docs.current) % docs.all.length
-  if (textHoldsTypes(find(docs.all[doc], operation.from))) {
+function clone(docs: Docs, operation: Operation & { from: Source }): Shared {
+  const source = operation.from
+  // Before anything can fail, as the port reads the whole operation first.
+  source.doc = (source.doc ?? docs.current) % docs.all.length
+  const found = find(docs.all[source.doc], source)
+  if (textHoldsTypes(found)) {
     Object.assign(operation, { op: 'fail' })
     throw new ScriptFailed()
   }
+  return found.clone() as Shared
 }
 
 function apply(docs: Docs, operations: Operation[]) {
@@ -319,21 +315,18 @@ function applyOne(docs: Docs, operation: Operation, target?: Shared) {
     case 'insertCopy': {
       const into = array(operation.array)
       resolve(operation, into.length)
-      refuseBrokenClone(docs, operation)
-      const copy = clone(docs, operation.from)
+      const copy = clone(docs, operation)
       forget(into, () => into.insert(operation.index!, [copy]))
       break
     }
     case 'pushCopy': {
       const into = array(operation.array)
-      refuseBrokenClone(docs, operation)
-      into.push([clone(docs, operation.from)])
+      into.push([clone(docs, operation)])
       break
     }
     case 'setCopy': {
       const into = map(operation.map)
-      refuseBrokenClone(docs, operation)
-      into.set(operation.key, clone(docs, operation.from))
+      into.set(operation.key, clone(docs, operation))
       break
     }
     default:
