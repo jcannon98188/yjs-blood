@@ -1,0 +1,3 @@
+# Observers are passed with each call, not registered
+
+Yjs registers observers on a document or shared type. We decided instead that `transact` and `apply_update` take the observer as an argument, and that writes need a transaction. Blood cannot store a closure that captures anything, so registration would limit observers to plain functions that cannot reach application state. Queuing events for the app to drain was rejected because Yjs observers run in the middle of transaction cleanup, and writing from one (or reading a text delta there) can change the bytes. The cost is that there is no `observe`/`unobserve`: independent parts of an application share one observer.

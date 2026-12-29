@@ -13,7 +13,7 @@ A spec and architecture for a wire-compatible implementation of Yjs 13 in Blood,
 ## Notes
 
 
-**Domain:** a CRDT library in Blood. Use the terms in `GLOSSARY.md`; see `docs/adr/0001-correctness-without-an-external-prover.md`. Read the Blood skill (see `AGENTS.md`) before writing any Blood. Blood 0.0.26 lives in the `FedoraLinux-45` WSL distro.
+**Domain:** a CRDT library in Blood. Use the terms in `GLOSSARY.md`; see the decision records in `docs/adr/`. Read the Blood skill (see `AGENTS.md`) before writing any Blood. Blood 0.0.26 lives in the `FedoraLinux-45` WSL distro.
 
 **Skills:** `grilling` and `domain-modeling` for grilling tickets, `prototype` for prototype tickets, `research` for research tickets.
 
@@ -35,12 +35,13 @@ A spec and architecture for a wire-compatible implementation of Yjs 13 in Blood,
 - [What Blood 0.0.26 gives and limits us](tickets/03-what-blood-0-0-26-gives-and-limits-us.md): Blood can carry the port; watch map ordering, float formatting, shallow wasm recursion, the lack of `blood test --target`, and that wasm exports need an `ffi` manifest block.
 - [What the model check and contracts cover](tickets/05-what-the-model-check-and-contracts-cover.md): Model only conflict resolution (sequence and map), replay it on the real code with `conform`, keep contracts constant-time and never reachable from peer data, and size bounds by planted bugs.
 - [Representing the struct store in Blood](tickets/06-representing-the-struct-store-in-blood.md): One slot map of items per document with keys as links, clock-sorted key lists per client, and a balanced tree (a treap in the prototype) over each sequence for position lookup instead of Yjs's search markers.
+- [Representing JavaScript values](tickets/07-representing-javascript-values.md): One recursive value enum with a single `f64` number case and a JavaScript-ordered object type; `str` for values and keys, UTF-16 units for document text, a nesting limit, and Yjs's equality rule inside formatting.
+- [Shape of the public API](tickets/08-shape-of-the-public-api.md): The observer is passed with each `transact` and `apply_update` call rather than registered; writes need a transaction, shared types are small handles, and nested types are inserted empty then filled.
 
 ## Not yet specified
 
 
-- Design of the features built on the core: XML types, subdocuments, UndoManager, snapshots, relative positions, rich-text formatting.
-- Design of sync and awareness, including how time, timeouts and random client IDs enter (effects, and control of them under test).
+- Design of the remaining features built on the core: XML types, snapshots, relative positions, rich-text formatting.
 - How benchmarks against Yjs are set up.
 - How the Blood version is pinned and upgraded while Blood is pre-alpha.
 - Writing the spec itself (`yjs-port/spec`) once the decisions are made.

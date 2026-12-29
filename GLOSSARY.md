@@ -8,6 +8,20 @@ A Blood implementation of the Yjs CRDT whose peers can collaborate with JavaScri
 The JavaScript CRDT library on the 13.6 line, whose behaviour and update formats this project implements.
 _Avoid_: the original, upstream (when Yjs itself is meant)
 
+**Value**:
+Plain data that a document holds in a shared type or an attribute: undefined, null, boolean, number, bigint, string, binary, array or object. A shared type or a subdocument is not a value.
+_Avoid_: any, JSON value
+
+**Transaction**:
+A batch of changes to one document that observers are told about together. In the Blood implementation every write happens in one.
+
+**Origin**:
+The mark a transaction carries to say who or what caused it.
+
+**Observer**:
+The application's function that a transaction reports its events to. It is passed with the call that starts the transaction, not registered on the document.
+_Avoid_: listener, subscription
+
 **Wire-compatible**:
 A Blood peer and a Yjs peer can exchange updates in either direction and end up with the same document.
 _Avoid_: compatible, interoperable
