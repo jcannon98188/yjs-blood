@@ -323,6 +323,12 @@ The one-hour deep run is not a condition for each milestone. It is run once, on 
 - Text writes past the end fail (Yjs appends, truncates, pads or ignores). `insert` does not add null keys to the caller's attributes. `apply_delta` rejects shared types and subdocuments. Undefined format values fail at the call.
 - "Insert a copy" keeps text attributes, `XmlText` attributes and copies `XmlHook` nesting deeply, where `clone` does not.
 - `toDOM` is omitted. XML children inserted through the API are XML nodes only. Query and walker skip non-nodes where Yjs throws. Case mapping ignores locale.
+- `apply_delta` with a delete on a text with no items does nothing (Yjs throws a `TypeError`).
+- An empty string embed writes nothing (Yjs `insertEmbed` writes a zero-length struct).
+- A `null` embed is refused before writing (Yjs throws partway through).
+- `apply_delta` refuses a delta adding more than 16,777,216 padding newlines.
+- A format value with a nested object or array, written again, is not treated as the one already stored.
+- `__proto__` as a format key is an ordinary key: `to_delta` lists it (Yjs leaves it out), `insert_with` other attributes removes it (Yjs keeps it), and `insert` inside an object value of it adds no formats (Yjs writes the object's properties as formats).
 
 ### Snapshots and positions
 
