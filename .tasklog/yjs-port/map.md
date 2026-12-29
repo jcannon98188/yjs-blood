@@ -47,6 +47,7 @@ A spec and architecture for a wire-compatible implementation of Yjs 13 in Blood,
 - [Keeping the position tree balanced against hostile edit orders](tickets/15-keeping-the-position-tree-balanced-against-hostile-edit-orde.md): The position tree is a deterministically balanced AVL tree, not a treap, so no peer's edit order can unbalance it and there is no seed to keep secret.
 - [Which hostile-input costs the port defends against](tickets/16-which-hostile-input-costs-the-port-defends-against.md): Peers are assumed hostile; the port is never asymptotically worse than Yjs (bar a log factor), fixes shared slowness only where bytes and behaviour are unchanged, keys peer data through `BTreeMap`, caps what one update may decode to, and does not promise to survive memory exhaustion.
 - [Shape of the XML types](tickets/17-shape-of-the-xml-types.md): Four `Copy` handles with no inheritance; the API inserts only XML nodes but reads whatever a peer sent; traversal, query and `toString` follow Yjs (Unicode case table included); only `toDOM` is omitted; every shared type gets "insert a copy" in place of `clone`.
+- [Rich-text formatting and deltas](tickets/18-rich-text-formatting-and-deltas.md): One delta type for reading and applying; inheriting inserts are a separate method from explicit formats; out-of-range text writes fail (except inside `apply_delta`); reading an event delta takes `mut` and writes as Yjs does; formatting cleanup is reproduced, quirks included.
 
 ## Not yet specified
 

@@ -12,6 +12,22 @@ _Avoid_: the original, upstream (when Yjs itself is meant)
 Plain data that a document holds in a shared type or an attribute: undefined, null, boolean, number, bigint, string, binary, array or object. A shared type or a subdocument is not a value.
 _Avoid_: any, JSON value
 
+**Delta**:
+A list of insert, retain and delete steps that describes a text's content or a change to it.
+_Avoid_: diff, patch, ops
+
+**Embed**:
+A single item in a text that is not characters, such as a plain value or a shared type.
+_Avoid_: inline object
+
+**Format**:
+A named value applied to a run of a text, such as bold. Yjs calls this an attribute too; only a delta's `attributes` field keeps that name here.
+_Avoid_: formatting attribute, mark, style
+
+**Attribute**:
+A named entry on a text or an XML element itself, not on a run of characters.
+_Avoid_: property
+
 **XML node**:
 An XML element, XML text or XML hook. A peer can put other things among an XML element's children, and those are not XML nodes.
 _Avoid_: DOM node
