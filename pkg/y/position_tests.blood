@@ -92,6 +92,30 @@ test "an unknown tag and bytes that end early are errors" {
     }
 }
 
+// Yjs rounds these and accepts them.
+test "a number above 2^53 - 1 is refused in both forms" {
+    let cases: Vec<Vec<u8>> = [
+        // The client ID of a unit, and then of a type.
+        [0, 203, 211, 171, 132, 229, 138, 253, 25, 0, 0],
+        [2, 203, 211, 171, 132, 229, 138, 253, 25, 0, 0],
+        // A clock.
+        [0, 5, 203, 211, 171, 132, 229, 138, 253, 25, 0],
+        // assoc.
+        [1, 1, 116, 128, 203, 211, 171, 132, 229, 138, 253, 25],
+    ]
+    for bytes in cases {
+        assert (try y.RelativePosition.decode(bytes.view_of())).is_err()
+    }
+    let texts = [
+        "{\"item\":{\"client\":9007199254740992,\"clock\":0}}",
+        "{\"type\":{\"client\":5,\"clock\":9007199254740992}}",
+        "{\"tname\":\"t\",\"assoc\":-9007199254740992}",
+    ]
+    for text in texts {
+        assert (try y.RelativePosition.from_value(y.Value.from_json(text)?)).is_err()
+    }
+}
+
 priv fn json_of(p: y.RelativePosition) -> str fails { y.JsonError } {
     let .Some(text) = p.to_value().to_json()? else { assert false }
     text
