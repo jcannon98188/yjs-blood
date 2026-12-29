@@ -702,7 +702,7 @@ export function runKeeping(script: Script, docs: Y.Doc[]): Result[] {
   const receive = (doc: Y.Doc, update: Uint8Array, v2: boolean) =>
     observer.during(doc, () => deliver(doc, update, v2, reportV2))
   /** Applies the logged updates at `indexes`, in v1 or v2. */
-  const give = (to: number, indexes: number[], v2 = false): Report[] =>
+  const give = (to: number, indexes: number[], v2 = false): (Report | null)[] =>
     indexes.flatMap((i) => {
       const update = v2 ? logV2[i] : log[i]
       return update === undefined ? [] : receive(docs[to], update, v2)
