@@ -146,7 +146,11 @@ function transact(doc: Y.Doc, operations: Operation[]): (Uint8Array | null)[] {
 }
 
 export function runOnYjs(script: Script): Result[] {
-  const docs: Y.Doc[] = []
+  return runKeeping(script, [])
+}
+
+/** `docs` collects the documents the script makes, for a caller that wants them afterwards. */
+export function runKeeping(script: Script, docs: Y.Doc[]): Result[] {
   return script.map((step): Result => {
     switch (step.op) {
       case 'newDoc': {

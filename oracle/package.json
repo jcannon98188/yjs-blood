@@ -5,6 +5,7 @@
   "engines": { "node": ">=26" },
   "scripts": {
     "oracle": "node src/run.ts",
+    "bench": "node src/bench.ts",
     "test": "node --test",
     "typecheck": "tsc --noEmit"
   },

@@ -21,5 +21,7 @@ blood toolchain install 0.0.26
 | `(cd oracle && npm test && npm run typecheck)` | Tests of the driver and the harness protocol |
 | `blood test --skip-tag slow && blood check && blood lint` | The Blood packages, with the model check at its minimum bounds |
 | `blood test` | Before a release: adds the model check's larger bounds (about 5 minutes) |
+| `node oracle/src/bench.ts --out oracle/results/<name>.md` | At each milestone and release, by hand: times and peak memory on Yjs and on the port, native and freestanding wasm, and fails where the port grows from N to 4N more than twice as much as Yjs. Takes a quarter of an hour. `--only <text>` picks workloads |
+| `blood bench -k avl pkg/y/tree_tests.blood` | Microbenchmarks of the position tree |
 
 Created in [T3 Code](https://t3.codes).

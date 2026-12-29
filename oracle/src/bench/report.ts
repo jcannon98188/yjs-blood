@@ -1,0 +1,102 @@
+// The results file, in Markdown.
+import { execFileSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
+import { cpus, release, totalmem } from 'node:os'
+import { fileURLToPath } from 'node:url'
+import { blood } from '../port.ts'
+import type { Verdict } from './check.ts'
+import type { Measured, Port } from './measure.ts'
+import { ENCODES, type Workload } from './workloads.ts'
+
+export type Result = { workload: Workload; small: Measured; big: Measured; verdicts: Verdict[] }
+
+const version = (name: string): string =>
+  JSON.parse(readFileSync(fileURLToPath(new URL(`../../node_modules/${name}/package.json`, import.meta.url)), 'utf8'))
+    .version
+
+const output = (command: string, ...args: string[]) => execFileSync(command, args).toString().trim()
+
+/** Windows git answers for a checkout that it made: Linux git cannot read one of its worktrees. */
+function commit(): string {
+  const args = ['rev-parse', '--short', 'HEAD']
+  try {
+    return output('git', ...args)
+  } catch {
+    return output('git.exe', ...args)
+  }
+}
+
+/** A figure with the few digits its noise allows. */
+const figure = (n: number) => (Math.abs(n) >= 100 ? n.toFixed(0) : n.toPrecision(3))
+const mebibytes = (bytes: number) => figure(bytes / (1 << 20))
+/** `port` as a multiple of `yjs`, where both are large enough for one to mean anything. */
+const times = (port: number, yjs: number, floor: number) =>
+  port < floor || yjs < floor ? '' : ` (${figure(port / yjs)}×)`
+
+function row(name: string, n: number, side: string, cells: string[]): string {
+  return `| ${[name, n, side, ...cells].join(' | ')} |`
+}
+
+function rows(name: string, n: number, { yjs, native, wasm }: Measured): string[] {
+  const port = (side: string, p: Port) =>
+    row(name, n, side, [
+      figure(p.apply) + times(p.apply, yjs.apply, 1),
+      figure(p.encode) + times(p.encode, yjs.encode, 0.1),
+      'none',
+      mebibytes(p.memory) + times(p.memory, yjs.memory, 1 << 20),
+      figure(p.replay),
+    ])
+  return [
+    row(name, n, 'Yjs', [figure(yjs.apply), figure(yjs.encode), figure(yjs.load), mebibytes(yjs.memory), '']),
+    port('native', native),
+    port('wasm', wasm),
+  ]
+}
+
+export function report(results: Result[], reps: number): string {
+  const failed = results.flatMap((r) => r.verdicts.filter((v) => v.failed))
+  return [
+    '# Benchmarks',
+    '',
+    `- Date: ${new Date().toISOString().slice(0, 10)}, commit ${commit()}`,
+    `- Machine: ${cpus()[0].model}, ${cpus().length} threads, ${mebibytes(totalmem())} MiB, Linux ${release()}`,
+    `- Versions: ${output(blood(), '--version')}; Node ${process.versions.node}; yjs ${version('yjs')}; lib0 ${version('lib0')}`,
+    `- Each figure is the median of ${reps} runs, Yjs and the port in turn.`,
+    `- Growth check: ${failed.length === 0 ? 'passes' : `FAILS in ${failed.length} places`}.`,
+    '',
+    'Times are in milliseconds and memory in MiB; `(2×)` is twice what Yjs took.',
+    '',
+    '- **apply**: the script’s transactions. The port’s time is the run less its replay on an empty document.',
+    `- **encode**: one encoding of the whole document as an update, averaged over ${ENCODES}.`,
+    '- **load**: applying that update to a new document. The port cannot apply an update yet, so only Yjs has it.',
+    '- **memory**: peak resident memory less that of an empty-document run; for wasm, the final size of linear memory.',
+    '- **replay**: the whole run when every transaction fails before it writes: starting the port and reading the script.',
+    '',
+    '## Workloads',
+    '',
+    ...results.map((r) => `- **${r.workload.name}** (N = ${r.workload.n}): ${r.workload.what}.`),
+    '',
+    '## Measurements',
+    '',
+    '| Workload | N | | apply | encode | load | memory | replay |',
+    '| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: |',
+    ...results.flatMap((r) => [
+      ...rows(r.workload.name, r.workload.n, r.small),
+      ...rows(r.workload.name, 4 * r.workload.n, r.big),
+    ]),
+    '',
+    '## Growth from N to 4N',
+    '',
+    'A cell is the port’s growth over Yjs’s. The check fails where the first is more than twice the second.',
+    '',
+    '| Workload | native apply | native encode | native memory | wasm apply | wasm encode | wasm memory |',
+    '| --- | ---: | ---: | ---: | ---: | ---: | ---: |',
+    ...results.map(
+      (r) =>
+        `| ${r.workload.name} | ${r.verdicts
+          .map((v) => `${v.failed ? 'FAIL ' : ''}${figure(v.port)} / ${figure(v.yjs)}`)
+          .join(' | ')} |`,
+    ),
+    '',
+  ].join('\n')
+}
