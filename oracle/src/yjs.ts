@@ -1,6 +1,6 @@
 // The oracle: the same script on Yjs.
 import * as Y from 'yjs'
-import type { ArrayOperation, Operation, Pick, Result, Script, Step, Value } from './script.ts'
+import type { ArrayOperation, GcFilter, Operation, Pick, Result, Script, Step, Value } from './script.ts'
 
 class ScriptFailed extends Error {}
 
@@ -59,7 +59,7 @@ function applyArray(doc: Y.Doc, operation: ArrayOperation) {
   }
 }
 
-type ArrayRead = Extract<Step, { op: 'arrayGet' | 'arrayLen' | 'arraySlice' | 'arrayToVec' }>
+type ArrayRead = Extract<Step, { op: 'arrayGet' | 'arrayLen' | 'arraySlice' | 'arrayToVec' | 'arrayToValue' }>
 
 function readArray(array: Y.Array<unknown>, step: ArrayRead): unknown {
   switch (step.op) {
@@ -67,11 +67,12 @@ function readArray(array: Y.Array<unknown>, step: ArrayRead): unknown {
       return array.get(step.index)
     case 'arrayLen':
       return array.length
-    // Yjs answers a start before the first value with `undefined`s; the port does not.
     case 'arraySlice':
-      return array.slice(Math.max(step.start, -array.length), step.end)
+      return array.slice(step.start, step.end)
     case 'arrayToVec':
       return array.toArray()
+    case 'arrayToValue':
+      return array.toJSON()
   }
 }
 
@@ -145,12 +146,27 @@ function transact(doc: Y.Doc, operations: Operation[]): (Uint8Array | null)[] {
   return updates
 }
 
+function rootName(item: Y.Item): string | undefined {
+  const parent = item.parent as Y.AbstractType<unknown>
+  return [...parent.doc!.share].find(([, type]) => type === parent)?.[0]
+}
+
+/** The Yjs side of `GC_FILTERS`. */
+const gcFilters: Record<GcFilter, (item: Y.Item) => boolean> = {
+  nothing: () => false,
+  sequences: (item) => item.parentSub === null,
+  notBinary: (item) => !(item.content instanceof Y.ContentBinary),
+  single: (item) => item.length === 1,
+  notXOrM: (item) => !['x', 'm'].includes(rootName(item)!),
+  evenClock: (item) => item.id.clock % 2 === 0,
+}
+
 export function runOnYjs(script: Script): Result[] {
   const docs: Y.Doc[] = []
   return script.map((step): Result => {
     switch (step.op) {
       case 'newDoc': {
-        const doc = new Y.Doc()
+        const doc = new Y.Doc({ gc: step.gc ?? true, gcFilter: step.gcFilter ? gcFilters[step.gcFilter] : () => true })
         doc.clientID = step.clientID
         docs.push(doc)
         return { kind: 'nothing' }
@@ -181,6 +197,7 @@ export function runOnYjs(script: Script): Result[] {
       case 'arrayLen':
       case 'arraySlice':
       case 'arrayToVec':
+      case 'arrayToValue':
         return read(() => readArray(docs[step.doc].getArray(step.array), step))
     }
   })
