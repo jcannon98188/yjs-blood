@@ -1,8 +1,8 @@
 // Awareness scripts made from a seed: a few instances that send each other the updates they make.
+// An update, and often the clients to encode, are left open and filled in when the script runs on Yjs.
 import * as fc from 'fast-check'
 import { value } from './generate.ts'
 import type { AwarenessStep, Script, Value } from './script.ts'
-import { runOnYjs } from './yjs.ts'
 
 // Few, so that instances keep hearing of the same clients, two of them at times being one client.
 const CLIENTS = [0, 1, 2, 2 ** 32, Number.MAX_SAFE_INTEGER]
@@ -89,7 +89,8 @@ const step: fc.Arbitrary<AwarenessStep> = fc.oneof(
   { weight: 2, arbitrary: fc.record({ op: fc.constant('awarenessStates' as const), awareness, clients }) },
 )
 
-const script: fc.Arbitrary<Script> = fc
+/** A few instances: what they do, then everything each holds. */
+export const awarenessScripts: fc.Arbitrary<Script> = fc
   .tuple(fc.array(client, { minLength: COUNT, maxLength: COUNT }), fc.array(step, { minLength: 1, maxLength: 30, size: 'max' }))
   .map(([ids, steps]) => {
     let now = 100000
@@ -99,10 +100,3 @@ const script: fc.Arbitrary<Script> = fc
       ...ids.map((_, awareness): AwarenessStep => ({ op: 'awarenessStates', awareness, clients: CLIENTS })),
     ]
   })
-
-export async function generateAwareness({ seed, count }: { seed: number; count: number }): Promise<Script[]> {
-  const scripts = (await fc.sample(script, { seed, numRuns: count })).map((s) => structuredClone(s))
-  // Running a script on Yjs fills in the updates it left open.
-  for (const s of scripts) runOnYjs(s)
-  return scripts
-}
