@@ -42,6 +42,22 @@ Y.Item.prototype.integrate = function (this: Y.Item, transaction: Y.Transaction,
   integrate.call(this, transaction, offset)
 }
 
+// An array that holds formats is a root a peer uses as a text. Yjs does not count them when it moves
+// its search markers, so where it then writes depends on the places it happened to cache. The port
+// follows the list, which a Blood test covers, so Yjs is made to do without markers there.
+for (const method of ['insert', 'delete'] as const) {
+  const write = Y.Array.prototype[method] as (this: Y.Array<unknown>, ...args: unknown[]) => void
+  ;(Y.Array.prototype as any)[method] = function (this: any, ...args: unknown[]) {
+    for (let item = this._searchMarker && this._start; item; item = item.right) {
+      if (!item.deleted && item.content instanceof Y.ContentFormat) {
+        this._searchMarker = null
+        break
+      }
+    }
+    write.apply(this, args)
+  }
+}
+
 /**
  * What Yjs throws for a call the script is meant to make and see fail. A map refuses a plain object
  * with a `constructor` property of its own. An array refuses that, a bigint and undefined.
@@ -91,7 +107,8 @@ function forget(array: Y.Array<unknown>, call: () => void) {
   try {
     call()
   } catch (error) {
-    ;(array as unknown as { _searchMarker: unknown[] })._searchMarker.length = 0
+    const markers = (array as unknown as { _searchMarker: unknown[] | null })._searchMarker
+    if (markers) markers.length = 0
     throw error
   }
 }

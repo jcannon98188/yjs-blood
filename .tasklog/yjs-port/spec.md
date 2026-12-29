@@ -385,6 +385,7 @@ The one-hour deep run is not a condition for each milestone. It is run once, on 
 ### Arrays
 
 - After an out-of-range `Array.delete` throws, Yjs leaves its search markers stale and can then insert at the wrong position. The port follows the list. The oracle clears Yjs's markers after that throw (found in "Array insert and delete").
+- On an array that holds a peer's formats (a root the peer uses as a text), Yjs's search markers do not look at them, so where `insert` and `delete` land can depend on which places it has cached. The port follows the list, as Yjs does without markers: `delete` deletes and counts the formats it comes to (found in "Observers that write").
 
 ### Blood workarounds
 
