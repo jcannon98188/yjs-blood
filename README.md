@@ -19,6 +19,7 @@ blood toolchain install 0.0.26
 | --- | --- |
 | `node oracle/src/run.ts` | Builds the port for native, `wasm32-wasip1` and `wasm32-unknown-unknown`, and compares each byte for byte with Yjs on the saved scripts and on 200 generated from a fixed seed |
 | `(cd oracle && npm test && npm run typecheck)` | Tests of the driver and the harness protocol |
-| `blood test && blood check && blood lint` | The Blood packages |
+| `blood test --skip-tag slow && blood check && blood lint` | The Blood packages, with the model check at its minimum bounds |
+| `blood test` | Before a release: adds the model check's larger bounds (about 5 minutes) |
 
 Created in [T3 Code](https://t3.codes).
