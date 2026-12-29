@@ -323,6 +323,11 @@ The one-hour deep run is not a condition for each milestone. It is run once, on 
 - Text writes past the end fail (Yjs appends, truncates, pads or ignores). `insert` does not add null keys to the caller's attributes. `apply_delta` rejects shared types and subdocuments. Undefined format values fail at the call.
 - "Insert a copy" keeps text attributes, `XmlText` attributes and copies `XmlHook` nesting deeply, where `clone` does not.
 - `toDOM` is omitted. XML children inserted through the API are XML nodes only. Query and walker skip non-nodes where Yjs throws. Case mapping ignores locale.
+- "Insert a copy" of an element also copies shared types held in its attributes (Yjs `clone` throws).
+- XML `to_string` writes nothing for a `null` or undefined child, and `[object Object]` for an object with its own `toString` key (Yjs throws on these).
+- `first_child`, `next_sibling`, `prev_sibling` and the walker pass over children that are not XML nodes (Yjs may answer them).
+- `XmlHook` and nested fragments have `next_sibling` and `prev_sibling` through `XmlNode` (Yjs has none).
+- A walker whose current node has been collected with its deleted parent ends (Yjs walks on from the old links).
 - `apply_delta` with a delete on a text with no items does nothing (Yjs throws a `TypeError`).
 - An empty string embed writes nothing (Yjs `insertEmbed` writes a zero-length struct).
 - A `null` embed is refused before writing (Yjs throws partway through).
