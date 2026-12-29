@@ -361,19 +361,17 @@ priv fn clean_up(
     let report = !done.deleted.is_empty() || grown(after, done.before)
     let clash = !done.local && wrote_as(doc.store, doc.client_id, done.before)
     let types = changed_types(doc.store, done)
-    // Yjs drops a type's search markers when a peer changes it.
-    if !done.local {
-        for index in types {
-            if doc.store.types[index].markers.is_some() && !parent_deleted(doc.store, index) {
-                doc.store.types[index].markers = .Some(without_places(mut doc.store, index))
-            }
-        }
-    }
+    let remote = !done.local
     doc.reporting = move done
     tell(mut doc, .BeforeObserverCalls, observe)
     for index in types {
         // An observer before this one may have deleted it.
         if !parent_deleted(doc.store, index) {
+            // Yjs drops the search markers of a type a peer changed just before its event, so what
+            // observers write until then goes by the old ones.
+            if remote && doc.store.types[index].markers.is_some() {
+                doc.store.types[index].markers = .Some(without_places(mut doc.store, index))
+            }
             let shared = shared_at(doc.store, index)
             tell(mut doc, .Changed(shared), observe)
         }

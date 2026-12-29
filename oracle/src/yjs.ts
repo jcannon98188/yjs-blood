@@ -574,6 +574,29 @@ function drawFromSeed(doc: Y.Doc, seed: number) {
   })
 }
 
+/** Whether a text shows a format: what gives a Yjs text no search markers to go stale. */
+function formatted(text: Y.Text): boolean {
+  for (let item = text._start; item !== null; item = item.right) {
+    if (!item.deleted && item.content instanceof Y.ContentFormat) return true
+  }
+  return false
+}
+
+/**
+ * Yjs does not move search markers for what a peer writes, and drops those of a type only just before
+ * its own event, so what an observer writes until then lands elsewhere or throws. The port follows the
+ * list, which a Blood test covers, so the markers are dropped as soon as the peer's change is in. Not
+ * those of a text with formats: it has some only if first fetched after them, and the port then keeps
+ * the same ones (`pkg/y/markers.blood`).
+ */
+function forgetStale(transaction: Y.Transaction) {
+  if (transaction.local) return
+  for (const type of transaction.changed.keys() as Iterable<any>) {
+    // With none to drop, the text is not walked: the benchmarks time this.
+    if (type._searchMarker?.length && !(type instanceof Y.Text && formatted(type))) type._searchMarker.length = 0
+  }
+}
+
 /** Runs `run` without the line Yjs prints for each change of a client ID. */
 function quietly<T>(run: () => T): T {
   const log = console.log
@@ -644,6 +667,8 @@ export function runKeeping(script: Script, docs: Y.Doc[]): Result[] {
       } else {
         reaction.update = log.length === 0 ? Y.encodeStateAsUpdate(new Y.Doc()) : log[reaction.at % log.length]
         Y.applyUpdate(doc, reaction.update)
+        // From an observer the update joins the open transaction, or waits its turn to be cleaned up.
+        ;(doc as unknown as { _transactionCleanups: Y.Transaction[] })._transactionCleanups.forEach(forgetStale)
       }
     } catch (error) {
       if (!expected(error)) throw error
@@ -665,6 +690,8 @@ export function runKeeping(script: Script, docs: Y.Doc[]): Result[] {
         const doc = new Y.Doc({ gc: step.gc ?? true, gcFilter: step.gcFilter ? gcFilters[step.gcFilter] : () => true })
         doc.clientID = step.clientID
         drawFromSeed(doc, step.seed ?? 0)
+        // Before the observer's listeners, so before its first write.
+        doc.on('beforeObserverCalls', forgetStale)
         // The port does not yet clean up formats after a peer's changes (ticket 43).
         doc.on('afterTransaction', (transaction) => {
           transaction._needFormattingCleanup = false

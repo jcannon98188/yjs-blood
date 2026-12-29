@@ -310,6 +310,14 @@ The one-hour deep run is not a condition for each milestone. It is run once, on 
 - The library reads no clock or randomness: the app gives a seed and sets the time.
 - Stored filters cannot capture app state.
 
+### Observers that write (found in "Observers that write")
+
+- The empty transaction's `BeforeTransaction` is told when the observer returns, or before the next transaction it starts, not inside the fetch.
+- Fetching a new root array, XML fragment or XML element outside any transaction or observer runs no empty transaction.
+- An observer of that empty transaction that fetches the same name gets the same type (Yjs makes a second one, and encoding throws once it is written to).
+- An observer passed to a transaction started from an observer while a transaction is being cleaned up is told only `BeforeTransaction`; the outermost call's observer is told the rest.
+- The outermost call's `gc_filter` also serves the queued transactions.
+
 ### Values
 
 - `Date`, functions, symbols, class instances and `toJSON` hooks are omitted.

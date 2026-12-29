@@ -138,6 +138,31 @@ test "an observer writes while a remote update is being reported" {
     assert doc.client_id == 1
 }
 
+// Yjs's `delete` here walks from a search marker the peer's insert did not move, and throws "Length
+// exceeded".
+test "an observer deletes at the index it names in an array a peer has just changed" {
+    let doc = Doc.new(9007199254740949, 0)
+    let x = doc.array("x")?
+    doc.transact(.{}, { mut tx => x.push(mut tx, [.Bool(false)])? }, { _, _ => })?
+    let heard = Calls { events: [], updates: [] }
+    let done = Vec.new()
+    // Client 14 puts a 0 in front.
+    let update: [u8; 12] = [1, 1, 14, 0, 8, 1, 1, 120, 1, 125, 0, 0]
+    doc.apply_update(update[0..update.len()], .{}, { mut d, event =>
+        hear(mut heard, mut d, event)
+        if event is .BeforeObserverCalls && done.is_empty() {
+            done.push(true)
+            d.transact(.{}, { mut tx =>
+                let .Ok(_) = try x.delete(mut tx, 1, 1) else { assert false }
+            }, { mut d2, e => hear(mut heard, mut d2, e) })
+        }
+    })?
+    assert x.to_vec(doc) == [.Number(0.0)]
+    assert heard.updates.len() == 2
+    assert heard.updates[0].view_of() == update[0..update.len()]
+    assert heard.updates[1].view_of() == [0, 1, 213, 255, 255, 255, 255, 255, 255, 15, 1, 0, 1]
+}
+
 // Outside an observer chain nothing else would run the empty transaction.
 test "a root array created after the last transaction runs before the next one" {
     let doc = Doc.new(1, 0)
@@ -197,6 +222,18 @@ test "the observer of a new array's empty transaction fetches the same array" {
     let x = doc.array("x")?
     assert x.len(doc) == 1
     check_store(doc.store)
+}
+
+// Yjs runs the empty transaction here too, and tells its registered observers. `array` takes none.
+test "a root array fetched outside any transaction runs no empty transaction" {
+    let doc = Doc.new(1, 0)
+    let m = doc.map("m")?
+    let _x = doc.array("x")?
+    let _f = doc.xml_fragment("f")?
+    let _e = doc.xml_element("e")?
+    let heard = Calls { events: [], updates: [] }
+    doc.transact(.{}, { mut tx => m.set(mut tx, "a", .Number(1.0))? }, { mut d, event => hear(mut heard, mut d, event) })?
+    assert said(heard, "beforeAll before beforeCalls changed after cleanup update updateV2 afterAll")
 }
 
 // As for an array: Yjs inserts the new fragment's first children in a transaction of its own.
