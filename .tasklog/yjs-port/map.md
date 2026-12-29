@@ -44,6 +44,7 @@ A spec and architecture for a wire-compatible implementation of Yjs 13 in Blood,
 - [Subdocuments under Blood ownership](tickets/12-subdocuments-under-blood-ownership.md): The app owns subdocuments and the containing document holds only an entry (ADR 0004); GUIDs come from seed plus client ID; `load`/`destroy` are writes on the parent; provider state is omitted.
 - [Shape of sync and awareness](tickets/13-shape-of-sync-and-awareness.md): Awareness returns its changes (ADR 0005), takes its time from the app and holds no document; states are `y.Value` written as `JSON.stringify` would; sync mirrors `sync.js` and reports errors; auth and the envelope are out.
 - [How a transaction owns the document](tickets/14-how-a-transaction-owns-the-document.md): `transact` moves the document into the `Txn` and a `defer` moves it back and runs cleanup; the body may fail, the observer may not (ADR 0006), and the document inside `Txn` is private.
+- [Keeping the position tree balanced against hostile edit orders](tickets/15-keeping-the-position-tree-balanced-against-hostile-edit-orde.md): The position tree is a deterministically balanced AVL tree, not a treap, so no peer's edit order can unbalance it and there is no seed to keep secret.
 
 ## Not yet specified
 
