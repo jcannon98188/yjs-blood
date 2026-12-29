@@ -55,3 +55,8 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## Unicode
+
+`pkg/y/case_table.blood` holds case mappings and properties derived from the Unicode Character Database.
+Copyright © 1991-present Unicode, Inc., used under the Unicode License V3: https://www.unicode.org/license.txt

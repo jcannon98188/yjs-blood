@@ -203,6 +203,9 @@ priv fn step(
         text_attributes_step(mut r, mut docs[doc], mut response)?
     } else if op >= SYNC_STEP1 && op <= SYNC_READ {
         push_value_result(mut response, sync_message_step(op, mut r, mut docs, filters, peers, mut watches)?)
+    } else if op == XML_READ {
+        let doc = read_doc(mut r, docs)?
+        xml_read_step(mut r, mut docs[doc], mut response)?
     } else if op >= RELATIVE_POSITION {
         position_step(op, mut r, mut docs, mut response)?
     } else {

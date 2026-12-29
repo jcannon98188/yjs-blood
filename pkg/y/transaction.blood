@@ -40,6 +40,21 @@ pub fn Txn.text(mut tx: y.Txn, name: str) -> y.Text fails { y.TypeMismatch } {
     tx.doc.text(name)?
 }
 
+/// The root XML fragment called `name`, created if missing.
+pub fn Txn.xml_fragment(mut tx: y.Txn, name: str) -> y.XmlFragment fails { y.TypeMismatch } {
+    tx.doc.xml_fragment(name)?
+}
+
+/// The root XML element called `name`, created if missing.
+pub fn Txn.xml_element(mut tx: y.Txn, name: str) -> y.XmlElement fails { y.TypeMismatch } {
+    tx.doc.xml_element(name)?
+}
+
+/// The root XML text called `name`, created if missing.
+pub fn Txn.xml_text(mut tx: y.Txn, name: str) -> y.XmlText fails { y.TypeMismatch } {
+    tx.doc.xml_text(name)?
+}
+
 /// What one transaction has to say at cleanup.
 struct Pending {
     origin: y.Origin
@@ -221,7 +236,18 @@ priv fn close_transaction(mut doc: y.Doc) -> Pending {
     done
 }
 
-/// Queues the empty transaction that Yjs's first fetch of a root array runs. It has no observer
+/// As `root_type`, for an array, an XML fragment or an element. Yjs inserts a new one's first children
+/// even when there are none, so fetching one outside a transaction runs one, told to the observer.
+priv fn sequence_root(mut doc: y.Doc, name: str, kind: TypeKind) -> u64 fails { y.TypeMismatch } {
+    let new = unfetched(doc.store, name)
+    let index = root_type(mut doc.store, name, kind)?
+    if new && !doc.open && (doc.cleaning || doc.after_all) {
+        queue_empty(mut doc)
+    }
+    index
+}
+
+/// Queues the empty transaction that Yjs's first fetch of such a root runs. It has no observer
 /// yet: `announce` tells it to the next one there is.
 priv fn queue_empty(mut doc: y.Doc) {
     let pending = empty_pending()

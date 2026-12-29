@@ -57,6 +57,20 @@ enum TypeKind {
     Map
     Array
     Text
+    XmlFragment
+    XmlElement
+    XmlText
+    XmlHook
+}
+
+/// Whether the type's sequence is a text's: characters, formats and embeds.
+fn TypeKind.is_text(kind: TypeKind) -> bool {
+    kind == .Text || kind == .XmlText
+}
+
+/// Whether the type has only map entries, and no sequence.
+fn TypeKind.is_map(kind: TypeKind) -> bool {
+    kind == .Map || kind == .XmlHook
 }
 
 /// A root was fetched as another kind of type than it already is.
@@ -70,6 +84,8 @@ struct Ty {
     /// The unit that holds a nested type; none for a root.
     item: Option<Id>
     kind: TypeKind
+    /// An XML element's node name or a hook's hook name; empty in any other type.
+    tag: str
     /// The first item of the sequence, deleted or not.
     start: Option<std.SlotMap.Key<Item>>
     /// The top of the position tree over the sequence.
@@ -148,8 +164,11 @@ priv fn root_type(mut store: Store, name: str, kind: TypeKind) -> u64 fails { y.
     if was == .Unfetched {
         let types = store.types.items.slice_mut(0, store.types.len())
         types[index].kind = kind
+        if kind == .XmlElement {
+            store.types[index].tag = "UNDEFINED"
+        }
         // A text fetched after formats reached it: Yjs's new `YText` has markers and no flag.
-        if kind == .Text && has_live_format(store, index) {
+        if kind.is_text() && has_live_format(store, index) {
             store.types[index].markers = .Some(new_markers())
         }
     } else if was != kind {
@@ -187,6 +206,7 @@ priv fn add_type(mut store: Store, name: str, kind: TypeKind, item: Option<Id>) 
         name: name.clone(),
         item,
         kind,
+        tag: "",
         start: .None,
         root: .None,
         map: std.BTreeMap.new(),

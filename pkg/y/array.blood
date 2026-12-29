@@ -20,12 +20,7 @@ pub struct LengthExceeded {}
 /// the observer returns, or before the next transaction it starts. Outside any transaction and
 /// observer there is no one to tell, and nothing happens.
 pub fn Doc.array(mut doc: y.Doc, name: str) -> y.Array fails { y.TypeMismatch } {
-    let new = unfetched(doc.store, name)
-    let index = root_type(mut doc.store, name, .Array)?
-    if new && !doc.open && (doc.cleaning || doc.after_all) {
-        queue_empty(mut doc)
-    }
-    y.Array { index }
+    y.Array { index: sequence_root(mut doc, name, .Array)? }
 }
 
 /// Puts `values` before the value at `index`: after the value before it, and so before anything

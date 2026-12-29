@@ -2,9 +2,8 @@
 // `pkg/y.harness/observe_steps.blood` is the other end and documents the records, and
 // `react_steps.blood` the calls an observer makes.
 import * as Y from 'yjs'
+import { kindIndex, type Shared } from './kinds.ts'
 import type { Place, Reaction, Value } from './script.ts'
-
-export type Shared = Y.Array<unknown> | Y.Map<unknown> | Y.Text
 
 /** What the runner does for the observer: the reads it shares with the other steps. */
 export type Reads = {
@@ -25,9 +24,15 @@ export function observerOracle(docs: Y.Doc[], reads: Reads) {
   // The document of the call running now that takes an observer on the port.
   let observed: Y.Doc | undefined
   const text = (s: string) => reads.wellFormed(s) as string
-  const kind = (type: unknown) => (type instanceof Y.Array ? 0 : type instanceof Y.Map ? 1 : 2)
   const element = (value: unknown): Value =>
-    value instanceof Y.AbstractType ? ['type', kind(value)] : ['value', reads.wellFormed(value) as Value]
+    value instanceof Y.AbstractType ? ['type', kindIndex(value)] : ['value', reads.wellFormed(value) as Value]
+
+  const rootOf = (type: AnyType): AnyType => {
+    let at = type
+    while (at._item !== null) at = at._item.parent as AnyType
+    return at
+  }
+
   /** The way from `outer` down to the type of `event`, or null if it is not within it. */
   const pathFrom = (outer: AnyType, event: AnyEvent, transaction: Y.Transaction): Value => {
     let at: AnyType = event.target
@@ -42,22 +47,33 @@ export function observerOracle(docs: Y.Doc[], reads: Reads) {
     return seen.path.map((step) => (typeof step === 'string' ? text(step) : step))
   }
 
-  const changes = (event: AnyEvent): Value => {
-    if (event.target instanceof Y.Map) {
-      return [...event.keys].map(([key, { action, oldValue }]) =>
-        action === 'add' ? [text(key), action] : [text(key), action, element(oldValue)],
-      )
-    }
-    if (!(event.target instanceof Y.Array)) return null
-    const content = (items: Set<Y.Item>) => [...items].flatMap((item) => item.content.getContent()).map(element)
-    const delta = event.changes.delta.map((step): Value =>
+  const keys = (event: AnyEvent): Value =>
+    [...event.keys].map(([key, { action, oldValue }]) =>
+      action === 'add' ? [text(key), action] : [text(key), action, element(oldValue)],
+    )
+  const steps = (event: AnyEvent): Value =>
+    event.changes.delta.map((step): Value =>
       step.insert !== undefined
         ? ['insert', (step.insert as unknown[]).map(element)]
         : step.retain !== undefined
           ? ['retain', step.retain]
           : ['delete', step.delete!],
     )
-    return [delta, content(event.changes.added), content(event.changes.deleted)]
+
+  const changes = (event: AnyEvent): Value => {
+    if (event.target instanceof Y.Map || event.target instanceof Y.XmlText) return keys(event)
+    if (event.target instanceof Y.XmlFragment) {
+      // Declared private, and read by every editor binding.
+      const { childListChanged, attributesChanged } = event as any
+      // Asking for the delta of a type whose children did not change walks them for nothing.
+      const delta = childListChanged ? steps(event) : []
+      return event.target instanceof Y.XmlElement
+        ? [childListChanged, delta, [...(attributesChanged as Set<string>)].map(text), keys(event)]
+        : [childListChanged, delta]
+    }
+    if (!(event.target instanceof Y.Array)) return null
+    const content = (items: Set<Y.Item>) => [...items].flatMap((item) => item.content.getContent()).map(element)
+    return [steps(event), content(event.changes.added), content(event.changes.deleted)]
   }
 
   function watchOf(doc: Y.Doc): Watch {
@@ -97,14 +113,13 @@ export function observerOracle(docs: Y.Doc[], reads: Reads) {
       })
       const direct = (event: AnyEvent) =>
         tell('changed', () => {
-          let root: AnyType = event.target
-          while (root._item !== null) root = root._item.parent as AnyType
+          const root = rootOf(event.target)
           const name = text([...doc.share].find(([, type]) => type === root)![0])
           const within = found.flatMap(([i, outer]): Value[] => {
             const path = pathFrom(outer, event, transaction)
             return path === null ? [] : [[i, path]]
           })
-          return ['changed', name, pathFrom(root, event, transaction), kind(event.target), within, changes(event)]
+          return ['changed', name, pathFrom(root, event, transaction), kindIndex(event.target), within, changes(event)]
         })
       for (const type of transaction.changed.keys() as Iterable<AnyType>) {
         // A root nobody has fetched has no events.

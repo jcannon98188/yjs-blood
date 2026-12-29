@@ -1,0 +1,118 @@
+// JavaScript's `toLowerCase` and `toUpperCase` without locale rules, from the tables in
+// `case_table.blood`.
+namespace y
+
+priv fn lower_case(s: str) -> str {
+    let points = code_points(s)
+    let out = std.bytes.Bytes.new()
+    for i in 0..points.len() {
+        let c = points[i]
+        // A capital sigma: the final form ends a word.
+        if c == 0x3a3 {
+            push_code_point(mut out, if ends_word(points, i) { 0x3c2 } else { 0x3c3 })
+        } else {
+            push_mapped(mut out, c, LOWER_RUNS, LOWER_SPECIALS)
+        }
+    }
+    utf8_of(move out)
+}
+
+priv fn upper_case(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for c in code_points(s) {
+        push_mapped(mut out, c, UPPER_RUNS, UPPER_SPECIALS)
+    }
+    utf8_of(move out)
+}
+
+priv fn code_points(s: str) -> Vec<u32> {
+    let units = utf16_of(s)
+    let points: Vec<u32> = []
+    for unit in units {
+        // A string is UTF-8, so its surrogates come in pairs.
+        if is_low_surrogate(unit) {
+            let .Some(high) = pop_last(mut points) else { assert false }
+            points.push(0x10000 + ((high - 0xd800) << 10) + (unit.to_u32() - 0xdc00))
+        } else {
+            points.push(unit.to_u32())
+        }
+    }
+    points
+}
+
+priv fn utf8_of(move bytes: std.bytes.Bytes) -> str {
+    let text = try bytes.to_str()
+    let .Ok(text) = move text else { assert false }
+    text
+}
+
+/// Unicode's `Final_Sigma`: a cased letter before it and none after, ignorable ones aside.
+priv fn ends_word(points: Vec<u32>, at: u64) -> bool {
+    let before = loop (i: u64 = at) {
+        if i == 0 {
+            break false
+        }
+        let c = points[i - 1]
+        if within(CASE_IGNORABLE, c) {
+            continue(i - 1)
+        }
+        break within(CASED, c)
+    }
+    if !before {
+        return false
+    }
+    for i in (at + 1)..points.len() {
+        if !within(CASE_IGNORABLE, points[i]) {
+            return !within(CASED, points[i])
+        }
+    }
+    true
+}
+
+/// Whether one of the sorted ranges, of a first and a last each, has `c`.
+priv fn within(ranges: [u32], c: u32) -> bool {
+    loop (low: u64 = 0, high: u64 = ranges.len() / 2) {
+        if low == high {
+            return false
+        }
+        let mid = low + (high - low) / 2
+        if c < ranges[mid * 2] {
+            continue(low, mid)
+        }
+        if c > ranges[mid * 2 + 1] {
+            continue(mid + 1, high)
+        }
+        return true
+    }
+}
+
+priv fn push_mapped(mut out: std.bytes.Bytes, c: u32, runs: [u32], specials: [u32]) {
+    let found = loop (low: u64 = 0, high: u64 = runs.len() / 4) {
+        if low == high {
+            break c
+        }
+        let mid = low + (high - low) / 2
+        let first = runs[mid * 4]
+        if c < first {
+            continue(low, mid)
+        }
+        if c > runs[mid * 4 + 1] {
+            continue(mid + 1, high)
+        }
+        // A code point between two of a run's maps to itself.
+        break if (c - first) % runs[mid * 4 + 2] == 0 { runs[mid * 4 + 3] + (c - first) } else { c }
+    }
+    if found == c {
+        for i in 0..(specials.len() / 4) {
+            if specials[i * 4] == c {
+                for k in 1..4 {
+                    if specials[i * 4 + k] != 0 {
+                        push_code_point(mut out, specials[i * 4 + k])
+                    }
+                }
+                return
+            }
+        }
+    }
+    push_code_point(mut out, found)
+}

@@ -3,12 +3,12 @@ namespace y
 // Observers that write. Expected orders and bytes come from Yjs 13.6.33.
 
 /// What one call was told, and the v1 updates.
-struct Heard {
+struct Calls {
     events: Vec<str>
     updates: Vec<Vec<u8>>
 }
 
-priv fn hear(mut heard: Heard, mut doc: y.Doc, event: y.Event) {
+priv fn hear(mut heard: Calls, mut doc: y.Doc, event: y.Event) {
     heard.events.push(match event {
         .BeforeAllTransactions => "beforeAll",
         .BeforeTransaction => "before",
@@ -25,7 +25,7 @@ priv fn hear(mut heard: Heard, mut doc: y.Doc, event: y.Event) {
     }
 }
 
-priv fn said(heard: Heard, want: str) -> bool {
+priv fn said(heard: Calls, want: str) -> bool {
     let got = std.text.join(heard.events, " ")
     if got != want {
         dbg(got.clone())
@@ -38,7 +38,7 @@ priv fn said(heard: Heard, want: str) -> bool {
 test "a root array created in an observer queues an empty transaction" {
     let doc = Doc.new(1, 0)
     let m = doc.map("m")?
-    let heard = Heard { events: [], updates: [] }
+    let heard = Calls { events: [], updates: [] }
     let done = Vec.new()
     doc.transact(.{}, { mut tx => m.set(mut tx, "a", .Number(1.0))? }, { mut d, event =>
         hear(mut heard, mut d, event)
@@ -62,7 +62,7 @@ test "a root array created in an observer queues an empty transaction" {
 test "an array's empty transaction opens before the next one the observer starts" {
     let doc = Doc.new(1, 0)
     let m = doc.map("m")?
-    let heard = Heard { events: [], updates: [] }
+    let heard = Calls { events: [], updates: [] }
     let done = Vec.new()
     let opened = Vec.new()
     doc.transact(.{}, { mut tx => m.set(mut tx, "a", .Number(1.0))? }, { mut d, event =>
@@ -95,7 +95,7 @@ test "an array's empty transaction opens before the next one the observer starts
 test "a peer's root first fetched from an observer queues an empty transaction and is not reported" {
     let doc = Doc.new(1, 0)
     let m = doc.map("m")?
-    let heard = Heard { events: [], updates: [] }
+    let heard = Calls { events: [], updates: [] }
     let done = Vec.new()
     let update: [u8; 12] = [1, 1, 2, 0, 8, 1, 1, 112, 1, 125, 1, 0]
     doc.transact(.{}, { mut tx => m.set(mut tx, "a", .Number(1.0))? }, { mut d, event =>
@@ -117,7 +117,7 @@ test "an observer writes while a remote update is being reported" {
     let doc = Doc.new(1, 0)
     let m = doc.map("m")?
     let x = doc.array("x")?
-    let heard = Heard { events: [], updates: [] }
+    let heard = Calls { events: [], updates: [] }
     let done = Vec.new()
     let update: [u8; 25] = [1, 2, 2, 0, 40, 1, 1, 109, 1, 97, 1, 125, 1, 8, 1, 1, 120, 3, 125, 1, 125, 2, 125, 3, 0]
     doc.apply_update(update[0..update.len()], .{}, { mut d, event =>
@@ -142,7 +142,7 @@ test "an observer writes while a remote update is being reported" {
 test "a root array created after the last transaction runs before the next one" {
     let doc = Doc.new(1, 0)
     let m = doc.map("m")?
-    let heard = Heard { events: [], updates: [] }
+    let heard = Calls { events: [], updates: [] }
     let done = Vec.new()
     doc.transact(.{}, { mut tx => m.set(mut tx, "a", .Number(1.0))? }, { mut d, event =>
         hear(mut heard, mut d, event)
@@ -197,4 +197,36 @@ test "the observer of a new array's empty transaction fetches the same array" {
     let x = doc.array("x")?
     assert x.len(doc) == 1
     check_store(doc.store)
+}
+
+// As for an array: Yjs inserts the new fragment's first children in a transaction of its own.
+test "a root XML fragment created in an observer queues an empty transaction" {
+    let doc = Doc.new(1, 0)
+    let m = doc.map("m")?
+    let heard = Calls { events: [], updates: [] }
+    let done = Vec.new()
+    doc.transact(.{}, { mut tx => m.set(mut tx, "a", .Number(1.0))? }, { mut d, event =>
+        hear(mut heard, mut d, event)
+        if event is .Changed(_) && done.is_empty() {
+            done.push(true)
+            let .Ok(_x) = try d.xml_fragment("x") else { assert false }
+        }
+    })?
+    assert said(heard, "beforeAll before beforeCalls changed before after cleanup update updateV2 beforeCalls after cleanup afterAll")
+}
+
+// As for an array: Yjs inserts the new element's first children in a transaction of its own.
+test "a root XML element created in an observer queues an empty transaction" {
+    let doc = Doc.new(1, 0)
+    let m = doc.map("m")?
+    let heard = Calls { events: [], updates: [] }
+    let done = Vec.new()
+    doc.transact(.{}, { mut tx => m.set(mut tx, "a", .Number(1.0))? }, { mut d, event =>
+        hear(mut heard, mut d, event)
+        if event is .Changed(_) && done.is_empty() {
+            done.push(true)
+            let .Ok(_x) = try d.xml_element("x") else { assert false }
+        }
+    })?
+    assert said(heard, "beforeAll before beforeCalls changed before after cleanup update updateV2 beforeCalls after cleanup afterAll")
 }

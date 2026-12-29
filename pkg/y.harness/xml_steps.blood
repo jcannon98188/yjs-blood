@@ -1,0 +1,335 @@
+// The steps that write and read XML trees. Their opcodes start at 100.
+//
+// operation = XML_INSERT fragment:string, index:u64, node
+//           | XML_PUSH fragment:string, node
+//           | XML_DELETE fragment:string, index:u64, length:u64
+//           | XML_INSERT_COPY fragment:string, index:u64, source
+//           | XML_PUSH_COPY fragment:string, source
+// node      = kind:u8, and for an element or a hook name:string
+// source    = doc:u32, place (see nested_steps.blood)
+//
+// The name is of a root fragment. `WITHIN` a fragment or an element writes its children.
+//
+// XML_READ = doc:u32, place, selector:string, and answers false where there is no XML type there,
+// else [kind, string form or null, node or hook name or undefined, the walker's nodes, what the
+// selector matches, its first match or null, the siblings from the first child on, the siblings
+// back from the last of those, the children]. A node is [kind, name or string form].
+namespace y.harness
+
+const XML_INSERT: u8 = 100
+const XML_PUSH: u8 = 101
+const XML_DELETE: u8 = 102
+const XML_INSERT_COPY: u8 = 103
+const XML_PUSH_COPY: u8 = 104
+const XML_READ: u8 = 105
+
+const XML_FRAGMENT_KIND: u8 = 3
+const XML_ELEMENT_KIND: u8 = 4
+const XML_TEXT_KIND: u8 = 5
+const XML_HOOK_KIND: u8 = 6
+
+/// A kind of type and, for an element or a hook, its name.
+struct NewType {
+    kind: u8
+    name: str
+}
+
+enum XmlOperation {
+    Insert { fragment: str, index: u64, node: NewType }
+    Push { fragment: str, node: NewType }
+    Delete { fragment: str, index: u64, length: u64 }
+    InsertCopy { fragment: str, index: u64, source: Source }
+    PushCopy { fragment: str, source: Source }
+}
+
+/// What a `WITHIN` or a root name points the child operations at.
+@derive(Copy)
+enum Parent {
+    Fragment(y.XmlFragment)
+    Element(y.XmlElement)
+}
+
+priv fn read_new_type(mut r: std.bytes.Reader) -> NewType fails { BadRequest } {
+    let kind = read_kind(mut r)?
+    let name = if kind == XML_ELEMENT_KIND || kind == XML_HOOK_KIND { read_str(mut r)? } else { "" }
+    NewType { kind, name }
+}
+
+priv fn read_xml_node(mut r: std.bytes.Reader) -> NewType fails { BadRequest } {
+    let node = read_new_type(mut r)?
+    if node.kind < XML_ELEMENT_KIND {
+        fail BadRequest {}
+    }
+    node
+}
+
+priv fn read_xml_operation(mut r: std.bytes.Reader, op: u8) -> XmlOperation fails { BadRequest } {
+    let fragment = read_str(mut r)?
+    if op == XML_INSERT {
+        let index = read_u64(mut r)?
+        .Insert { fragment, index, node: read_xml_node(mut r)? }
+    } else if op == XML_PUSH {
+        .Push { fragment, node: read_xml_node(mut r)? }
+    } else if op == XML_DELETE {
+        let index = read_u64(mut r)?
+        let length = read_u64(mut r)?
+        .Delete { fragment, index, length }
+    } else if op == XML_INSERT_COPY {
+        let index = read_u64(mut r)?
+        .InsertCopy { fragment, index, source: read_source(mut r)? }
+    } else if op == XML_PUSH_COPY {
+        .PushCopy { fragment, source: read_source(mut r)? }
+    } else {
+        fail BadRequest {}
+    }
+}
+
+priv fn parent_in(mut tx: y.Txn, name: str, target: Option<y.Shared>) -> Parent fails { ScriptFailed } {
+    if target is .Some(shared) {
+        if shared is .XmlFragment(f) {
+            return .Fragment(f)
+        }
+        let .XmlElement(e) = shared else { fail ScriptFailed {} }
+        return .Element(e)
+    }
+    let found: Option<y.XmlFragment> = try tx.xml_fragment(name)
+    let .Some(f) = found else { fail ScriptFailed {} }
+    .Fragment(f)
+}
+
+priv fn apply_xml(
+    mut tx: y.Txn,
+    operation: XmlOperation,
+    target: Option<y.Shared>,
+    mut docs: Vec<y.Doc>,
+    current: u64,
+) fails { ScriptFailed } {
+    match operation {
+        .Insert { fragment, index, node } => {
+            let parent = parent_in(mut tx, fragment, target)?
+            let written: Option<()> = try insert_child(mut tx, parent, index, node)
+            if written.is_none() {
+                fail ScriptFailed {}
+            }
+        }
+        .Push { fragment, node } => {
+            let parent = parent_in(mut tx, fragment, target)?
+            push_child(mut tx, parent, node)
+        }
+        .Delete { fragment, index, length } => {
+            let written: Option<()> = match parent_in(mut tx, fragment, target)? {
+                .Fragment(f) => try f.delete(mut tx, index, length),
+                .Element(e) => try e.delete(mut tx, index, length),
+            }
+            if written.is_none() {
+                fail ScriptFailed {}
+            }
+        }
+        .InsertCopy { fragment, index, source } => {
+            let parent = parent_in(mut tx, fragment, target)?
+            if source.doc == current {
+                let from = xml_node_of(place_in(mut tx, source.place)?)?
+                let written: Option<y.XmlNode> = match parent {
+                    .Fragment(f) => try f.insert_copy(mut tx, index, from),
+                    .Element(e) => try e.insert_copy(mut tx, index, from),
+                }
+                if written.is_none() {
+                    fail ScriptFailed {}
+                }
+            } else {
+                if source.doc >= docs.len() {
+                    fail ScriptFailed {}
+                }
+                let from = xml_node_of(place_of(mut docs[source.doc], source.place)?)?
+                let written: Option<y.XmlNode> = match parent {
+                    .Fragment(f) => try f.insert_copy_from(mut tx, index, docs[source.doc], from),
+                    .Element(e) => try e.insert_copy_from(mut tx, index, docs[source.doc], from),
+                }
+                if written.is_none() {
+                    fail ScriptFailed {}
+                }
+            }
+        }
+        .PushCopy { fragment, source } => {
+            let parent = parent_in(mut tx, fragment, target)?
+            if source.doc == current {
+                let from = xml_node_of(place_in(mut tx, source.place)?)?
+                let written: Option<y.XmlNode> = match parent {
+                    .Fragment(f) => try f.push_copy(mut tx, from),
+                    .Element(e) => try e.push_copy(mut tx, from),
+                }
+                if written.is_none() {
+                    fail ScriptFailed {}
+                }
+            } else {
+                if source.doc >= docs.len() {
+                    fail ScriptFailed {}
+                }
+                let from = xml_node_of(place_of(mut docs[source.doc], source.place)?)?
+                let written: Option<y.XmlNode> = match parent {
+                    .Fragment(f) => try f.push_copy_from(mut tx, docs[source.doc], from),
+                    .Element(e) => try e.push_copy_from(mut tx, docs[source.doc], from),
+                }
+                if written.is_none() {
+                    fail ScriptFailed {}
+                }
+            }
+        }
+    }
+}
+
+priv fn insert_child(mut tx: y.Txn, parent: Parent, index: u64, node: NewType) fails { y.LengthExceeded } {
+    match parent {
+        .Fragment(f) => {
+            if node.kind == XML_ELEMENT_KIND {
+                let _new = f.insert_element(mut tx, index, node.name)?
+            } else if node.kind == XML_TEXT_KIND {
+                let _new = f.insert_text(mut tx, index)?
+            } else {
+                let _new = f.insert_hook(mut tx, index, node.name)?
+            }
+        }
+        .Element(e) => {
+            if node.kind == XML_ELEMENT_KIND {
+                let _new = e.insert_element(mut tx, index, node.name)?
+            } else if node.kind == XML_TEXT_KIND {
+                let _new = e.insert_text(mut tx, index)?
+            } else {
+                let _new = e.insert_hook(mut tx, index, node.name)?
+            }
+        }
+    }
+}
+
+priv fn push_child(mut tx: y.Txn, parent: Parent, node: NewType) {
+    match parent {
+        .Fragment(f) => {
+            if node.kind == XML_ELEMENT_KIND {
+                let _new = f.push_element(mut tx, node.name)
+            } else if node.kind == XML_TEXT_KIND {
+                let _new = f.push_text(mut tx)
+            } else {
+                let _new = f.push_hook(mut tx, node.name)
+            }
+        }
+        .Element(e) => {
+            if node.kind == XML_ELEMENT_KIND {
+                let _new = e.push_element(mut tx, node.name)
+            } else if node.kind == XML_TEXT_KIND {
+                let _new = e.push_text(mut tx)
+            } else {
+                let _new = e.push_hook(mut tx, node.name)
+            }
+        }
+    }
+}
+
+priv fn xml_node_of(shared: y.Shared) -> y.XmlNode fails { ScriptFailed } {
+    match shared {
+        .XmlFragment(f) => .Fragment(f),
+        .XmlElement(e) => .Element(e),
+        .XmlText(t) => .Text(t),
+        .XmlHook(h) => .Hook(h),
+        _ => fail ScriptFailed {},
+    }
+}
+
+priv fn node_wire(doc: y.Doc, node: y.XmlNode) -> Wire {
+    let (kind, name) = match node {
+        .Fragment(f) => (XML_FRAGMENT_KIND, f.to_string(doc)),
+        .Element(e) => (XML_ELEMENT_KIND, e.node_name(doc)),
+        .Text(t) => (XML_TEXT_KIND, t.to_string(doc)),
+        .Hook(h) => (XML_HOOK_KIND, h.hook_name(doc)),
+    }
+    .Array([number_wire(kind.to_u64()), string_wire(name)])
+}
+
+priv fn xml_read_step(mut r: std.bytes.Reader, mut doc: y.Doc, mut response: std.bytes.Bytes) fails { BadRequest } {
+    let place = read_place(mut r)?
+    let selector = read_str(mut r)?
+    let found: Option<y.Shared> = try place_of(mut doc, place)
+    let read: Option<Wire> = match found {
+        .Some(shared) => xml_read(doc, shared, selector),
+        .None => .None,
+    }
+    match read {
+        .Some(wire) => push_value_result(mut response, wire),
+        .None => push_value_result(mut response, .Bool(false)),
+    }
+}
+
+priv fn xml_read(doc: y.Doc, shared: y.Shared, selector: str) -> Option<Wire> {
+    let text: Wire = .Null
+    let name: Wire = .Undefined
+    let walked: Vec<Wire> = []
+    let matched: Vec<Wire> = []
+    let first: Wire = .Null
+    let siblings: Vec<Wire> = []
+    let back: Vec<Wire> = []
+    let children: Vec<Wire> = []
+    match shared {
+        .XmlFragment(f) => {
+            text = string_wire(f.to_string(doc))
+            let walker = f.walk(doc)
+            while walker.next(doc) is .Some(node) {
+                walked.push(node_wire(doc, node))
+            }
+            for e in f.query_selector_all(doc, selector) {
+                matched.push(node_wire(doc, .Element(e)))
+            }
+            if f.query_selector(doc, selector) is .Some(e) {
+                first = node_wire(doc, .Element(e))
+            }
+            sibling_chain(doc, f.first_child(doc), mut siblings, mut back)
+            for child in f.children(doc) {
+                children.push(element_wire(child))
+            }
+        }
+        .XmlElement(element) => {
+            text = string_wire(element.to_string(doc))
+            name = string_wire(element.node_name(doc))
+            let walker = element.walk(doc)
+            while walker.next(doc) is .Some(node) {
+                walked.push(node_wire(doc, node))
+            }
+            for e in element.query_selector_all(doc, selector) {
+                matched.push(node_wire(doc, .Element(e)))
+            }
+            if element.query_selector(doc, selector) is .Some(e) {
+                first = node_wire(doc, .Element(e))
+            }
+            sibling_chain(doc, element.first_child(doc), mut siblings, mut back)
+            for child in element.children(doc) {
+                children.push(element_wire(child))
+            }
+        }
+        .XmlText(t) => text = string_wire(t.to_string(doc)),
+        .XmlHook(h) => name = string_wire(h.hook_name(doc)),
+        _ => return .None,
+    }
+    .Some(.Array([
+        number_wire(kind_of(shared).to_u64()),
+        move text,
+        move name,
+        .Array(walked),
+        .Array(matched),
+        move first,
+        .Array(siblings),
+        .Array(back),
+        .Array(children),
+    ]))
+}
+
+priv fn sibling_chain(doc: y.Doc, start: Option<y.XmlNode>, mut siblings: Vec<Wire>, mut back: Vec<Wire>) {
+    let next = start
+    let last: Option<y.XmlNode> = .None
+    while next is .Some(node) {
+        siblings.push(node_wire(doc, node))
+        last = .Some(node)
+        next = node.next_sibling(doc)
+    }
+    while last is .Some(node) {
+        back.push(node_wire(doc, node))
+        last = node.prev_sibling(doc)
+    }
+}

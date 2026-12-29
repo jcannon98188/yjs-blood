@@ -6,6 +6,7 @@
 //           | an array operation (see array_steps.blood)
 //           | a text operation (see text_steps.blood)
 //           | a nested operation (see nested_steps.blood)
+//           | an XML operation (see xml_steps.blood)
 namespace y.harness
 
 const SET: u8 = 1
@@ -26,6 +27,7 @@ enum Operation {
     Array(ArrayOperation)
     Text(TextOperation)
     Nest(NestedOperation)
+    Xml(XmlOperation)
     /// The one operation, on the type at the place instead of on a root.
     Within { place: Place, inner: Vec<Operation> }
 }
@@ -98,6 +100,8 @@ priv fn read_operation(mut r: std.bytes.Reader, depth: u64) -> Operation fails {
             .Within { place, inner }
         } else if op >= INSERT_TYPE && op <= SET_COPY {
             .Nest(read_nested_operation(mut r, op)?)
+        } else if op >= XML_INSERT && op <= XML_PUSH_COPY {
+            .Xml(read_xml_operation(mut r, op)?)
         } else {
             .Array(read_array_operation(mut r, op)?)
         }
@@ -137,6 +141,7 @@ priv fn apply_one(
         .Array(inner) => apply_array(mut tx, inner, target)?,
         .Text(inner) => apply_text(mut tx, inner, target)?,
         .Nest(inner) => apply_nested_operation(mut tx, inner, target, mut docs, current)?,
+        .Xml(inner) => apply_xml(mut tx, inner, target, mut docs, current)?,
         .Within { place, inner } => {
             let found = place_in(mut tx, place)?
             for one in inner {
@@ -149,8 +154,13 @@ priv fn apply_one(
 /// The map an operation writes: the one it was given, or the root it names.
 priv fn map_in(mut tx: y.Txn, name: str, target: Option<y.Shared>) -> y.Map fails { ScriptFailed } {
     if target is .Some(shared) {
-        let .Map(map) = shared else { fail ScriptFailed {} }
-        return map
+        match shared {
+            .Map(map) => return map,
+            .XmlElement(e) => return e.attributes(),
+            .XmlText(t) => return t.attributes(),
+            .XmlHook(h) => return h.as_map(),
+            _ => fail ScriptFailed {},
+        }
     }
     tx.map(name) catch {
         y.TypeMismatch {} => fail ScriptFailed {}

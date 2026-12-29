@@ -107,6 +107,10 @@ priv fn kind_of(shared: y.Shared) -> u8 {
         .Array(_) => ARRAY_KIND,
         .Map(_) => MAP_KIND,
         .Text(_) => TEXT_KIND,
+        .XmlFragment(_) => XML_FRAGMENT_KIND,
+        .XmlElement(_) => XML_ELEMENT_KIND,
+        .XmlText(_) => XML_TEXT_KIND,
+        .XmlHook(_) => XML_HOOK_KIND,
     }
 }
 
@@ -135,36 +139,59 @@ priv fn within_wire(doc: y.Doc, shared: y.Shared, found: Vec<Option<y.Shared>>) 
 
 priv fn changes_wire(doc: y.Doc, shared: y.Shared) -> Wire {
     match shared {
-        .Map(map) => {
-            let keys: Vec<Wire> = []
-            for change in map.changes(doc) {
-                let action = match change.action {
-                    .Add => "add",
-                    .Update => "update",
-                    .Delete => "delete",
-                }
-                let entry: Vec<Wire> = [string_wire(change.key), string_wire(action)]
-                if change.old is .Some(old) {
-                    entry.push(element_wire(old))
-                }
-                keys.push(.Array(entry))
-            }
-            .Array(keys)
-        }
+        .Map(map) => keys_wire(doc, map),
+        .XmlHook(h) => keys_wire(doc, h.as_map()),
+        // A text's attributes; its delta comes with formatting.
+        .XmlText(t) => keys_wire(doc, t.attributes()),
         .Array(array) => {
-            let delta: Vec<Wire> = []
-            for step in array.delta(doc) {
-                match step {
-                    .Insert(run) => delta.push(.Array([string_wire("insert"), elements_wire(run)])),
-                    .Retain(n) => delta.push(.Array([string_wire("retain"), number_wire(n)])),
-                    .Delete(n) => delta.push(.Array([string_wire("delete"), number_wire(n)])),
-                }
+            let delta = delta_wire(array.delta(doc))
+            .Array([move delta, elements_wire(array.added(doc)), elements_wire(array.deleted(doc))])
+        }
+        .XmlFragment(f) => .Array([.Bool(f.child_list_changed(doc)), delta_wire(f.delta(doc))]),
+        .XmlElement(e) => {
+            let names: Vec<Wire> = []
+            for name in e.changed_attributes(doc) {
+                names.push(string_wire(name))
             }
-            .Array([.Array(delta), elements_wire(array.added(doc)), elements_wire(array.deleted(doc))])
+            .Array([
+                .Bool(e.child_list_changed(doc)),
+                delta_wire(e.delta(doc)),
+                .Array(names),
+                keys_wire(doc, e.attributes()),
+            ])
         }
         // A text's delta comes with formatting.
         .Text(_) => .Null,
     }
+}
+
+priv fn keys_wire(doc: y.Doc, map: y.Map) -> Wire {
+    let keys: Vec<Wire> = []
+    for change in map.changes(doc) {
+        let action = match change.action {
+            .Add => "add",
+            .Update => "update",
+            .Delete => "delete",
+        }
+        let entry: Vec<Wire> = [string_wire(change.key), string_wire(action)]
+        if change.old is .Some(old) {
+            entry.push(element_wire(old))
+        }
+        keys.push(.Array(entry))
+    }
+    .Array(keys)
+}
+
+priv fn delta_wire(steps: Vec<y.ArrayStep>) -> Wire {
+    let delta: Vec<Wire> = []
+    for step in steps {
+        match step {
+            .Insert(run) => delta.push(.Array([string_wire("insert"), elements_wire(run)])),
+            .Retain(n) => delta.push(.Array([string_wire("retain"), number_wire(n)])),
+            .Delete(n) => delta.push(.Array([string_wire("delete"), number_wire(n)])),
+        }
+    }
+    .Array(delta)
 }
 
 priv fn elements_wire(elements: Vec<y.Element>) -> Wire {

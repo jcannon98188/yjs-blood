@@ -1,11 +1,12 @@
 ---
 kind: ticket
 title: XML traversal, query and toString
-status: open
+status: claimed
+claimed_by: impl-45
 blocked_by: [44]
 tags: [ready-for-agent, enhancement]
 created: 2026-12-29
-updated: 2026-12-29
+updated: 2026-12-29T19:13:41Z
 ---
 
 ## Question
