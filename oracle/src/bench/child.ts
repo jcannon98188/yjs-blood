@@ -25,6 +25,8 @@ const given = (path: string): { steps: Script; update: Uint8Array } => deseriali
 
 /** How often a load is run before it is timed, and then timed over. */
 const LOADS = 5
+/** How long loads are run for before the ones that are timed. */
+const WARM_UP = 200
 
 /** Times applying, loading and encoding on Yjs, each after runs that let the JIT compile it. */
 function yjsTime({ steps, update }: { steps: Script; update: Uint8Array }) {
@@ -36,8 +38,11 @@ function yjsTime({ steps, update }: { steps: Script; update: Uint8Array }) {
     doc.on('update', () => {})
     return doc
   }
-  // A load is often a few milliseconds, most of them the JIT's on its first runs.
-  for (let i = 0; i < LOADS; i++) Y.applyUpdate(fresh(), update)
+  // A load is often a few milliseconds, most of them the JIT's until it has run some dozens of times:
+  // timed sooner, a small document's load looks dear and its growth slow.
+  const warm = performance.now()
+  do Y.applyUpdate(fresh(), update)
+  while (performance.now() - warm < WARM_UP)
   const docs = Array.from({ length: LOADS }, fresh)
   const load =
     timed(() => {

@@ -23,7 +23,8 @@ function floor(quantity: Verdict['quantity'], big: Measured[Verdict['target']]):
     case 'encode':
       return Math.max(1, (0.05 * big.load) / ENCODES)
     case 'load':
-      return 5
+      // Timed over many loads, so that even a short one is far above what the runs are out by.
+      return 0.25
     case 'memory':
       return 4 << 20
   }

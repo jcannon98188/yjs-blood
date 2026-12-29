@@ -81,6 +81,19 @@ function medians<T extends Record<string, number>>(samples: T[]): T {
  */
 export type Plant = (script: Script) => Script
 
+/** A load is timed over as many new documents as take Yjs about this long, up to `MOST_LOADS`. */
+const LOAD_TIME = 100
+const MOST_LOADS = 50
+
+/** `count` new documents, each loaded from the one update. */
+function loading(update: Uint8Array, count: number): Script {
+  // Clients of their own: Yjs gives a document that hears from its own client ID another one.
+  return Array.from({ length: count }, (_, doc): Step[] => [
+    { op: 'newDoc', clientID: 1_000_000 + doc },
+    { op: 'apply', doc, update },
+  ]).flat()
+}
+
 /** What Yjs answers, and the whole of document 0 afterwards as one update. */
 function expected(steps: Script) {
   const docs: Y.Doc[] = []
@@ -104,34 +117,39 @@ export function measure(
 ): Measured {
   const steps = workload.steps(n)
   const { update } = expected(steps)
-  // The whole document is loaded from one update, and encoded from the document so loaded: the
-  // load is far cheaper than the apply, so what is left of the difference is not noise.
-  // A client of its own: Yjs gives a document that hears from its own client ID another one.
-  const newDoc: Step = { op: 'newDoc', clientID: 1_000_000 }
-  const load: Script = [newDoc, { op: 'apply', doc: 0, update }]
+  const given = join(builds.directory, 'script')
+  writeFileSync(given, serialize({ steps, update }))
+
+  // The port's load is a difference of two runs, a millisecond or so out, and most loads are
+  // shorter than that: many of them are timed together.
+  const yjsLoad = inChild<Yjs>([], 'yjs-time', given).load
+  const loads = Math.min(MOST_LOADS, Math.ceil(LOAD_TIME / yjsLoad))
+  // The whole document is encoded as loaded from one update: the load is far cheaper than the
+  // apply, so what is left of the difference is not noise.
+  const load = loading(update, 1)
+  const many = loading(update, loads)
   const scripts = {
     empty: emptied(steps),
     apply: plant(steps),
-    loadEmpty: emptied(load),
     load,
+    manyEmpty: emptied(many),
+    many,
     encode: [...load, ...Array.from({ length: ENCODES }, (): Step => ({ op: 'updateV1', doc: 0 }))],
   }
   checkAnswers(builds.native, steps)
   checkAnswers(builds.native, scripts.encode)
 
-  const given = join(builds.directory, 'script')
-  writeFileSync(given, serialize({ steps, update }))
-
   const port = (on: (script: Script) => { time: number; memory: number }, memory: (run: number, empty: number) => number): Port => {
     const empty = on(scripts.empty)
     const apply = on(scripts.apply)
-    const loadEmpty = on(scripts.loadEmpty)
     const load = on(scripts.load)
+    const manyEmpty = on(scripts.manyEmpty)
+    const many = on(scripts.many)
     const encode = on(scripts.encode)
     return {
       apply: apply.time - empty.time,
       encode: (encode.time - load.time) / ENCODES,
-      load: load.time - loadEmpty.time,
+      load: (many.time - manyEmpty.time) / loads,
       memory: memory(apply.memory, empty.memory),
       replay: empty.time,
     }

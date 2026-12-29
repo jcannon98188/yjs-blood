@@ -49,7 +49,7 @@ function rows(name: string, n: number, { yjs, native, wasm }: Measured): string[
     row(name, n, side, [
       figure(p.apply) + times(p.apply, yjs.apply, 1),
       figure(p.encode) + times(p.encode, yjs.encode, 0.1),
-      figure(p.load) + times(p.load, yjs.load, 1),
+      figure(p.load) + times(p.load, yjs.load, 0.25),
       mebibytes(p.memory) + times(p.memory, yjs.memory, 1 << 20),
       figure(p.replay),
     ])
@@ -75,7 +75,7 @@ export function report(results: Result[], reps: number): string {
     '',
     '- **apply**: the script’s transactions. The port’s time is the run less its replay on an empty document.',
     `- **encode**: one encoding of the whole document, loaded from one update, averaged over ${ENCODES}.`,
-    '- **load**: applying the whole document as one update to a new one. The port’s time is that run less one that only echoes the update.',
+    '- **load**: applying the whole document as one update to a new one. The port’s time is a run that loads up to 50 new documents, less one that only echoes the update to them, divided by their number.',
     '- **memory**: the port’s peak resident memory less that of an empty-document run; for wasm, the final size of linear memory. Yjs’s is what the script adds to the peak over what the process holds with the script read, with V8’s young generation held at 1 MiB.',
     '- **replay**: the whole run when every transaction fails before it writes: starting the port and reading the script.',
     '',

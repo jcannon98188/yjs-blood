@@ -218,10 +218,8 @@ priv fn split_item(mut store: Store, key: std.SlotMap.Key<Item>, at: u64) -> (st
 priv fn insert_struct(mut store: Store, client: u64, position: u64, key: std.SlotMap.Key<Item>) {
     let n = store.clients[client].structs.len()
     store.clients[client].structs.push(key)
-    for back in 0..(n - position) {
-        let i = n - back
-        store.clients[client].structs[i] = store.clients[client].structs[i - 1]
-    }
+    // One move: a loop over the keys is what a peer deleting at random spends its time in.
+    store.clients[client].structs.copy_within(position + 1, position, n - position)
     store.clients[client].structs[position] = key
 }
 

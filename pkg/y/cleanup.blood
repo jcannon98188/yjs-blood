@@ -128,9 +128,7 @@ priv fn merge_with_lefts(mut store: Store, client: u64, pos: u64) -> u64 {
     let merged = pos - into
     if merged > 0 {
         let n = store.clients[client].structs.len()
-        for at in (pos + 1)..n {
-            store.clients[client].structs[at - merged] = store.clients[client].structs[at]
-        }
+        store.clients[client].structs.copy_within(into + 1, pos + 1, n - pos - 1)
         store.clients[client].structs.truncate(n - merged)
     }
     merged
