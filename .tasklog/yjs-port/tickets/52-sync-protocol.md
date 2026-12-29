@@ -1,12 +1,11 @@
 ---
 kind: ticket
 title: Sync protocol
-status: claimed
-claimed_by: impl-52
+status: resolved
 blocked_by: [34]
 tags: [ready-for-agent, enhancement]
 created: 2026-12-29
-updated: 2026-12-29T10:26:51Z
+updated: 2026-12-29T12:16:15Z
 ---
 
 ## Question
@@ -19,6 +18,12 @@ Milestone 8. Read the spec (`yjs-port/spec`): "Sync and awareness".
 
 ## Acceptance criteria
 
-- [ ] #1 The three messages and replies agree byte for byte with `sync.js`, in both directions.
-- [ ] #2 `blood test` cases cover that an apply error and an unknown message type are returned.
-- [ ] #3 Sync steps are in the script generator; `blood check` and `blood lint` are clean; malformed messages fail without trapping.
+- [x] #1 The three messages and replies agree byte for byte with `sync.js`, in both directions.
+- [x] #2 `blood test` cases cover that an apply error and an unknown message type are returned.
+- [x] #3 Sync steps are in the script generator; `blood check` and `blood lint` are clean; malformed messages fail without trapping.
+
+## Answer
+
+Merged into yjs-port and verified on the merged tree: the three sync messages and replies match `sync.js` byte for byte on native, wasm32-wasip1 and wasm32-unknown-unknown (saved and generated sync scripts; 6012 of 6012 scripts match); `blood test` cases cover returned apply errors, unknown message types and malformed messages; `blood check`, `blood lint`, `blood test --skip-tag slow`, `npm ci`, the npm tests and the typecheck pass.
+
+The spec's sync benchmark workload is not written yet.
