@@ -254,7 +254,7 @@ priv fn snapshot(store: Store, root: u64, in_texts: bool) -> Vec<Snapshot> {
             } else if kind == .Map {
                 // The last of its units, as `get` has it.
                 parts.push(Part { key: name.clone(), held: .Value(value_at(it, it.len - 1)), attributes: new_attrs() })
-            } else {
+            } else if countable(it) {
                 for i in 0..it.len {
                     parts.push(Part { key: .None, held: .Value(value_at(it, i)), attributes: new_attrs() })
                 }

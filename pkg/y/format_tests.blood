@@ -426,3 +426,55 @@ test "a key every JavaScript object has is absent from attributes as it is in Yj
     assert delta_shown(t, doc)? == "[{\"insert\":\"aXbY\",\"attributes\":{\"b\":true}},{\"insert\":\"cd\"}]"
     check_store(doc.store)
 }
+
+// Yjs throws a TypeError here, after the steps before it.
+test "a delta that deletes from an empty text does nothing there and goes on" {
+    let doc = Doc.new(7, 0)
+    let t = doc.text("t")?
+    doc.transact(.{}, { mut tx => t.apply_delta(mut tx, [.Delete(2), .Insert(.Str("a"), no_attributes())])? },
+        { _, _ => {} })?
+    assert t.to_str(doc) == "a"
+    check_store(doc.store)
+}
+
+test "a formatted text read as an array leaves out its formats" {
+    let doc = Doc.new(7, 0)
+    let t = doc.text("x")?
+    doc.transact(.{}, { mut tx => t.insert_with(mut tx, 0, "a", attr_of("b", .Bool(true)))? }, { _, _ => {} })?
+    let update = doc.encode_state_as_update([0])?
+    let peer = Doc.new(8, 0)
+    peer.apply_update(update.view_of(), .{}, { _, _ => {} })?
+    let a = peer.array("x")?
+    assert a.len(peer) == 1
+    assert a.to_vec(peer) == [y.Value.Str("a")]
+    assert a.slice(peer, 0, 1) == [y.Value.Str("a")]
+    assert a.get(peer, 0) == .Some(y.Value.Str("a"))
+    let .Some(json) = a.to_value(peer).to_json()? else { assert false }
+    assert json == "[\"a\"]"
+}
+
+test "formats a peer put in an array are an insert of nothing in its delta" {
+    let doc = Doc.new(7, 0)
+    let t = doc.text("x")?
+    doc.transact(.{}, { mut tx => t.insert(mut tx, 0, "a")? }, { _, _ => {} })?
+    let first = doc.encode_state_as_update([0])?
+    doc.transact(.{}, { mut tx => t.format(mut tx, 0, 1, attr_of("b", .Bool(true)))? }, { _, _ => {} })?
+    let second = doc.encode_state_as_update([0])?
+    let peer = Doc.new(8, 0)
+    let a = peer.array("x")?
+    peer.apply_update(first.view_of(), .{}, { _, _ => {} })?
+    let seen: Vec<u64> = []
+    peer.apply_update(second.view_of(), .{}, { d, event =>
+        if event == .BeforeObserverCalls {
+            for step in a.delta(d) {
+                match step {
+                    .Insert(run) => seen.push(100 + run.len()),
+                    .Retain(n) => seen.push(n),
+                    .Delete(_) => assert false,
+                }
+            }
+            assert a.added(d).is_empty()
+        }
+    })?
+    assert seen.view_of() == [100, 1, 100]
+}

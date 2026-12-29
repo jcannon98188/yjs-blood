@@ -55,6 +55,8 @@ function name(step: Step): string {
       return `${step.op} ${inspect(step.array)} of doc ${step.doc}`
     case 'textLen':
     case 'textToString':
+    case 'textToDelta':
+    case 'textAttributes':
       return `${step.op} ${inspect(step.text)} of doc ${step.doc}`
     case 'textByteOffset':
       return `${step.op} ${inspect(step.text)} ${step.index} of doc ${step.doc}`

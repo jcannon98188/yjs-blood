@@ -219,6 +219,8 @@ pub fn Array.delta(a: y.Array, doc: y.Doc) -> Vec<y.ArrayStep> {
         return steps
     }
     let inserted: Vec<y.Element> = []
+    // An insert step is open, which a format alone leaves empty.
+    let inserting = false
     let deleted: u64 = 0
     let kept: u64 = 0
     let next = doc.store.types[a.index].start
@@ -228,23 +230,26 @@ pub fn Array.delta(a: y.Array, doc: y.Doc) -> Vec<y.ArrayStep> {
         let new = added(doc.store, doc.reporting, it.id)
         if it.deleted {
             if !new && removed(doc.reporting, it.id) {
-                push_insert(mut steps, mut inserted)
+                push_insert(mut steps, mut inserted, mut inserting)
                 push_retain(mut steps, mut kept)
                 deleted += it.len
             }
         } else if new {
             push_retain(mut steps, mut kept)
             push_delete(mut steps, mut deleted)
-            for i in 0..it.len {
-                inserted.push(element_at(doc.store, it, i))
+            inserting = true
+            if countable(it) {
+                for i in 0..it.len {
+                    inserted.push(element_at(doc.store, it, i))
+                }
             }
         } else {
-            push_insert(mut steps, mut inserted)
+            push_insert(mut steps, mut inserted, mut inserting)
             push_delete(mut steps, mut deleted)
             kept += it.len
         }
     }
-    push_insert(mut steps, mut inserted)
+    push_insert(mut steps, mut inserted, mut inserting)
     push_delete(mut steps, mut deleted)
     steps
 }
@@ -256,9 +261,10 @@ priv fn sequence_changed(done: Pending, parent: u64) -> bool {
     }
 }
 
-priv fn push_insert(mut steps: Vec<y.ArrayStep>, mut inserted: Vec<y.Element>) {
-    if !inserted.is_empty() {
+priv fn push_insert(mut steps: Vec<y.ArrayStep>, mut inserted: Vec<y.Element>, mut inserting: bool) {
+    if inserting {
         steps.push(.Insert(std.mem.replace(mut inserted, [])))
+        inserting = false
     }
 }
 
@@ -286,7 +292,7 @@ pub fn Array.added(a: y.Array, doc: y.Doc) -> Vec<y.Element> {
     while next is .Some(key) {
         let it = item(doc.store, key)
         next = it.right
-        if !it.deleted && added(doc.store, doc.reporting, it.id) {
+        if !it.deleted && countable(it) && added(doc.store, doc.reporting, it.id) {
             for i in 0..it.len {
                 found.push(element_at(doc.store, it, i))
             }
@@ -309,7 +315,7 @@ pub fn Array.deleted(a: y.Array, doc: y.Doc) -> Vec<y.Element> {
         if !it.deleted || added(doc.store, doc.reporting, it.id) || !removed(doc.reporting, it.id) {
             continue
         }
-        if !(it.content is .Deleted) {
+        if countable(it) {
             for i in 0..it.len {
                 found.push(element_at(doc.store, it, i))
             }

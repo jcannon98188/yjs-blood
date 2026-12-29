@@ -127,7 +127,7 @@ pub fn Array.slice(a: y.Array, doc: y.Doc, start: i64, end: i64) -> Vec<y.Value>
     loop (next: Option<std.SlotMap.Key<Item>> = .Some(first), skip: u64 = offset) {
         let .Some(key) = next else { break }
         let it = item(doc.store, key)
-        if !it.deleted {
+        if !it.deleted && countable(it) {
             for i in skip..it.len {
                 if values.len() - padding == to - from {
                     return values
@@ -147,7 +147,7 @@ pub fn Array.to_vec(a: y.Array, doc: y.Doc) -> Vec<y.Value> {
     let next = doc.store.types[a.index].start
     while next is .Some(key) {
         let it = item(doc.store, key)
-        if !it.deleted {
+        if !it.deleted && countable(it) {
             for i in 0..it.len {
                 values.push(value_at(it, i))
             }
