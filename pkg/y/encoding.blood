@@ -1,0 +1,17 @@
+namespace y
+
+/// The clocks this document has seen, in the v1 format.
+pub fn Doc.encode_state_vector(doc: Doc) -> Vec<u8> {
+    let e = lib0.Encoder.new()
+    // No document holds structs yet, so no client has a clock.
+    e.write_var_uint(0)
+    e.into_bytes()
+}
+
+/// The whole document as one v1 update.
+pub fn Doc.encode_state_as_update(doc: Doc) -> Vec<u8> {
+    let e = lib0.Encoder.new()
+    e.write_var_uint(0) // clients with structs
+    e.write_var_uint(0) // clients with deletes
+    e.into_bytes()
+}

@@ -1,0 +1,86 @@
+// The test protocol: one request is a whole script, and the response has one result per step.
+// It has its own binary format, little-endian, and never goes through `lib0`, so that a codec bug
+// in the library cannot cancel itself out. `oracle/src/protocol.ts` is the other end.
+//
+// request  = version:u8, count:u32, step*
+// response = version:u8, count:u32, result*
+namespace y.harness
+
+const VERSION: u8 = 1
+
+// A step is an opcode and its arguments. `doc` is the index of a document in creation order.
+const NEW_DOC: u8 = 1 // client_id:u64, seed:u64
+const STATE_VECTOR: u8 = 2 // doc:u32
+const UPDATE_V1: u8 = 3 // doc:u32
+const ECHO: u8 = 4 // value (see value.blood)
+
+// A result is a kind and its payload.
+const NOTHING: u8 = 0
+const BYTES: u8 = 1 // len:u32, u8*
+const VALUE: u8 = 2 // value
+
+/// The request is not the protocol: a fault in the driver, not an answer.
+@derive(Copy)
+pub struct BadRequest {}
+
+/// Runs one script. Nothing is kept for the next.
+pub fn run(request: [u8]) -> Vec<u8> fails { BadRequest } {
+    let r = std.bytes.Reader.new(request)
+    if read_u8(mut r)? != VERSION {
+        fail BadRequest {}
+    }
+    let count = read_u32(mut r)?
+    let response = std.bytes.Bytes.new()
+    response.push_byte(VERSION)
+    response.push_u32_le(count)
+    let docs: Vec<y.Doc> = []
+    for _ in 0..count {
+        step(mut r, mut docs, mut response)?
+    }
+    if !r.is_empty() {
+        fail BadRequest {}
+    }
+    std.bytes.Bytes.into_vec(move response)
+}
+
+priv fn step(
+    mut r: std.bytes.Reader,
+    mut docs: Vec<y.Doc>,
+    mut response: std.bytes.Bytes,
+) fails { BadRequest } {
+    let op = read_u8(mut r)?
+    if op == NEW_DOC {
+        let client_id = read_u64(mut r)?
+        let seed = read_u64(mut r)?
+        docs.push(y.Doc.new(client_id, seed))
+        response.push_byte(NOTHING)
+    } else if op == STATE_VECTOR {
+        let doc = read_doc(mut r, docs)?
+        let bytes = docs[doc].encode_state_vector()
+        push_bytes_result(mut response, bytes)
+    } else if op == UPDATE_V1 {
+        let doc = read_doc(mut r, docs)?
+        let bytes = docs[doc].encode_state_as_update()
+        push_bytes_result(mut response, bytes)
+    } else if op == ECHO {
+        let value = read_value(mut r)?
+        response.push_byte(VALUE)
+        push_value(mut response, value)
+    } else {
+        fail BadRequest {}
+    }
+}
+
+priv fn read_doc(mut r: std.bytes.Reader, docs: Vec<y.Doc>) -> u64 fails { BadRequest } {
+    let doc = read_u32(mut r)?.to_u64()
+    if doc >= docs.len() {
+        fail BadRequest {}
+    }
+    doc
+}
+
+priv fn push_bytes_result(mut response: std.bytes.Bytes, bytes: [u8]) {
+    response.push_byte(BYTES)
+    response.push_u32_le(bytes.len().to_u32())
+    response.push_bytes(bytes)
+}

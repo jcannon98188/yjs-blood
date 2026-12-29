@@ -1,0 +1,13 @@
+namespace y
+
+/// A shared document.
+pub struct Doc {
+    pub client_id: u64
+    /// Supplies what Yjs would draw at random later.
+    priv seed: u64
+}
+
+/// The app chooses the client ID, at most 2^53 - 1, and a seed: the library draws no randomness.
+pub fn Doc.new(client_id: u64, seed: u64) -> Doc {
+    Doc { client_id, seed }
+}

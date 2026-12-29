@@ -1,0 +1,6 @@
+Package {
+    name: "y"
+    version: "0.1.0"
+    deps: [Dep { name: "lib0", caps: [] }]
+    caps: []
+}

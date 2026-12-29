@@ -1,0 +1,18 @@
+namespace y.harness
+
+// Reads of the request that fail instead of running past its end.
+
+priv fn read_u8(mut r: std.bytes.Reader) -> u8 fails { BadRequest } {
+    let .Some(n) = r.u8() else { fail BadRequest {} }
+    n
+}
+
+priv fn read_u32(mut r: std.bytes.Reader) -> u32 fails { BadRequest } {
+    let .Some(n) = r.u32_le() else { fail BadRequest {} }
+    n
+}
+
+priv fn read_u64(mut r: std.bytes.Reader) -> u64 fails { BadRequest } {
+    let .Some(n) = r.u64_le() else { fail BadRequest {} }
+    n
+}

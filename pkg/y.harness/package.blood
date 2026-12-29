@@ -1,0 +1,10 @@
+Package {
+    name: "y.harness"
+    version: "0.1.0"
+    entry: "y.harness.main"
+    deps: [
+        Dep { name: "y", caps: [] }
+        Dep { name: "y.protocols", caps: [] }
+    ]
+    caps: [.Stdio]
+}

@@ -1,0 +1,131 @@
+// A JavaScript value as the protocol carries it: a tag, then its payload.
+namespace y.harness
+
+const UNDEFINED: u8 = 0
+const NULL: u8 = 1
+const FALSE: u8 = 2
+const TRUE: u8 = 3
+const NUMBER: u8 = 4 // bits:u64 of the f64, so a NaN keeps its payload
+const BIGINT: u8 = 5 // bits:u64 of the i64
+const STRING: u8 = 6 // count:u32, u16* (UTF-16 units, so a lone surrogate survives)
+const BINARY: u8 = 7 // len:u32, u8*
+const ARRAY: u8 = 8 // count:u32, value*
+const OBJECT: u8 = 9 // count:u32, (key as a string's payload, value)*
+
+/// A value as sent, before any step gives it to the library.
+pub enum Wire {
+    Undefined
+    Null
+    Bool(bool)
+    Number(u64)
+    Bigint(u64)
+    String(Vec<u16>)
+    Binary(Vec<u8>)
+    Array(Vec<Wire>)
+    Object(Vec<Entry>)
+}
+
+pub struct Entry {
+    pub key: Vec<u16>
+    pub value: Wire
+}
+
+priv fn read_value(mut r: std.bytes.Reader) -> Wire fails { BadRequest } {
+    let tag = read_u8(mut r)?
+    if tag == UNDEFINED {
+        .Undefined
+    } else if tag == NULL {
+        .Null
+    } else if tag == FALSE || tag == TRUE {
+        .Bool(tag == TRUE)
+    } else if tag == NUMBER {
+        .Number(read_u64(mut r)?)
+    } else if tag == BIGINT {
+        .Bigint(read_u64(mut r)?)
+    } else if tag == STRING {
+        .String(read_units(mut r)?)
+    } else if tag == BINARY {
+        let len = read_u32(mut r)?.to_u64()
+        let .Some(bytes) = r.take(len) else { fail BadRequest {} }
+        let binary: Vec<u8> = []
+        for byte in bytes {
+            binary.push(byte)
+        }
+        .Binary(binary)
+    } else if tag == ARRAY {
+        let count = read_u32(mut r)?
+        let items: Vec<Wire> = []
+        for _ in 0..count {
+            items.push(read_value(mut r)?)
+        }
+        .Array(items)
+    } else if tag == OBJECT {
+        let count = read_u32(mut r)?
+        let entries: Vec<Entry> = []
+        for _ in 0..count {
+            let key = read_units(mut r)?
+            let value = read_value(mut r)?
+            entries.push(Entry { key, value })
+        }
+        .Object(entries)
+    } else {
+        fail BadRequest {}
+    }
+}
+
+priv fn read_units(mut r: std.bytes.Reader) -> Vec<u16> fails { BadRequest } {
+    let count = read_u32(mut r)?
+    let units: Vec<u16> = []
+    for _ in 0..count {
+        let .Some(unit) = r.u16_le() else { fail BadRequest {} }
+        units.push(unit)
+    }
+    units
+}
+
+priv fn push_value(mut out: std.bytes.Bytes, value: Wire) {
+    match value {
+        .Undefined => out.push_byte(UNDEFINED),
+        .Null => out.push_byte(NULL),
+        .Bool(b) => out.push_byte(if b { TRUE } else { FALSE }),
+        .Number(bits) => {
+            out.push_byte(NUMBER)
+            out.push_u64_le(bits)
+        }
+        .Bigint(bits) => {
+            out.push_byte(BIGINT)
+            out.push_u64_le(bits)
+        }
+        .String(units) => {
+            out.push_byte(STRING)
+            push_units(mut out, units)
+        }
+        .Binary(bytes) => {
+            out.push_byte(BINARY)
+            out.push_u32_le(bytes.len().to_u32())
+            out.push_bytes(bytes.view_of())
+        }
+        .Array(items) => {
+            out.push_byte(ARRAY)
+            out.push_u32_le(items.len().to_u32())
+            for item in items {
+                push_value(mut out, item)
+            }
+        }
+        .Object(entries) => {
+            out.push_byte(OBJECT)
+            out.push_u32_le(entries.len().to_u32())
+            for entry in entries {
+                push_units(mut out, entry.key)
+                push_value(mut out, entry.value)
+            }
+        }
+    }
+}
+
+priv fn push_units(mut out: std.bytes.Bytes, units: Vec<u16>) {
+    out.push_u32_le(units.len().to_u32())
+    for unit in units {
+        out.push_u16_le(unit)
+    }
+}

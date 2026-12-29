@@ -1,0 +1,26 @@
+namespace lib0
+
+/// Builds a byte string in lib0's encoding.
+pub struct Encoder {
+    priv bytes: Vec<u8>
+}
+
+pub fn Encoder.new() -> Encoder {
+    Encoder { bytes: [] }
+}
+
+/// Seven bits a byte, least significant first; the high bit says more follow.
+pub fn Encoder.write_var_uint(mut e: Encoder, n: u64) {
+    loop (rest: u64 = n) {
+        if rest < 0x80 {
+            e.bytes.push(rest.to_u8())
+            break
+        }
+        e.bytes.push((rest | 0x80).to_u8())
+        continue(rest >> 7)
+    }
+}
+
+pub fn Encoder.into_bytes(move e: Encoder) -> Vec<u8> {
+    e.bytes
+}

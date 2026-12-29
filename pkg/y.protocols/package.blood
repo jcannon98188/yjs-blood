@@ -1,0 +1,9 @@
+Package {
+    name: "y.protocols"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "lib0", caps: [] }
+        Dep { name: "y", caps: [] }
+    ]
+    caps: []
+}

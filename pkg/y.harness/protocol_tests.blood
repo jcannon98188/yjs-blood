@@ -1,0 +1,50 @@
+namespace y.harness
+
+test "a script on an empty document answers each step" {
+    // version 1, three steps: new document (client 1, seed 0), state vector, v1 update.
+    let request: Vec<u8> = [
+        1, 3, 0, 0, 0,
+        1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        2, 0, 0, 0, 0,
+        3, 0, 0, 0, 0,
+    ]
+    let response = run(request)?
+    assert response.view_of() == [
+        1, 3, 0, 0, 0,
+        0,
+        1, 1, 0, 0, 0, 0,
+        1, 2, 0, 0, 0, 0, 0,
+    ]
+}
+
+test "echo returns every kind of value as it was sent" {
+    // One echo step holding an array of nine values.
+    let value: Vec<u8> = [
+        8, 9, 0, 0, 0,
+        0, // undefined
+        1, // null
+        2, // false
+        3, // true
+        4, 1, 0, 0, 0, 0, 0, 0xF8, 0x7F, // a NaN with a payload
+        5, 0xFE, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, // bigint -2
+        6, 2, 0, 0, 0, 0x61, 0, 0x00, 0xD8, // "a", then a lone high surrogate
+        7, 3, 0, 0, 0, 0, 127, 255, // binary
+        9, 2, 0, 0, 0, // object, keys in the order sent
+        1, 0, 0, 0, 0x62, 0, 1,
+        1, 0, 0, 0, 0x61, 0, 0,
+    ]
+    let request = std.bytes.Bytes.new()
+    request.push_bytes([1, 1, 0, 0, 0, 4])
+    request.push_bytes(value)
+    let expected = std.bytes.Bytes.new()
+    expected.push_bytes([1, 1, 0, 0, 0, 2])
+    expected.push_bytes(value)
+    let response = run(request.view_of())?
+    assert response.view_of() == expected.view_of()
+}
+
+test "a request that stops inside a step is refused" {
+    let request: Vec<u8> = [1, 1, 0, 0, 0, 1, 7]
+    let answered = try run(request)
+    assert answered.is_err()
+}
