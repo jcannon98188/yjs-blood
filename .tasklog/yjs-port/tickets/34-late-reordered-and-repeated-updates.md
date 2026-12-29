@@ -21,3 +21,7 @@ Milestone 3. Read the spec (`yjs-port/spec`): "Updates and encoding". This needs
 - [ ] #1 Late, reordered and doubled delivery agrees with Yjs, including full-state updates taken while data is pending.
 - [ ] #2 A failed `apply_update` returns an error without trapping, even if the document is left partly updated.
 - [ ] #3 The delivery orders are in the script generator; `blood check` and `blood lint` are clean.
+
+## Comments
+
+Exploration (from reading the source, untested): Yjs and the spec hold pending structs and pending deletes as v2 updates, but the "v2 format" ticket (38) is blocked by this one. Include here the v2 coding that pending data needs; 38 then completes and exposes v2.
