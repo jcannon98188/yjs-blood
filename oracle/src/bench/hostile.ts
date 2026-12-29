@@ -104,6 +104,24 @@ function setsBeforeAHistory(n: number): Uint8Array {
   return encoding.toUint8Array(encoder)
 }
 
+/**
+ * N blocks of no structs for the client, then, as the one that counts, a block of N. A client written
+ * twice keeps its last block.
+ */
+function manyBlocks(n: number): Uint8Array {
+  const encoder = encoding.createEncoder()
+  encoding.writeVarUint(encoder, n + 1)
+  for (let block = 0; block <= n; block++) {
+    const count = block < n ? 0 : n
+    encoding.writeVarUint(encoder, count)
+    encoding.writeVarUint(encoder, PEER)
+    encoding.writeVarUint(encoder, 0)
+    for (let i = 0; i < count; i++) writeLetter(encoder, i)
+  }
+  encoding.writeVarUint(encoder, 0)
+  return encoding.toUint8Array(encoder)
+}
+
 const applied = (update: Uint8Array): Step[] => [{ op: 'newDoc', clientID: 1 }, { op: 'apply', doc: 0, update }]
 
 export const HOSTILE: Workload[] = [
@@ -134,5 +152,11 @@ export const HOSTILE: Workload[] = [
     what: 'apply one update that sets a key N times, then N times more as if from a peer that saw none of it',
     n: 4_000,
     steps: (n) => applied(setsBeforeAHistory(n)),
+  },
+  {
+    name: 'many blocks of one client',
+    what: 'apply one update that writes N one-letter structs after N empty blocks of their client',
+    n: 10_000,
+    steps: (n) => applied(manyBlocks(n)),
   },
 ]

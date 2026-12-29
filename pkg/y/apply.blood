@@ -238,7 +238,7 @@ priv fn leave_out(
     for waiting in stack {
         let client = waiting.id.client
         let kept: Vec<StructRef> = []
-        if left.clients.get_cloned(client).is_none() {
+        if !left.clients.contains(client) {
             // Both have the next struct last, so what is still queued is a prefix of `all`.
             let .Some(all) = structs.get_cloned(client) else { assert false }
             let remaining: u64 = 0
