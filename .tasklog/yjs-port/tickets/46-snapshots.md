@@ -22,3 +22,7 @@ Milestone 7. Read the spec (`yjs-port/spec`): "Snapshots and relative positions"
 - [ ] #2 `delta_at` passes `ychange` a read-only view of the document; if Blood refuses this, report it to the user.
 - [ ] #3 `blood test` cases cover the corrected array, map and attribute reads, which the oracle checks against `createDocFromSnapshot`, and the error for a snapshot ahead of the document.
 - [ ] #4 The operations are in the script generator; `blood check` and `blood lint` are clean; the decoder rejects malformed input without trapping.
+
+## Comments
+
+From yjs-port/56: the snapshot decoder needs the same rule as relative positions for numbers above 2^53-1 (refuse them), and the same oracle handling, so the oracle expects the refusal as an intended difference.
