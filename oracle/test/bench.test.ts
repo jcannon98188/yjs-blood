@@ -17,6 +17,30 @@ test('a time lost in the noise of a subtraction is read as the smallest one that
   assert.deepEqual(judged, { port: 1.5, yjs: 2, failed: false })
 })
 
+test('Yjs’s memory grows with the document, not with what V8 sets aside for any run', () => {
+  const insert = WORKLOADS.find((workload) => workload.name === 'B1.11 array random insert')!
+  const builds = buildForBench()
+  try {
+    const memory = (n: number) => measure(builds, insert, n, 1).yjs.memory
+    // Its live heap grows 3.8 times. V8's young generation, some 20 MiB at any size, hides that.
+    const growth = memory(40_000) / memory(10_000)
+    assert.ok(growth > 2.5, String(growth))
+  } finally {
+    builds.remove()
+  }
+})
+
+test('the port’s load of the whole document is timed, and its encoding apart from the apply', () => {
+  const prepend = WORKLOADS.find((workload) => workload.name === 'B1.10 array prepend')!
+  const builds = buildForBench()
+  try {
+    const { native, wasm, yjs } = measure(builds, prepend, 20_000, 3)
+    assert.ok(native.load > 0 && wasm.load > 0 && yjs.load > 0)
+  } finally {
+    builds.remove()
+  }
+})
+
 /** The port alone writes the whole document after every transaction: N of them cost N squared. */
 const quadratic: Plant = (script) =>
   script.flatMap<Step>((step) => (step.op === 'transact' ? [step, { op: 'updateV1' as const, doc: step.doc }] : [step]))

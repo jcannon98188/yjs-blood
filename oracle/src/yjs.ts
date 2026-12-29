@@ -438,7 +438,7 @@ export function runKeeping(script: Script, docs: Y.Doc[]): Result[] {
         delivered[step.to] = next + due.length
         return { kind: 'value', value: due.flatMap((update) => deliver(docs[step.to], update)) }
       }
-      case 'applyUpdate':
+      case 'apply':
         return { kind: 'value', value: deliver(docs[step.doc], step.update) }
       case 'sync': {
         const update = Y.encodeStateAsUpdate(docs[step.from], Y.encodeStateVector(docs[step.to]))

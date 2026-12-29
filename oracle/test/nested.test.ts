@@ -76,7 +76,7 @@ function chain(depth: number): Uint8Array {
 /** Deletes a chain received from a peer. */
 const deleteChain = (depth: number): Script => [
   { op: 'newDoc', clientID: 9 },
-  { op: 'applyUpdate', doc: 0, update: chain(depth) },
+  { op: 'apply', doc: 0, update: chain(depth) },
   { op: 'transact', doc: 0, ops: [{ op: 'remove', array: 'x', index: 0, length: 1 }] },
   { op: 'arrayLen', doc: 0, array: 'x' },
   { op: 'updateV1', doc: 0 },

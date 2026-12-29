@@ -1,15 +1,16 @@
-// The benchmark workloads. Each is a concrete list of transactions on one document, so that Yjs and
-// the port do the same thing. B1.8 to B1.11 are those of crdt-benchmarks (MIT, (c) Kevin Jahns),
-// written again here; its concurrent ones wait for the port to apply updates.
-import type { Operation, Script } from '../script.ts'
+// The benchmark workloads. Each is a concrete script, so that Yjs and the port do the same thing.
+// B1.8 to B1.11, B2 and B3 are those of crdt-benchmarks (MIT, (c) Kevin Jahns), written again here,
+// with arrays of numbers where B2 writes text. Its other B1 and its B4 are about text.
+import type { Operation, Script, Step } from '../script.ts'
+import { runKeeping } from '../yjs.ts'
 
 export type Workload = {
   name: string
   what: string
   /** The growth check runs it at this size and at four times it. */
   n: number
-  /** The operations of each transaction. */
-  transactions: (n: number) => Operation[][]
+  /** What is run and timed as `apply`. Document 0 ends up holding everything written. */
+  steps: (n: number) => Script
 }
 
 /** A fixed stream of 32-bit numbers (mulberry32). */
@@ -30,7 +31,22 @@ const each = (n: number, operation: (i: number) => Operation): Operation[][] =>
 const array = 'array'
 const map = 'map'
 
-export const WORKLOADS: Workload[] = [
+const newDoc = (clientID: number): Step => ({ op: 'newDoc', clientID })
+
+/** A transaction of document `doc` for each list of operations. */
+const transacting = (doc: number, transactions: Operation[][]): Step[] =>
+  transactions.map((ops) => ({ op: 'transact', doc, ops }))
+
+const applying = (doc: number, updates: Uint8Array[]): Step[] => updates.map((update) => ({ op: 'apply', doc, update }))
+
+/** The updates that client `clientID` sends for these transactions, made with Yjs. */
+function updatesOf(clientID: number, transactions: Operation[][]): Uint8Array[] {
+  const results = runKeeping([newDoc(clientID), ...transacting(0, transactions)], [])
+  return results.flatMap((result) => (result.kind === 'value' ? (result.value as Uint8Array[]) : []))
+}
+
+/** Workloads on one document written here, each transaction an operation list. */
+const LOCAL: { name: string; what: string; n: number; transactions: (n: number) => Operation[][] }[] = [
   {
     name: 'B1.8 array append',
     what: 'insert N numbers at the end, one a transaction',
@@ -91,23 +107,131 @@ export const WORKLOADS: Workload[] = [
   },
 ]
 
+/** The same transactions made by a peer, and only their updates here. */
+function received(name: string): Workload {
+  const source = LOCAL.find((workload) => workload.name === name)!
+  return {
+    name: `${name}, received`,
+    what: 'apply the updates a peer sends for it, one for each of its transactions',
+    n: source.n,
+    steps: (n) => [newDoc(1), ...applying(0, updatesOf(2, source.transactions(n)))],
+  }
+}
+
+/** Two clients each write without hearing from the other, then each applies the other's updates. */
+function concurrent(name: string, what: string, n: number, transactions: (n: number, client: number) => Operation[][]): Workload {
+  return {
+    name,
+    what,
+    n,
+    steps: (n) => {
+      const [first, second] = [1, 2].map((client) => transactions(n, client))
+      return [
+        newDoc(1),
+        newDoc(2),
+        ...transacting(0, first),
+        ...transacting(1, second),
+        ...applying(0, updatesOf(2, second)),
+        ...applying(1, updatesOf(1, first)),
+      ]
+    },
+  }
+}
+
+/** N clients each write once without hearing from any other; one of them applies all the rest. */
+function many(name: string, what: string, write: (client: number) => Operation): Workload {
+  return {
+    name,
+    what,
+    n: 500,
+    steps: (n) => [
+      newDoc(1),
+      ...transacting(0, [[write(1)]]),
+      ...applying(
+        0,
+        Array.from({ length: n - 1 }, (_, i) => updatesOf(i + 2, [[write(i + 2)]])).flat(),
+      ),
+    ],
+  }
+}
+
+/** Random inserts, and if `deletes`, as often a delete of one value instead. */
+function scattered(n: number, seed: number, deletes: boolean): Operation[][] {
+  const below = random(seed)
+  let length = 0
+  return each(n, (i) => {
+    if (deletes && length > 0 && below(2) === 0) {
+      return { op: 'remove', array, index: below(length--), length: 1 }
+    }
+    return { op: 'insert', array, index: below(++length), values: [i] }
+  })
+}
+
+export const WORKLOADS: Workload[] = [
+  ...LOCAL.map(({ transactions, ...workload }) => ({
+    ...workload,
+    steps: (n: number) => [newDoc(1), ...transacting(0, transactions(n))],
+  })),
+  received('B1.8 array append'),
+  received('B1.10 array prepend'),
+  received('B1.11 array random insert'),
+  received('array random delete'),
+  received('map set one key'),
+  concurrent(
+    'B2.1 concurrent insert many',
+    'two clients each insert N numbers at the start in one call, then exchange',
+    50_000,
+    (n, client) => [[{ op: 'insert', array, index: 0, values: Array.from({ length: n }, () => client) }]],
+  ),
+  concurrent(
+    'B2.2 concurrent random insert',
+    'two clients each insert N numbers at random positions, one a transaction, then exchange',
+    5_000,
+    (n, client) => scattered(n, client, false),
+  ),
+  concurrent(
+    'B2.4 concurrent insert and delete',
+    'two clients each insert or delete N times at random positions, then exchange',
+    5_000,
+    (n, client) => scattered(n, client, true),
+  ),
+  many('B3.1 many clients set a number', 'N clients each set one map key to a number', (client) => ({
+    op: 'set',
+    map,
+    key: 'key',
+    value: client,
+  })),
+  many('B3.2 many clients set an object', 'N clients each set one map key to an object', (client) => ({
+    op: 'set',
+    map,
+    key: 'key',
+    value: { client },
+  })),
+  many('B3.3 many clients set a string', 'N clients each set one map key to a string', (client) => ({
+    op: 'set',
+    map,
+    key: 'key',
+    value: `client ${client}`,
+  })),
+  many('B3.4 many clients insert in an array', 'N clients each insert a number at the start of one array', (client) => ({
+    op: 'insert',
+    array,
+    index: 0,
+    values: [client],
+  })),
+]
+
 /** How often the encode run writes the whole document. */
 export const ENCODES = 50
 
 /**
- * `empty` is the replay on an empty document: the same script, but every transaction fails before
- * its first operation, so it is read and nothing is written. `encode` is `apply` and then `ENCODES`
- * encodings of the document.
+ * `empty` is the replay on empty documents: the same script, but every transaction fails before its
+ * first operation and every update is only echoed, so it is read and nothing is written.
  */
-export type Phase = 'empty' | 'apply' | 'encode'
-
-export function scriptFor(workload: Workload, n: number, phase: Phase): Script {
-  const script: Script = [{ op: 'newDoc', clientID: 1 }]
-  for (const ops of workload.transactions(n)) {
-    script.push({ op: 'transact', doc: 0, ops: phase === 'empty' ? [{ op: 'fail' }, ...ops] : ops })
-  }
-  if (phase === 'encode') {
-    for (let i = 0; i < ENCODES; i++) script.push({ op: 'updateV1', doc: 0 })
-  }
-  return script
+export function emptied(script: Script): Script {
+  return script.map((step): Step => {
+    if (step.op === 'transact') return { ...step, ops: [{ op: 'fail' }, ...step.ops] }
+    if (step.op === 'apply') return { op: 'echo', value: step.update }
+    return step
+  })
 }

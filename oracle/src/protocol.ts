@@ -30,7 +30,7 @@ const OP = {
   textByteOffset: 34,
   textUtf16Index: 35,
   nestedRead: 36,
-  applyUpdate: 37,
+  apply: 21,
   newAwareness: 64,
   awarenessSetTime: 65,
   awarenessTick: 66,
@@ -258,6 +258,10 @@ class Writer {
         break
       case 'trap':
         break
+      case 'apply':
+        this.u32(step.doc)
+        this.bytes(step.update)
+        break
       case 'deliver':
         this.u32(step.to)
         this.u32(step.count)
@@ -272,10 +276,6 @@ class Writer {
       case 'nestedRead':
         this.u32(step.doc)
         this.place(step.at)
-        break
-      case 'applyUpdate':
-        this.u32(step.doc)
-        this.bytes(step.update)
         break
       case 'transact':
         this.u32(step.doc)
