@@ -38,8 +38,21 @@ priv fn integrate(mut store: Store, mut deleted: Vec<Range>, move new: NewItem) 
         .Some(l) => item(store, l).right,
         .None => first_of(store, parent, new.sub),
     }
+    let content = std.mem.replace(mut new.content, .Deleted)
+    if content is .Format { key: _, value: _, object: _ } {
+        store.types[parent].has_formats = true
+        store.types[parent].markers = .None
+    }
+    let content: Content = match move content {
+        .Format { key, value, object: 0 } => {
+            let object = store.next_object
+            store.next_object += 1
+            .Format { key, value, object }
+        }
+        other => move other,
+    }
     // Deleted content arrives deleted.
-    let deleted_content = new.content is .Deleted
+    let deleted_content = content is .Deleted
     if deleted_content {
         deleted.push(Range { client: id.client, clock: id.clock, len })
     }
@@ -53,7 +66,7 @@ priv fn integrate(mut store: Store, mut deleted: Vec<Range>, move new: NewItem) 
         parent,
         sub: new.sub,
         deleted: deleted_content,
-        content: new.content,
+        content: move content,
         node: loose_node(),
     })
     if left is .Some(l) {
@@ -78,6 +91,7 @@ priv fn integrate(mut store: Store, mut deleted: Vec<Range>, move new: NewItem) 
     let client = client_slot(mut store, id.client)
     assert client_state(store, client) == id.clock
     store.clients[client].structs.push(key)
+    note_changed(mut store, parent, sub)
     // Written into a deleted type, or a set that lost to a later one.
     if parent_deleted(store, parent) || (sub.is_some() && right.is_some()) {
         delete_item(mut store, mut deleted, key)
@@ -172,6 +186,7 @@ priv fn delete_item(mut store: Store, mut deleted: Vec<Range>, key: std.SlotMap.
             .Type(index) => index,
             _ => continue,
         }
+        forget_changed(mut store, parent)
         let children: Vec<std.SlotMap.Key<Item>> = []
         let next = store.types[parent].start
         while next is .Some(child) {
@@ -205,9 +220,12 @@ priv fn mark_deleted(mut store: Store, mut deleted: Vec<Range>, key: std.SlotMap
     items[at].deleted = true
     let range = Range { client: items[at].id.client, clock: items[at].id.clock, len: items[at].len }
     deleted.push(range)
-    if items[at].sub.is_none() {
+    let parent = items[at].parent
+    let sub = items[at].sub.clone()
+    if sub.is_none() {
         refresh_up(mut store, .Some(key))
     }
+    note_changed(mut store, parent, sub)
     true
 }
 
@@ -233,6 +251,8 @@ priv fn split_item(mut store: Store, key: std.SlotMap.Key<Item>, at: u64) -> (st
         // Its one unit is never cut.
         .Binary(_) => assert false,
         .Type(_) => assert false,
+        .Format { key: _, value: _, object: _ } => assert false,
+        .Embed(_) => assert false,
         // Never cut: Yjs cuts no `GC` struct.
         .Gc => assert false,
         .Deleted => {}
@@ -290,6 +310,8 @@ priv fn content_len(content: Content) -> u64 {
         .Binary(_) => 1,
         .String(units) => units.len(),
         .Type(_) => 1,
+        .Format { key: _, value: _, object: _ } => 1,
+        .Embed(_) => 1,
         .Deleted => assert false,
         .Gc => assert false,
     }

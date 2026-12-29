@@ -1,11 +1,12 @@
 ---
 kind: ticket
 title: Observers that write
-status: open
+status: claimed
+claimed_by: impl-41
 blocked_by: [40]
 tags: [ready-for-agent, enhancement]
 created: 2026-12-29
-updated: 2026-12-29
+updated: 2026-12-29T16:11:30Z
 ---
 
 ## Question

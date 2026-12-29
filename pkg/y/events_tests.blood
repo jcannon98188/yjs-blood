@@ -1,0 +1,282 @@
+namespace y
+
+// Expected orders and contents come from Yjs 13.6.33.
+
+priv fn name_of(event: y.Event) -> str {
+    match event {
+        .BeforeAllTransactions => "beforeAll",
+        .BeforeTransaction => "before",
+        .BeforeObserverCalls => "beforeCalls",
+        .Changed(_) => "changed",
+        .AfterTransaction => "after",
+        .AfterTransactionCleanup => "cleanup",
+        .Update => "update",
+        .UpdateV2 => "updateV2",
+        .AfterAllTransactions => "afterAll",
+    }
+}
+
+test "a transaction reports its events at Yjs's points" {
+    let doc = Doc.new(7, 0)
+    let m = doc.map("m")?
+    let seen: Vec<str> = []
+    doc.transact(.{}, { mut tx => m.set(mut tx, "a", .Null)? }, { _, event => seen.push(name_of(event)) })?
+    assert std.text.join(seen, " ") == "beforeAll before beforeCalls changed after cleanup update updateV2 afterAll"
+    seen.clear()
+    // Nothing written: no update.
+    doc.transact(.{}, { _ => }, { _, event => seen.push(name_of(event)) })
+    assert std.text.join(seen, " ") == "beforeAll before beforeCalls after cleanup afterAll"
+}
+
+/// What one transaction of the scenario below reported.
+struct Told {
+    types: Vec<y.Shared>
+    keys: Vec<y.KeyChange>
+    delta: Vec<y.ArrayStep>
+    added: Vec<y.Element>
+    deleted: Vec<y.Element>
+    v2: Vec<u8>
+}
+
+// The same operations on Yjs, with `clientID = 7`, report what is asserted here.
+test "an observer reads changed types, keys with old values, array deltas and the v2 update" {
+    let doc = Doc.new(7, 0)
+    let m = doc.map("m")?
+    let a = doc.array("a")?
+    let gone: Vec<y.Map> = []
+    let inner: Vec<y.Map> = []
+    let lists: Vec<y.Array> = []
+    doc.transact(.{}, { mut tx =>
+        m.set(mut tx, "a", .Number(1.0))?
+        m.set(mut tx, "b", .Number(2.0))?
+        gone.push(m.set_map(mut tx, "c"))
+        a.push(mut tx, [.Number(1.0), .Number(2.0), .Number(3.0), .Number(4.0)])?
+        let nested = a.push_map(mut tx)
+        let list = nested.set_array(mut tx, "list")
+        list.push(mut tx, [.Number(0.0)])?
+        inner.push(nested)
+        lists.push(list)
+    }, { _, _ => })?
+    let list = lists[0]
+    let got = Told { types: [], keys: [], delta: [], added: [], deleted: [], v2: [] }
+    let texts: Vec<y.Text> = []
+    let maps: Vec<y.Map> = []
+    doc.transact(.{}, { mut tx =>
+        list.push(mut tx, [.Number(9.0)])?
+        m.set(mut tx, "a", .Number(10.0))?
+        m.delete(mut tx, "b")
+        m.set(mut tx, "d", .Number(4.0))?
+        m.set(mut tx, "e", .Number(5.0))?
+        m.delete(mut tx, "e")
+        m.delete(mut tx, "c")
+        a.delete(mut tx, 1, 2)?
+        a.insert(mut tx, 1, [.Str("x"), .Str("y")])?
+        texts.push(a.push_text(mut tx))
+        let made = a.push_map(mut tx)
+        made.set(mut tx, "k", .Number(1.0))?
+        maps.push(made)
+    }, { mut d, event =>
+        if event is .Changed(shared) {
+            got.types.push(shared)
+            if shared is .Map(found) && found == m {
+                got.keys = m.changes(d)
+            }
+            if shared is .Array(found) && found == a {
+                got.delta = a.delta(d)
+                got.added = a.added(d)
+                got.deleted = a.deleted(d)
+            }
+        }
+        if event == .UpdateV2 {
+            got.v2 = d.update_v2()
+        }
+    })?
+    // Neither of the new types, nor the deleted one.
+    assert got.types == [.Array(list), .Map(m), .Array(a)]
+    assert got.keys.len() == 4
+    assert is_change(got.keys[0], "a", .Update, .Some(.Value(.Number(1.0))))
+    assert is_change(got.keys[1], "b", .Delete, .Some(.Value(.Number(2.0))))
+    assert is_change(got.keys[2], "d", .Add, .None)
+    assert is_change(got.keys[3], "c", .Delete, .Some(.Shared(.Map(gone[0]))))
+    let inserted: Vec<y.Element> = [.Value(.Str("x")), .Value(.Str("y")), .Shared(.Text(texts[0])), .Shared(.Map(maps[0]))]
+    assert got.delta.len() == 5
+    assert got.delta[0] is .Retain(first) && first == 1
+    assert got.delta[1] is .Insert(run) && same(run, inserted.slice(0, 2))
+    assert got.delta[2] is .Delete(n) && n == 2
+    assert got.delta[3] is .Retain(second) && second == 2
+    assert got.delta[4] is .Insert(run) && same(run, inserted.slice(2, 4))
+    assert same(got.added, inserted)
+    assert same(got.deleted, [.Value(.Number(2.0)), .Value(.Number(3.0))])
+    assert got.v2.view_of() == [0, 0, 2, 71, 6, 6, 18, 82, 6, 8, 18, 2, 1, 8, 13, 136, 0, 168, 0, 40, 0, 33, 0, 200, 0, 135, 1, 40, 8, 5, 109, 100, 109, 101, 107, 65, 3, 3, 1, 1, 0, 2, 2, 1, 4, 65, 2, 2, 1, 1, 8, 10, 125, 9, 125, 10, 125, 4, 119, 1, 120, 119, 1, 121, 125, 1, 1, 7, 3, 0, 2, 1, 1, 7, 0]
+    // Outside an observer there is nothing to read.
+    assert m.changes(doc).is_empty() && a.delta(doc).is_empty() && doc.update_v2().is_empty()
+}
+
+priv fn is_change(change: y.KeyChange, key: str, action: y.KeyAction, old: Option<y.Element>) -> bool {
+    let found = match change.old {
+        .Some(got) => old is .Some(want) && same_element(got, want),
+        .None => old.is_none(),
+    }
+    change.key == key && change.action == action && found
+}
+
+priv fn same(got: Vec<y.Element>, want: Vec<y.Element>) -> bool {
+    if got.len() != want.len() {
+        return false
+    }
+    for i in 0..got.len() {
+        if !same_element(got[i], want[i]) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn same_element(a: y.Element, b: y.Element) -> bool {
+    match a {
+        .Value(v) => b is .Value(w) && v == w,
+        .Shared(s) => b is .Shared(t) && s == t,
+    }
+}
+
+// Yjs's `observeDeep` gives these paths: `[]` for the array and `[4, "list"]` for the list in it.
+test "a type within another is found, with the path down to it" {
+    let doc = Doc.new(7, 0)
+    let m = doc.map("m")?
+    let a = doc.array("a")?
+    let inner: Vec<y.Map> = []
+    let lists: Vec<y.Array> = []
+    doc.transact(.{}, { mut tx =>
+        a.push(mut tx, [.Number(1.0), .Number(2.0), .Number(3.0), .Number(4.0)])?
+        let nested = a.push_map(mut tx)
+        inner.push(nested)
+        lists.push(nested.set_array(mut tx, "list"))
+    }, { _, _ => })?
+    let list: y.Shared = .Array(lists[0])
+    let top: y.Shared = .Array(a)
+    let other: y.Shared = .Map(m)
+    assert doc.is_within(top, top) && doc.is_within(list, top)
+    assert doc.is_within(list, .Map(inner[0]))
+    assert !doc.is_within(top, list) && !doc.is_within(list, other)
+    assert doc.path_from(top, top) is .Some(none) && none.is_empty()
+    assert doc.path_from(top, list) is .Some(down) && down == [.Index(4), .Key("list")]
+    assert doc.path_from(other, list).is_none()
+    assert doc.path(list) == [.Index(4), .Key("list")] && doc.path(other).is_empty()
+    assert doc.root_name(list) == "a" && doc.root_name(other) == "m"
+    // The index counts what is still there.
+    doc.transact(.{}, { mut tx =>
+        a.delete(mut tx, 0, 3)?
+    }, { _, _ => })?
+    assert doc.path(list) == [.Index(1), .Key("list")]
+}
+
+test "an observer is told the origin, whether the change is local, and the transaction's notes" {
+    let doc = Doc.new(1, 0)
+    let m = doc.map("m")?
+    let seen: Vec<str> = []
+    let typist = y.Origin { kind: "typist", id: 3 }
+    doc.transact(typist, { mut tx =>
+        assert tx.meta("first") is .Some(a) && a == .Str("observer")
+        tx.set_meta("second", .Str("body"))
+        m.set(mut tx, "k", .Number(1.0))?
+    }, { mut d, event =>
+        if event == .BeforeTransaction {
+            d.set_meta("first", .Str("observer"))
+        }
+        if event == .AfterTransaction {
+            assert d.origin() == typist
+            assert d.meta("first") is .Some(a) && a == .Str("observer")
+            assert d.meta("second") is .Some(b) && b == .Str("body")
+            assert d.meta("third").is_none()
+            seen.push(if d.is_local() { "local" } else { "remote" })
+        }
+    })?
+    let update = doc.encode_state_as_update([0])?
+    let peer = Doc.new(2, 0)
+    let origins: Vec<bool> = []
+    let lengths: Vec<u64> = []
+    peer.apply_update(update.view_of(), typist, { mut d, event =>
+        if event == .AfterTransaction {
+            origins.push(d.origin() == typist && !d.is_local())
+        }
+        if event == .Update {
+            lengths.push(d.update_v1().len())
+        }
+    })?
+    assert seen == ["local"] && origins == [true]
+    assert lengths == [update.len()]
+}
+
+test "writes from a starting observer join the transaction, and later ones follow it" {
+    let doc = Doc.new(1, 0)
+    let m = doc.map("m")?
+    let order: Vec<str> = []
+    let keys: Vec<u64> = []
+    let nested = Vec.new()
+    doc.transact(.{}, { mut tx =>
+        m.set(mut tx, "body", .Number(1.0))?
+    }, { mut d, event =>
+        order.push(name_of(event))
+        if event == .BeforeTransaction && order.len() == 2 {
+            d.transact(.{}, { mut tx =>
+                let _early = m.set_map(mut tx, "early")
+            }, { _, _ => })
+        }
+        if event is .Changed(_) {
+            keys.push(m.changes(d).len())
+        }
+        if event == .AfterTransaction && nested.is_empty() {
+            nested.push(true)
+            d.transact(.{}, { mut tx =>
+                let _late = m.set_map(mut tx, "late")
+            }, { _, event => order.push(name_of(event)) })
+        }
+    })?
+    // Two keys in the first transaction, then one in the second.
+    assert keys == [2, 1]
+    let want = ["beforeAll", "before", "beforeCalls", "changed", "after", "before", "cleanup", "update", "updateV2", "beforeCalls", "changed", "after", "cleanup", "update", "updateV2", "afterAll"]
+    assert order.len() == want.len()
+    for i in 0..want.len() {
+        assert order[i] == want[i]
+    }
+}
+
+// Yjs runs an empty transaction, events and all, when it first creates a root array. `doc.array`
+// takes no observer, so the port reports nothing for it, then or later.
+test "creating a root array is not a transaction" {
+    let doc = Doc.new(1, 0)
+    let _a = doc.array("a")?
+    let order: Vec<str> = []
+    doc.transact(.{}, { _ => }, { _, event => order.push(name_of(event)) })
+    assert order.len() == 6
+    assert order[0] == "beforeAll" && order[5] == "afterAll"
+}
+
+// The root is a peer's, and nothing here has said what kind it is.
+test "a changed type under a root nobody has fetched has a path" {
+    let doc = Doc.new(1, 0)
+    let a = doc.array("x")?
+    let updates: Vec<Vec<u8>> = []
+    doc.transact(.{}, { mut tx => let _m = a.push_map(mut tx) }, { mut d, event =>
+        if event == .Update { updates.push(d.update_v1()) }
+    })
+    doc.transact(.{}, { mut tx =>
+        let .Some(made) = a.get_shared(tx.doc(), 0) else { assert false }
+        let .Map(m) = made else { assert false }
+        m.set(mut tx, "k", .Number(1.0))?
+    }, { mut d, event =>
+        if event == .Update { updates.push(d.update_v1()) }
+    })?
+    let peer = Doc.new(2, 0)
+    let paths: Vec<u64> = []
+    for update in updates {
+        peer.apply_update(update.view_of(), .{}, { mut d, event =>
+            if event is .Changed(shared) {
+                assert d.path(shared) == [.Index(0)]
+                assert d.root_name(shared) == "x"
+                paths.push(1)
+            }
+        })?
+    }
+    assert paths.len() == 1
+}

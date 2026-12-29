@@ -2,7 +2,8 @@
 // accepts (ADR 0007). Their updates are written here by hand, in v1, as no honest peer would send
 // them.
 import * as encoding from 'lib0/encoding'
-import type { Step } from '../script.ts'
+import type { Operation, Step } from '../script.ts'
+import { runKeeping } from '../yjs.ts'
 import type { Workload } from './workloads.ts'
 
 /** The client that writes the hostile updates. */
@@ -163,7 +164,34 @@ const applied = (...updates: Uint8Array[]): Step[] => [
   ...updates.map((update): Step => ({ op: 'apply', doc: 0, update })),
 ]
 
+/**
+ * The updates a peer sends for a text of N letters, every other of which it then makes bold, and
+ * from which it then deletes N/4 letters one at a time.
+ */
+function formattedDeletes(n: number): Uint8Array[] {
+  const text = 'text'
+  const transactions: Operation[][] = [
+    [{ op: 'textInsert', text, index: 0, string: 'a'.repeat(n) }],
+    Array.from({ length: n / 2 }, (_, i): Operation => ({
+      op: 'textFormat',
+      text,
+      index: i * 2,
+      length: 1,
+      attributes: { bold: true },
+    })),
+    ...Array.from({ length: n / 4 }, (): Operation[] => [{ op: 'textDelete', text, index: 0, length: 1 }]),
+  ]
+  const steps: Step[] = [{ op: 'newDoc', clientID: PEER }, ...transactions.map((ops): Step => ({ op: 'transact', doc: 0, ops }))]
+  return runKeeping(steps, []).flatMap((result) => (result.kind === 'value' ? (result.value as Uint8Array[]) : []))
+}
+
 export const HOSTILE: Workload[] = [
+  {
+    name: 'deletes in formatted text',
+    what: 'apply the updates of a peer that formats every other letter of N, then deletes N/4 one at a time',
+    n: 4_000,
+    steps: (n) => applied(...formattedDeletes(n)),
+  },
   {
     name: 'smallest structs',
     what: 'apply one update of N collected structs of one unit, the most a decode cap has to count per byte',
@@ -220,10 +248,10 @@ export const HOSTILE: Workload[] = [
   },
   {
     name: 'text merge run',
-    what: 'apply one update of N structs, each two characters after the last, which cleanup joins into one',
+    what: 'apply one update of N structs, each one character after the last, which cleanup joins into one',
     n: 8_000,
     steps: (n) => {
-      const string = 'ab'
+      const string = 'a'
       return applied(
         structsOf(n, (encoder, i) => {
           encoding.writeUint8(encoder, i === 0 ? STRING_REF : STRING_REF | HAS_ORIGIN)

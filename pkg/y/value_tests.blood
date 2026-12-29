@@ -127,8 +127,10 @@ test "nesting up to 512 is written, and beyond that setting fails with an ordina
     let in_objects = object([field("k", nested(512, .Null))])
     let deep: Vec<y.Value> = [nested(513, .Null), in_objects, nested(100000, .Null)]
     for value in deep {
-        let refused = try doc.transact(.{}, { mut tx => m.set(mut tx, "d", value.clone())? }, { _, _ =>
-            updates += 1
+        let refused = try doc.transact(.{}, { mut tx => m.set(mut tx, "d", value.clone())? }, { _, event =>
+            if event == .Update {
+                updates += 1
+            }
         })
         assert refused.is_err()
     }

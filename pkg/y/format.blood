@@ -1,0 +1,619 @@
+// Writing text with formats. Ported from yjs 13.6.33, `types/YText.js`: `ItemTextListPosition`,
+// `insertText`, `formatText`, `deleteText` and `cleanupFormattingGap` (MIT, (c) Kevin Jahns and
+// contributors).
+namespace y
+
+/// The value of a format, and which stored value it is: Yjs compares objects by identity, so one
+/// read from the document keeps its `object` when it is written again. A caller's value has 0.
+struct Attr {
+    value: y.Value
+    object: u64
+}
+
+/// One attribute of a JavaScript `Map`.
+struct Slot {
+    key: str
+    attr: Attr
+}
+
+/// Attributes in the order a JavaScript `Map` keeps them: a key set again keeps its place, and a
+/// deleted one goes to the end when it comes back.
+struct Attrs {
+    at: std.BTreeMap<str, u64>
+    slots: Vec<Option<Slot>>
+    live: u64
+}
+
+priv fn new_attrs() -> Attrs {
+    Attrs { at: std.BTreeMap.new(), slots: [], live: 0 }
+}
+
+priv fn Attrs.get(a: Attrs, key: str) -> Option<Attr> {
+    let .Some(i) = a.at.get_cloned(key) else { return .None }
+    let .Some(slot) = a.slots[i] else { return .None }
+    .Some(Attr { value: slot.attr.value.clone(), object: slot.attr.object })
+}
+
+priv fn Attrs.set(mut a: Attrs, key: str, move attr: Attr) {
+    if a.at.get_cloned(key) is .Some(i) {
+        a.slots[i] = .Some(Slot { key: key.clone(), attr })
+        return
+    }
+    a.at.insert(key.clone(), a.slots.len())
+    a.slots.push(.Some(Slot { key: key.clone(), attr }))
+    a.live += 1
+}
+
+priv fn Attrs.delete(mut a: Attrs, key: str) {
+    let .Some(i) = a.at.get_cloned(key) else { return }
+    a.slots[i] = .None
+    let _gone = a.at.remove(key)
+    a.live -= 1
+    // So that walking them stays in proportion to how many there are.
+    if a.slots.len() > 8 && a.slots.len() > 2 * a.live {
+        compact(mut a)
+    }
+}
+
+priv fn compact(mut a: Attrs) {
+    let old = std.mem.replace(mut a.slots, [])
+    for slot in old {
+        if slot is .Some(kept) {
+            a.at.insert(kept.key.clone(), a.slots.len())
+            a.slots.push(.Some(Slot {
+                key: kept.key.clone(),
+                attr: Attr { value: kept.attr.value.clone(), object: kept.attr.object },
+            }))
+        }
+    }
+}
+
+priv fn copy_attrs(a: Attrs) -> Attrs {
+    let out = new_attrs()
+    for slot in a.slots {
+        if slot is .Some(kept) {
+            out.set(kept.key, Attr { value: kept.attr.value.clone(), object: kept.attr.object })
+        }
+    }
+    out
+}
+
+/// The attributes in the property order of the object Yjs holds them in.
+priv fn property_keys(a: Attrs) -> Vec<str> {
+    let names = y.Object.new()
+    for slot in a.slots {
+        if slot is .Some(kept) {
+            names.set(kept.key, .Null)
+        }
+    }
+    names.keys()
+}
+
+priv fn attrs_object(a: Attrs) -> y.Object {
+    let out = y.Object.new()
+    for slot in a.slots {
+        if slot is .Some(kept) {
+            out.set(kept.key, kept.attr.value.clone())
+        }
+    }
+    out
+}
+
+/// A caller's attributes, which are never changed.
+priv fn caller_attrs(attributes: y.Object) -> Attrs {
+    let out = new_attrs()
+    for key in attributes.keys() {
+        let .Some(value) = attributes.get(key) else { assert false }
+        out.set(key, Attr { value, object: 0 })
+    }
+    out
+}
+
+/// An embed, which unlike a format cannot be null: Yjs throws on one.
+priv fn check_embed(embed: y.Value) fails { y.ValueError } {
+    if embed is .Null {
+        fail .Undefined
+    }
+    check_formatted(embed)?
+}
+
+/// What a caller inserts as an embed. Yjs puts a string in as text.
+priv fn embedded(value: y.Value) -> Insertion {
+    match value {
+        .Str(s) => .String(utf16_of(s)),
+        _ => .Embed(value.clone()),
+    }
+}
+
+/// What a format or an embed can be: a value that both update formats can write.
+priv fn check_formatted(value: y.Value) fails { y.ValueError } {
+    let written: Result<Option<str>, y.JsonError> = try value.to_json()
+    match written {
+        .Ok(.Some(_)) => {}
+        .Ok(.None) => fail .Undefined,
+        .Err(.Bigint) => fail .Bigint,
+        .Err(_) => fail .TooDeep,
+    }
+}
+
+priv fn check_attributes(attributes: y.Object) fails { y.ValueError } {
+    for key in attributes.keys() {
+        let .Some(value) = attributes.get(key) else { assert false }
+        check_formatted(value)?
+    }
+}
+
+/// The attribute, or null where there is none: Yjs's `?? null`.
+priv fn or_null(found: Option<Attr>) -> Attr {
+    if found is .Some(attr) && !(attr.value is .Undefined) {
+        return Attr { value: attr.value.clone(), object: attr.object }
+    }
+    Attr { value: .Null, object: 0 }
+}
+
+/// `===` of two values that are not objects. Objects are never equal here.
+priv fn same_primitive(a: y.Value, b: y.Value) -> bool {
+    match a {
+        .Undefined => b is .Undefined,
+        .Null => b is .Null,
+        .Bool(x) => match b {
+            .Bool(z) => x == z,
+            _ => false,
+        },
+        .Number(x) => match b {
+            .Number(z) => x == z,
+            _ => false,
+        },
+        .Bigint(x) => match b {
+            .Bigint(z) => x == z,
+            _ => false,
+        },
+        .Str(x) => match b {
+            .Str(z) => x == z,
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+priv fn is_object(value: y.Value) -> bool {
+    value is .Binary(_) || value is .Array(_) || value is .Object(_)
+}
+
+/// Yjs's `===`.
+priv fn strict_equal(a: Attr, b: Attr) -> bool {
+    if is_object(a.value) {
+        return is_object(b.value) && a.object != 0 && a.object == b.object
+    }
+    same_primitive(a.value, b.value)
+}
+
+/// Yjs's `equalAttrs`: `===`, or two objects with the same properties, one level deep.
+priv fn equal_attrs(a: Attr, b: Attr) -> bool {
+    strict_equal(a, b) || (is_object(a.value) && is_object(b.value) && equal_flat(a.value, b.value))
+}
+
+priv fn equal_flat(a: y.Value, b: y.Value) -> bool {
+    if property_count(a) != property_count(b) {
+        return false
+    }
+    match a {
+        .Object(o) => {
+            for key in o.keys() {
+                let .Some(value) = o.get(key) else { assert false }
+                if !has_equal(b, key, value) {
+                    return false
+                }
+            }
+        }
+        .Array(items) => {
+            for i in 0..items.len() {
+                if !has_equal(b, "$i", items[i]) {
+                    return false
+                }
+            }
+        }
+        .Binary(bytes) => {
+            for i in 0..bytes.len() {
+                if !has_equal(b, "$i", .Number(bytes[i].to_f64())) {
+                    return false
+                }
+            }
+        }
+        _ => return false,
+    }
+    true
+}
+
+priv fn property_count(value: y.Value) -> u64 {
+    match value {
+        .Object(o) => o.len(),
+        .Array(items) => items.len(),
+        .Binary(bytes) => bytes.len(),
+        _ => 0,
+    }
+}
+
+/// Whether `b[key]` is there and `===` `value`.
+priv fn has_equal(b: y.Value, key: str, value: y.Value) -> bool {
+    match b {
+        .Object(o) => match o.get(key) {
+            .Some(other) => same_primitive(value, other),
+            .None => false,
+        },
+        .Array(items) => {
+            if key == "length" {
+                return same_primitive(value, .Number(items.len().to_f64()))
+            }
+            let .Some(i) = array_index(key) else { return false }
+            i < items.len() && same_primitive(value, items[i])
+        }
+        .Binary(bytes) => {
+            let .Some(i) = array_index(key) else { return false }
+            i < bytes.len() && same_primitive(value, .Number(bytes[i].to_f64()))
+        }
+        _ => false,
+    }
+}
+
+/// A place between two items of a text, and the formats that hold there. Yjs's
+/// `ItemTextListPosition`.
+struct Pos {
+    left: Option<std.SlotMap.Key<Item>>
+    right: Option<std.SlotMap.Key<Item>>
+    /// The units before it.
+    index: u64
+    current: Attrs
+}
+
+priv fn start_of(store: Store, parent: u64) -> Pos {
+    Pos { left: .None, right: store.types[parent].start, index: 0, current: new_attrs() }
+}
+
+/// What a format item does to the formats that hold after it.
+priv fn follow_format(mut current: Attrs, key: str, value: y.Value, object: u64) {
+    if value is .Null {
+        current.delete(key)
+    } else {
+        current.set(key, Attr { value: value.clone(), object })
+    }
+}
+
+/// Steps over the item on the right, which there is.
+priv fn forward(store: Store, mut pos: Pos) {
+    let .Some(key) = pos.right else { assert false }
+    let it = item(store, key)
+    if !it.deleted {
+        match it.content {
+            .Format { key: borrowed, value, object } => {
+                let name = borrowed.clone()
+                follow_format(mut pos.current, name, value, object)
+            }
+            _ => pos.index += it.len,
+        }
+    }
+    pos.left = .Some(key)
+    pos.right = it.right
+}
+
+/// Goes `count` units on, cutting the item the last one ends in. Yjs's `findNextPosition`.
+priv fn walk(mut doc: y.Doc, mut pos: Pos, count: u64) {
+    loop (left: u64 = count) {
+        if left == 0 {
+            break
+        }
+        let .Some(key) = pos.right else { break }
+        let it = item(doc.store, key)
+        let counted = !it.deleted && !(it.content is .Format { key: _, value: _, object: _ })
+        let size = it.len
+        if counted && left < size {
+            split(mut doc, key, left)
+        }
+        forward(doc.store, mut pos)
+        continue(if counted { left - std.num.min(left, size) } else { left })
+    }
+}
+
+/// The place after the unit before `index`, which the text must reach, so before anything deleted
+/// or any format there. `marked` is what Yjs passes as `useSearchMarker`.
+priv fn text_position(mut doc: y.Doc, parent: u64, index: u64, marked: bool) -> Pos {
+    if marked && find_marker(mut doc.store, parent, index) is .Some((at, before)) {
+        let it = item(doc.store, at)
+        // The formats before the marker are not looked at.
+        let pos = Pos { left: it.left, right: .Some(at), index: before, current: new_attrs() }
+        walk(mut doc, mut pos, index - before)
+        return pos
+    }
+    if doc.store.types[parent].has_formats {
+        let pos = start_of(doc.store, parent)
+        walk(mut doc, mut pos, index)
+        return pos
+    }
+    // No formats to gather, so the position tree finds the place.
+    if index == 0 {
+        return start_of(doc.store, parent)
+    }
+    let (found, offset) = find_position(doc.store, parent, index - 1)
+    if offset + 1 < item(doc.store, found).len {
+        split(mut doc, found, offset + 1)
+    }
+    Pos { left: .Some(found), right: item(doc.store, found).right, index, current: new_attrs() }
+}
+
+/// What one call puts into a text.
+enum Insertion {
+    String(Vec<u16>)
+    Embed(y.Value)
+    /// An empty shared type.
+    Type(TypeKind)
+}
+
+/// Writes `content` at the position, between it and its left, and steps over it.
+priv fn put(mut doc: y.Doc, parent: u64, mut pos: Pos, move content: Content) {
+    pos.right = place_item(mut doc, parent, pos.left, pos.right, move content)
+    forward(doc.store, mut pos)
+}
+
+/// Whether Yjs, which holds attributes in a plain object, finds something under this key in one that
+/// lacks it. What it finds equals no format value. `__proto__` is not here: what it finds there is
+/// an object, and no script can name it.
+priv fn inherited_key(key: str) -> bool {
+    key == "constructor" || key == "__defineGetter__" || key == "__defineSetter__"
+        || key == "hasOwnProperty" || key == "__lookupGetter__" || key == "__lookupSetter__"
+        || key == "isPrototypeOf" || key == "propertyIsEnumerable" || key == "toString"
+        || key == "valueOf" || key == "toLocaleString"
+}
+
+/// Steps over what is deleted and the formats that change nothing for `wanted`.
+priv fn minimize_changes(store: Store, mut pos: Pos, wanted: Attrs) {
+    while pos.right is .Some(key) {
+        let it = item(store, key)
+        if !it.deleted {
+            let .Format { key: name, value, object } = it.content else { break }
+            if (wanted.get(name).is_none() && inherited_key(name))
+                || !equal_attrs(or_null(wanted.get(name)), Attr { value: value.clone(), object }) {
+                break
+            }
+        }
+        forward(store, mut pos)
+    }
+}
+
+/// Writes the formats that make `wanted` hold, and answers what each held before.
+priv fn open_formats(mut doc: y.Doc, parent: u64, mut pos: Pos, wanted: Attrs) -> Attrs {
+    let negated = new_attrs()
+    for key in property_keys(wanted) {
+        let .Some(next) = wanted.get(key) else { assert false }
+        let held = or_null(pos.current.get(key))
+        if !equal_attrs(held, next) {
+            negated.set(key, move held)
+            put(mut doc, parent, mut pos, .Format { key: key.clone(), value: next.value.clone(), object: next.object })
+        }
+    }
+    negated
+}
+
+/// Puts back what held before, unless the formats that follow already do. Yjs's
+/// `insertNegatedAttributes`.
+priv fn close_formats(mut doc: y.Doc, parent: u64, mut pos: Pos, mut negated: Attrs) {
+    while pos.right is .Some(key) {
+        let it = item(doc.store, key)
+        if !it.deleted {
+            let .Format { key: name, value, object } = it.content else { break }
+            match negated.get(name) {
+                .Some(held) => {
+                    if !equal_attrs(held, Attr { value: value.clone(), object }) {
+                        break
+                    }
+                }
+                .None => {
+                    if !(value is .Undefined) {
+                        break
+                    }
+                }
+            }
+            negated.delete(name)
+        }
+        forward(doc.store, mut pos)
+    }
+    for slot in negated.slots {
+        if slot is .Some(kept) {
+            put(mut doc, parent, mut pos, .Format {
+                key: kept.key.clone(),
+                value: kept.attr.value.clone(),
+                object: kept.attr.object,
+            })
+        }
+    }
+}
+
+/// Writes `what` so that exactly `wanted` holds for it, and answers the index of the type made, if
+/// it is one. Yjs's `insertText`.
+priv fn insert_formatted(mut doc: y.Doc, parent: u64, mut pos: Pos, move what: Insertion, move wanted: Attrs) -> u64 {
+    let negated = new_attrs()
+    let held = open_insert(mut doc, parent, mut pos, move what, move wanted, mut negated)
+    close_formats(mut doc, parent, mut pos, mut negated)
+    held
+}
+
+/// `insert_formatted` without what closes the formats, which are left in `negated`.
+priv fn open_insert(
+    mut doc: y.Doc,
+    parent: u64,
+    mut pos: Pos,
+    move what: Insertion,
+    move wanted: Attrs,
+    mut negated: Attrs,
+) -> u64 {
+    let attrs = wanted
+    for slot in pos.current.slots {
+        if slot is .Some(kept) {
+            match attrs.get(kept.key) {
+                .Some(given) => {
+                    if given.value is .Undefined {
+                        attrs.set(kept.key, Attr { value: .Null, object: 0 })
+                    }
+                }
+                .None => {
+                    if !inherited_key(kept.key) {
+                        attrs.set(kept.key, Attr { value: .Null, object: 0 })
+                    }
+                }
+            }
+        }
+    }
+    minimize_changes(doc.store, mut pos, attrs)
+    negated = open_formats(mut doc, parent, mut pos, attrs)
+    let held: u64 = 0
+    let content: Content = match move what {
+        .String(units) => .String(units_of(move units)),
+        .Embed(value) => .Embed(move value),
+        .Type(kind) => {
+            // Only now, as the formats took IDs before it.
+            held = next_type(mut doc, kind)
+            .Type(held)
+        }
+    }
+    update_markers(mut doc.store, parent, pos.index, content_len(content).to_i64())
+    put(mut doc, parent, mut pos, move content)
+    held
+}
+
+/// Gives the `length` units from the position the formats in `wanted`, writing newlines for those
+/// past the end. Yjs's `formatText`.
+priv fn format_range(mut doc: y.Doc, parent: u64, mut pos: Pos, length: u64, wanted: Attrs) {
+    minimize_changes(doc.store, mut pos, wanted)
+    let negated = open_formats(mut doc, parent, mut pos, wanted)
+    let left_over: u64 = length
+    while pos.right is .Some(key) {
+        let it = item(doc.store, key)
+        let is_format = it.content is .Format { key: _, value: _, object: _ }
+        if left_over == 0 && !(negated.live > 0 && (it.deleted || is_format)) {
+            break
+        }
+        if !it.deleted {
+            match it.content {
+                .Format { key: borrowed, value, object } => {
+                    let name = borrowed.clone()
+                    let held = Attr { value: value.clone(), object }
+                    match wanted.get(name) {
+                        .Some(next) => {
+                            if equal_attrs(next, held) {
+                                negated.delete(name)
+                            } else {
+                                if left_over == 0 {
+                                    // Both an outer and an inner break in Yjs.
+                                    break
+                                }
+                                negated.set(name, move held)
+                            }
+                            delete_item(mut doc.store, mut doc.current.deleted, key)
+                        }
+                        .None => {
+                            if inherited_key(name) {
+                                if left_over == 0 {
+                                    break
+                                }
+                                negated.set(name, move held)
+                                delete_item(mut doc.store, mut doc.current.deleted, key)
+                            } else {
+                                // Kept even if null, as Yjs does.
+                                pos.current.set(name, move held)
+                            }
+                        }
+                    }
+                }
+                _ => {
+                    let size = it.len
+                    if left_over < size {
+                        split(mut doc, key, left_over)
+                    }
+                    left_over -= std.num.min(left_over, size)
+                }
+            }
+        }
+        forward(doc.store, mut pos)
+    }
+    if left_over > 0 {
+        let newlines: Vec<u16> = []
+        for _ in 0..left_over {
+            newlines.push(10)
+        }
+        put(mut doc, parent, mut pos, .String(units_of(move newlines)))
+    }
+    close_formats(mut doc, parent, mut pos, mut negated)
+}
+
+/// Deletes the characters, embeds and types in the `length` units from the position, then the
+/// formats the gap leaves without an effect. Yjs's `deleteText`.
+priv fn delete_range_at(mut doc: y.Doc, parent: u64, mut pos: Pos, length: u64) {
+    let held = copy_attrs(pos.current)
+    let start = pos.right
+    let left_over: u64 = length
+    while left_over > 0 && pos.right is .Some(key) {
+        let it = item(doc.store, key)
+        if !it.deleted && (it.content is .String(_) || it.content is .Embed(_) || it.content is .Type(_)) {
+            let size = it.len
+            if left_over < size {
+                split(mut doc, key, left_over)
+            }
+            left_over -= std.num.min(left_over, size)
+            delete_item(mut doc.store, mut doc.current.deleted, key)
+        }
+        forward(doc.store, mut pos)
+    }
+    if doc.store.types[parent].has_formats && start is .Some(first) {
+        clean_gap(mut doc, first, pos.right, held, mut pos.current)
+    }
+    update_markers(mut doc.store, parent, pos.index, -(length - left_over).to_i64())
+}
+
+/// Deletes the formats of a gap, up to the next unit that is there, which the gap's end overrides or
+/// which change nothing. Yjs's `cleanupFormattingGap`.
+priv fn clean_gap(
+    mut doc: y.Doc,
+    start: std.SlotMap.Key<Item>,
+    until: Option<std.SlotMap.Key<Item>>,
+    held_before: Attrs,
+    mut current: Attrs,
+) {
+    let end: Option<std.SlotMap.Key<Item>> = .Some(start)
+    // The last format of each key in the gap.
+    let last: std.BTreeMap<str, std.SlotMap.Key<Item>> = std.BTreeMap.new()
+    while end is .Some(key) {
+        let it = item(doc.store, key)
+        if !it.deleted {
+            let .Format { key: name, value: _, object: _ } = it.content else { break }
+            last.insert(name.clone(), key)
+        }
+        end = it.right
+    }
+    let reached = false
+    let next: Option<std.SlotMap.Key<Item>> = .Some(start)
+    while next != end && next is .Some(key) {
+        if until == Option.Some(key) {
+            reached = true
+        }
+        let it = item(doc.store, key)
+        next = it.right
+        if it.deleted {
+            continue
+        }
+        let .Format { key: borrowed, value, object } = it.content else { continue }
+        let name = borrowed.clone()
+        let held = Attr { value: value.clone(), object }
+        let before = or_null(held_before.get(name))
+        if last.get_cloned(name) != Option.Some(key) || strict_equal(before, held) {
+            if !reached && strict_equal(or_null(current.get(name)), held) && !strict_equal(before, held) {
+                if before.value is .Null {
+                    current.delete(name)
+                } else {
+                    current.set(name, move before)
+                }
+            }
+            delete_item(mut doc.store, mut doc.current.deleted, key)
+        } else if !reached {
+            follow_format(mut current, name, held.value, held.object)
+        }
+    }
+}

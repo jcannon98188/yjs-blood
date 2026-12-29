@@ -45,10 +45,28 @@ export type ArrayOperation =
   | { op: 'unshift'; array: string; values: Value[] }
   | { op: 'remove'; array: string; index?: number; length?: number; pick?: Pick }
 
+/** The formats of a call. A null value removes one. */
+export type Attributes = { [name: string]: Value }
+
+export type DeltaStep =
+  | { insert: string; attributes: Attributes }
+  | { embed: Value; attributes: Attributes }
+  | { retain: number; attributes: Attributes }
+  | { delete: number }
+
 /** `text` is the name of a root text. Positions count UTF-16 units. */
 export type TextOperation =
   | { op: 'textInsert'; text: string; index?: number; string: string; pick?: Pick }
   | { op: 'textDelete'; text: string; index?: number; length?: number; pick?: Pick }
+  | { op: 'textFormat'; text: string; index?: number; length?: number; attributes: Attributes; pick?: Pick }
+  /** An insert with exactly these formats. */
+  | { op: 'textInsertWith'; text: string; index?: number; string: string; attributes: Attributes; pick?: Pick }
+  | { op: 'textEmbed'; text: string; index?: number; embed: Value; attributes: Attributes; pick?: Pick }
+  | { op: 'textApplyDelta'; text: string; dropFinalNewline: boolean; delta: DeltaStep[] }
+  | { op: 'textSetAttribute'; text: string; name: string; value: Value }
+  | { op: 'textRemoveAttribute'; text: string; name: string }
+  /** An empty shared type at a position, as an embed. */
+  | { op: 'textInsertInto'; text: string; index?: number; type: TypeKind; attributes: Attributes; pick?: Pick }
 
 /** What a transaction's body does. `map` is the name of a root map. */
 export type Operation =
@@ -170,6 +188,10 @@ export type Step =
   | { op: 'nestedRead'; doc: number; at: Place }
   | { op: 'textLen'; doc: number; text: string }
   | { op: 'textToString'; doc: number; text: string }
+  /** Each insert as [0, content, attributes], or [1, kind, attributes] for a shared type. */
+  | { op: 'textToDelta'; doc: number; text: string }
+  /** The text's own attributes as [name, value]. */
+  | { op: 'textAttributes'; doc: number; text: string }
   /** The UTF-8 bytes before a UTF-16 position, or undefined where there is no such place. */
   | { op: 'textByteOffset'; doc: number; text: string; index: number }
   /** The UTF-16 position `byte` bytes into the string, or undefined. */
@@ -191,6 +213,13 @@ export type Step =
    * `doc` reported, then null if the port refused it.
    */
   | { op: 'apply'; doc: number; update: Uint8Array }
+  /**
+   * Sets what the observer of `doc` reads from now on: everything about each event, and which of the
+   * types at `within` each changed type is within.
+   */
+  | { op: 'observe'; doc: number; within: Place[] }
+  /** Answers what the observer of `doc` read since the last such step. */
+  | { op: 'events'; doc: number }
   | PositionStep
   | AwarenessStep
   | SyncStep

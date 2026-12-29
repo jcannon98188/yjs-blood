@@ -84,7 +84,10 @@ test "a root can be fetched inside a body and from an observer" {
     doc.transact(.{}, { mut tx =>
         let m = tx.map("m")?
         m.set(mut tx, "a", .Null)?
-    }, { mut d, _ =>
+    }, { mut d, event =>
+        if event != .Update {
+            return
+        }
         let .Ok(again) = try d.map("m") else { assert false }
         assert again.has(d, "a")
     })?

@@ -1,0 +1,411 @@
+// What an observer is told, and what it can read while it runs. Ported from yjs 13.6.33,
+// `utils/YEvent.js` and `addChangedTypeToTransaction` in `utils/Transaction.js` (MIT, (c) Kevin
+// Jahns and contributors).
+namespace y
+
+/// What an observer is told about, in the order of Yjs's events. Details are read from the document
+/// while the observer runs.
+@derive(Copy, Eq)
+pub enum Event {
+    /// The first of a batch of transactions is opening.
+    BeforeAllTransactions
+    /// A transaction is opening: what the observer writes now is part of it.
+    BeforeTransaction
+    /// The transaction's body is done.
+    BeforeObserverCalls
+    /// This type was written to. A type created or deleted in the same transaction is not reported.
+    Changed(y.Shared)
+    AfterTransaction
+    /// Deleted content is collected and structs are joined.
+    AfterTransactionCleanup
+    /// The transaction changed the document: `doc.update_v1()` holds the change.
+    Update
+    /// The same change in the v2 format, told after `Update`: `doc.update_v2()` holds it.
+    UpdateV2
+    /// Every queued transaction has been reported.
+    AfterAllTransactions
+}
+
+/// The types a transaction wrote to, in the order it first did, as Yjs's `transaction.changed`.
+struct Changes {
+    types: Vec<Changed>
+    /// Where each type is in `types`. Peers choose how many there are.
+    at: std.BTreeMap<u64, u64>
+}
+
+struct Changed {
+    index: u64
+    /// Whether its sequence changed.
+    seq: bool
+    /// The map keys that changed, in the order they first did.
+    keys: Vec<str>
+    seen: std.BTreeMap<str, bool>
+    /// Deleted since: it cannot come back.
+    gone: bool
+}
+
+/// Allocates nothing, as an empty document must not.
+priv fn no_changes() -> Changes {
+    Changes { types: [], at: std.BTreeMap.new() }
+}
+
+/// Notes that the sequence, or the entry under `sub`, of a type was written to.
+priv fn note_changed(mut store: Store, parent: u64, sub: Option<str>) {
+    if parent_deleted(store, parent) {
+        return
+    }
+    let at: u64 = 0
+    if store.changed.at.get_cloned(parent) is .Some(found) {
+        at = found
+    } else {
+        at = store.changed.types.len()
+        store.changed.types.push(Changed { index: parent, seq: false, keys: [], seen: std.BTreeMap.new(), gone: false })
+        store.changed.at.insert(parent, at)
+    }
+    if sub is .Some(key) {
+        if !store.changed.types[at].seen.contains(key) {
+            store.changed.types[at].seen.insert(key.clone(), true)
+            store.changed.types[at].keys.push(key.clone())
+        }
+    } else {
+        store.changed.types[at].seq = true
+    }
+}
+
+priv fn forget_changed(mut store: Store, parent: u64) {
+    if store.changed.at.get_cloned(parent) is .Some(at) {
+        store.changed.types[at].gone = true
+    }
+}
+
+/// The types to send a `Changed` for: not those the transaction made, nor those a peer named and
+/// nothing has fetched.
+priv fn changed_types(store: Store, done: Pending) -> Vec<u64> {
+    let types: Vec<u64> = []
+    for changed in done.changed.types {
+        let ty = changed.index
+        if changed.gone || store.types[ty].kind == .Unfetched {
+            continue
+        }
+        if store.types[ty].item is .Some(id) && added(store, done, id) {
+            continue
+        }
+        types.push(ty)
+    }
+    types
+}
+
+/// Whether a unit was written by the transaction, or after it.
+priv fn added(store: Store, done: Pending, id: Id) -> bool {
+    let was: u64 = match store.client_index.get_cloned(id.client) {
+        .Some(client) => if client < done.before.len() { done.before[client] } else { 0 },
+        .None => 0,
+    }
+    id.clock >= was
+}
+
+/// Whether the transaction deleted a unit. Its ranges are sorted by then: client highest first,
+/// then clock.
+priv fn removed(done: Pending, id: Id) -> bool {
+    loop (low: u64 = 0, high: u64 = done.deleted.len()) {
+        if low == high {
+            return false
+        }
+        let mid = low + (high - low) / 2
+        let range = done.deleted[mid]
+        if range.client > id.client || (range.client == id.client && range.clock + range.len <= id.clock) {
+            continue(mid + 1, high)
+        }
+        if range.client == id.client && range.clock <= id.clock {
+            return true
+        }
+        continue(low, mid)
+    }
+}
+
+/// What a sequence or a map entry holds in one place.
+pub enum Element {
+    Value(y.Value)
+    Shared(y.Shared)
+}
+
+@derive(Copy, Eq)
+pub enum KeyAction {
+    Add
+    Update
+    Delete
+}
+
+/// How one map entry changed.
+pub struct KeyChange {
+    pub key: str
+    pub action: y.KeyAction
+    /// What was under the key before; none for an `Add`.
+    pub old: Option<y.Element>
+}
+
+/// One step of what changed in an array.
+pub enum ArrayStep {
+    Insert(Vec<y.Element>)
+    Retain(u64)
+    Delete(u64)
+}
+
+/// The keys the reported transaction changed, in the order it first did. A key it both added and
+/// deleted is left out.
+pub fn Map.changes(m: y.Map, doc: y.Doc) -> Vec<y.KeyChange> {
+    let changes: Vec<y.KeyChange> = []
+    let .Some(at) = doc.reporting.changed.at.get_cloned(m.index) else { return changes }
+    for key in doc.reporting.changed.types[at].keys {
+        if key_change(doc.store, doc.reporting, m.index, key) is .Some(change) {
+            changes.push(change)
+        }
+    }
+    changes
+}
+
+priv fn key_change(store: Store, done: Pending, parent: u64, key: str) -> Option<y.KeyChange> {
+    let .Some(current) = store.types[parent].map.get_cloned(key) else { return .None }
+    let entry = item(store, current)
+    if !added(store, done, entry.id) {
+        if !removed(done, entry.id) {
+            return .None
+        }
+        return .Some(y.KeyChange { key: key.clone(), action: .Delete, old: .Some(last_element(store, current)) })
+    }
+    // What the transaction found under the key.
+    let prev = entry.left
+    while prev is .Some(p) && added(store, done, item(store, p).id) {
+        prev = item(store, p).left
+    }
+    let replaced: Option<std.SlotMap.Key<Item>> = match prev {
+        .Some(p) => if removed(done, item(store, p).id) { .Some(p) } else { .None },
+        .None => .None,
+    }
+    let gone = removed(done, entry.id)
+    let change: Option<y.KeyChange> = match replaced {
+        .Some(p) => .Some(y.KeyChange {
+            key: key.clone(),
+            action: if gone { .Delete } else { .Update },
+            old: .Some(last_element(store, p)),
+        }),
+        .None => if gone { .None } else { .Some(y.KeyChange { key: key.clone(), action: .Add, old: .None }) },
+    }
+    change
+}
+
+/// The last unit of an item. Content that arrived already collected reads as undefined.
+priv fn last_element(store: Store, key: std.SlotMap.Key<Item>) -> y.Element {
+    let it = item(store, key)
+    match it.content {
+        .Deleted => .Value(.Undefined),
+        .Gc => .Value(.Undefined),
+        _ => element_at(store, it, it.len - 1),
+    }
+}
+
+/// What the unit at `offset` of an item with content holds.
+priv fn element_at(store: Store, it: Item, offset: u64) -> y.Element {
+    match it.content {
+        .Type(index) => .Shared(shared_at(store, index)),
+        _ => .Value(value_at(it, offset)),
+    }
+}
+
+/// What the reported transaction did to the array, from the start. A trailing `Retain` is left out.
+pub fn Array.delta(a: y.Array, doc: y.Doc) -> Vec<y.ArrayStep> {
+    let steps: Vec<y.ArrayStep> = []
+    if !sequence_changed(doc.reporting, a.index) {
+        return steps
+    }
+    let inserted: Vec<y.Element> = []
+    // An insert step is open, which a format alone leaves empty.
+    let inserting = false
+    let deleted: u64 = 0
+    let kept: u64 = 0
+    let next = doc.store.types[a.index].start
+    while next is .Some(key) {
+        let it = item(doc.store, key)
+        next = it.right
+        let new = added(doc.store, doc.reporting, it.id)
+        if it.deleted {
+            if !new && removed(doc.reporting, it.id) {
+                push_insert(mut steps, mut inserted, mut inserting)
+                push_retain(mut steps, mut kept)
+                deleted += it.len
+            }
+        } else if new {
+            push_retain(mut steps, mut kept)
+            push_delete(mut steps, mut deleted)
+            inserting = true
+            if countable(it) {
+                for i in 0..it.len {
+                    inserted.push(element_at(doc.store, it, i))
+                }
+            }
+        } else {
+            push_insert(mut steps, mut inserted, mut inserting)
+            push_delete(mut steps, mut deleted)
+            kept += it.len
+        }
+    }
+    push_insert(mut steps, mut inserted, mut inserting)
+    push_delete(mut steps, mut deleted)
+    steps
+}
+
+priv fn sequence_changed(done: Pending, parent: u64) -> bool {
+    match done.changed.at.get_cloned(parent) {
+        .Some(at) => done.changed.types[at].seq,
+        .None => false,
+    }
+}
+
+priv fn push_insert(mut steps: Vec<y.ArrayStep>, mut inserted: Vec<y.Element>, mut inserting: bool) {
+    if inserting {
+        steps.push(.Insert(std.mem.replace(mut inserted, [])))
+        inserting = false
+    }
+}
+
+priv fn push_delete(mut steps: Vec<y.ArrayStep>, mut deleted: u64) {
+    if deleted > 0 {
+        steps.push(.Delete(deleted))
+        deleted = 0
+    }
+}
+
+priv fn push_retain(mut steps: Vec<y.ArrayStep>, mut kept: u64) {
+    if kept > 0 {
+        steps.push(.Retain(kept))
+        kept = 0
+    }
+}
+
+/// The values the reported transaction put in the array and that are still there, in order.
+pub fn Array.added(a: y.Array, doc: y.Doc) -> Vec<y.Element> {
+    let found: Vec<y.Element> = []
+    if !sequence_changed(doc.reporting, a.index) {
+        return found
+    }
+    let next = doc.store.types[a.index].start
+    while next is .Some(key) {
+        let it = item(doc.store, key)
+        next = it.right
+        if !it.deleted && countable(it) && added(doc.store, doc.reporting, it.id) {
+            for i in 0..it.len {
+                found.push(element_at(doc.store, it, i))
+            }
+        }
+    }
+    found
+}
+
+/// The values the reported transaction deleted from the array, in order. Readable until cleanup
+/// collects them.
+pub fn Array.deleted(a: y.Array, doc: y.Doc) -> Vec<y.Element> {
+    let found: Vec<y.Element> = []
+    if !sequence_changed(doc.reporting, a.index) {
+        return found
+    }
+    let next = doc.store.types[a.index].start
+    while next is .Some(key) {
+        let it = item(doc.store, key)
+        next = it.right
+        if !it.deleted || added(doc.store, doc.reporting, it.id) || !removed(doc.reporting, it.id) {
+            continue
+        }
+        if countable(it) {
+            for i in 0..it.len {
+                found.push(element_at(doc.store, it, i))
+            }
+        }
+    }
+    found
+}
+
+/// One step down from a type to one inside it.
+@derive(Eq)
+pub enum PathStep {
+    Key(str)
+    /// The values before it.
+    Index(u64)
+}
+
+priv fn index_of_shared(shared: y.Shared) -> u64 {
+    match shared {
+        .Array(a) => a.index,
+        .Map(m) => m.index,
+        .Text(t) => t.index,
+    }
+}
+
+/// The item that holds a nested type, unless the type is a root or its item is a `GC` struct by now.
+priv fn holder_of(store: Store, ty: u64) -> Option<std.SlotMap.Key<Item>> {
+    let .Some(id) = store.types[ty].item else { return .None }
+    let key = struct_at(store, id)
+    if item(store, key).content is .Gc { .None } else { .Some(key) }
+}
+
+/// Whether `inner` is `outer` or somewhere inside it: whether Yjs's `observeDeep` on `outer` would
+/// hear of a change to `inner`.
+pub fn Doc.is_within(doc: y.Doc, inner: y.Shared, outer: y.Shared) -> bool {
+    let target = index_of_shared(outer)
+    loop (at: u64 = index_of_shared(inner)) {
+        if at == target {
+            return true
+        }
+        let .Some(holder) = holder_of(doc.store, at) else { return false }
+        continue(item(doc.store, holder).parent)
+    }
+}
+
+/// The way from `outer` down to `inner`, or none if `inner` is not within it.
+pub fn Doc.path_from(doc: y.Doc, outer: y.Shared, inner: y.Shared) -> Option<Vec<y.PathStep>> {
+    way_down(doc.store, index_of_shared(outer), index_of_shared(inner))
+}
+
+/// The way from its root down to a type: empty for a root.
+pub fn Doc.path(doc: y.Doc, shared: y.Shared) -> Vec<y.PathStep> {
+    let at = index_of_shared(shared)
+    // By index: a root that nobody has fetched has no handle.
+    way_down(doc.store, root_of(doc.store, at), at) ?? []
+}
+
+priv fn way_down(store: Store, outer: u64, inner: u64) -> Option<Vec<y.PathStep>> {
+    // From the bottom up.
+    let steps: Vec<y.PathStep> = []
+    let at = inner
+    while at != outer {
+        let .Some(holder) = holder_of(store, at) else { return .None }
+        let it = item(store, holder)
+        if it.sub is .Some(key) {
+            steps.push(.Key(key.clone()))
+        } else {
+            steps.push(.Index(visible_before(store, holder)))
+        }
+        at = it.parent
+    }
+    .Some(top_down(steps))
+}
+
+/// The name of the root that a type is, or is within.
+pub fn Doc.root_name(doc: y.Doc, shared: y.Shared) -> str {
+    doc.store.types[root_of(doc.store, index_of_shared(shared))].name.clone()
+}
+
+/// The outermost type around `ty` that can still be told: the root, unless it has been collected.
+priv fn root_of(store: Store, ty: u64) -> u64 {
+    loop (at: u64 = ty) {
+        let .Some(holder) = holder_of(store, at) else { return at }
+        continue(item(store, holder).parent)
+    }
+}
+
+priv fn top_down(steps: Vec<y.PathStep>) -> Vec<y.PathStep> {
+    let down: Vec<y.PathStep> = []
+    for i in 0..steps.len() {
+        down.push(steps[steps.len() - 1 - i].clone())
+    }
+    down
+}

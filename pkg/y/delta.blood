@@ -1,0 +1,198 @@
+// Text as a delta. Ported from yjs 13.6.33, `toDelta` and `applyDelta` in `types/YText.js` (MIT,
+// (c) Kevin Jahns and contributors).
+namespace y
+
+/// One step of a delta. No attributes means none; a null value in a change removes a format.
+@derive(Eq)
+pub enum Delta {
+    Insert(y.Inserted, y.Object)
+    Retain(u64, y.Object)
+    Delete(u64)
+}
+
+/// What a delta inserts.
+@derive(Eq)
+pub enum Inserted {
+    Str(str)
+    Embed(y.Value)
+    Shared(y.Shared)
+}
+
+/// The most newlines one delta may write past the end of its text.
+const MAX_PADDING: u64 = 0x100_0000
+
+/// A run of a text that has one set of formats.
+struct Run {
+    what: Insertion
+    /// The type of a `.Type`, by index.
+    held: u64
+    attributes: Attrs
+}
+
+/// The text's runs, as `toDelta` cuts them: at a format and around anything that is not a character.
+priv fn runs(store: Store, parent: u64) -> Vec<Run> {
+    let out: Vec<Run> = []
+    let current = new_attrs()
+    let units: Vec<u16> = []
+    let next = store.types[parent].start
+    while next is .Some(key) {
+        let it = item(store, key)
+        next = it.right
+        if it.deleted {
+            continue
+        }
+        match it.content {
+            .String(run) => {
+                for unit in run.view_of() {
+                    units.push(unit)
+                }
+            }
+            .Embed(value) => {
+                push_string(mut out, mut units, current)
+                out.push(Run { what: .Embed(value.clone()), held: 0, attributes: copy_attrs(current) })
+            }
+            .Type(index) => {
+                push_string(mut out, mut units, current)
+                out.push(Run {
+                    what: .Type(store.types[index].kind),
+                    held: index,
+                    attributes: copy_attrs(current),
+                })
+            }
+            .Format { key: borrowed, value, object } => {
+                let name = borrowed.clone()
+                push_string(mut out, mut units, current)
+                follow_format(mut current, name, value, object)
+            }
+            _ => {}
+        }
+    }
+    push_string(mut out, mut units, current)
+    out
+}
+
+priv fn push_string(mut out: Vec<Run>, mut units: Vec<u16>, current: Attrs) {
+    if !units.is_empty() {
+        out.push(Run {
+            what: .String(std.mem.replace(mut units, [])),
+            held: 0,
+            attributes: copy_attrs(current),
+        })
+    }
+}
+
+/// The content of the text as the inserts that would make it.
+pub fn Text.to_delta(t: y.Text, doc: y.Doc) -> Vec<y.Delta> {
+    let out: Vec<y.Delta> = []
+    for run in runs(doc.store, t.index) {
+        let content: y.Inserted = match run.what {
+            .String(units) => .Str(str_of(units.view_of())),
+            .Embed(value) => .Embed(value.clone()),
+            .Type(_) => .Shared(shared_at(doc.store, run.held)),
+        }
+        out.push(.Insert(content, attrs_object(run.attributes)))
+    }
+    out
+}
+
+/// Applies the steps from the start of the text. A retain or delete past the end does what Yjs does:
+/// the retain writes newlines, and the delete stops.
+///
+/// The whole delta is checked first: a shared type, or a value a format cannot be, fails the call
+/// with nothing written, and so does a delta that would write more than 16 million newlines.
+pub fn Text.apply_delta(t: y.Text, mut tx: y.Txn, delta: Vec<y.Delta>) fails { y.LengthExceeded, y.ValueError } {
+    check_delta(tx.doc.store, t.index, delta)?
+    apply_steps(mut tx.doc, t.index, delta, false)
+}
+
+/// `apply_delta` with Yjs's `sanitize: false`: a newline that ends the last insert at the end of the
+/// text is left out, as an editor's implied one.
+pub fn Text.apply_delta_drop_final_newline(
+    t: y.Text,
+    mut tx: y.Txn,
+    delta: Vec<y.Delta>,
+) fails { y.LengthExceeded, y.ValueError } {
+    check_delta(tx.doc.store, t.index, delta)?
+    apply_steps(mut tx.doc, t.index, delta, true)
+}
+
+priv fn check_delta(store: Store, parent: u64, delta: Vec<y.Delta>) fails { y.LengthExceeded, y.ValueError } {
+    // The length of the text and the place reached, as the steps would leave them.
+    let len = visible_len(store, parent)
+    let at: u64 = 0
+    let padding: u64 = 0
+    for step in delta {
+        match step {
+            .Insert(content, attributes) => {
+                check_attributes(attributes)?
+                let added: u64 = match content {
+                    .Str(s) => utf16_of(s).len(),
+                    .Embed(value) => {
+                        check_embed(value)?
+                        if value is .Str(s) { utf16_of(s).len() } else { 1 }
+                    }
+                    .Shared(_) => fail y.ValueError.SharedInDelta,
+                }
+                at += added
+                len += added
+            }
+            .Retain(n, attributes) => {
+                check_attributes(attributes)?
+                let room = len - at
+                if n > room {
+                    if n - room > MAX_PADDING - padding {
+                        fail y.LengthExceeded {}
+                    }
+                    padding += n - room
+                    len += n - room
+                }
+                at += n
+            }
+            .Delete(n) => len -= std.num.min(n, len - at),
+        }
+    }
+}
+
+priv fn apply_steps(mut doc: y.Doc, parent: u64, delta: Vec<y.Delta>, drop_newline: bool) {
+    let pos = start_of(doc.store, parent)
+    for i in 0..delta.len() {
+        match delta[i] {
+            .Insert(content, attributes) => {
+                // Yjs's `sanitize: false`.
+                let at_end = drop_newline && i + 1 == delta.len() && pos.right.is_none()
+                let what: Insertion = match content {
+                    .Str(s) => {
+                        let units = utf16_of(s)
+                        let n = units.len()
+                        if at_end && n > 0 && units[n - 1] == 10 {
+                            units.truncate(n - 1)
+                        }
+                        if units.is_empty() {
+                            continue
+                        }
+                        .String(move units)
+                    }
+                    .Embed(value) => match embedded(value) {
+                        .String(units) => {
+                            let n = units.len()
+                            let kept = units.clone()
+                            if at_end && n > 0 && kept[n - 1] == 10 {
+                                kept.truncate(n - 1)
+                            }
+                            if kept.is_empty() {
+                                continue
+                            }
+                            .String(move kept)
+                        }
+                        other => other,
+                    },
+                    // Refused by `check_delta`.
+                    .Shared(_) => assert false,
+                }
+                let _held = insert_formatted(mut doc, parent, mut pos, move what, caller_attrs(attributes))
+            }
+            .Retain(n, attributes) => format_range(mut doc, parent, mut pos, n, caller_attrs(attributes)),
+            .Delete(n) => delete_range_at(mut doc, parent, mut pos, n),
+        }
+    }
+}

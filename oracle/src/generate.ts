@@ -142,9 +142,61 @@ const inserted = fc.oneof(
   { weight: 1, arbitrary: text },
 )
 
+// Few names, so that formats meet. `constructor` is one every JavaScript object has.
+const formatName = fc.oneof(
+  { weight: 6, arbitrary: fc.constantFrom('b', 'i') },
+  { weight: 1, arbitrary: fc.constantFrom('c', '0', 'constructor') },
+)
+// Mostly what a format can be; undefined and bigints are refused. A peer would read `__proto__`
+// into an object's prototype.
+const formatValue: fc.Arbitrary<Value> = fc.oneof(
+  { weight: 8, arbitrary: fc.constantFrom<Value>(true, null, 1, 'x') },
+  { weight: 3, arbitrary: fc.constantFrom<Value>({ a: 1 }, {}, [1], { a: { b: 1 } }) },
+  { weight: 1, arbitrary: value.map((v) => withoutProto(v)) },
+)
+const attributes = fc.array(fc.tuple(formatName, formatValue), { maxLength: 2 }).map((entries) => Object.fromEntries(entries))
+const embed: fc.Arbitrary<Value> = fc.oneof(
+  { weight: 4, arbitrary: fc.constantFrom<Value>({ image: 'u' }, 5, true, [], 'ab', '', null) },
+  { weight: 1, arbitrary: value.map((v) => withoutProto(v)) },
+)
+const lines = fc.oneof({ weight: 3, arbitrary: inserted }, { weight: 1, arbitrary: fc.constantFrom('\n', 'a\n') })
+const deltaStep = fc.oneof(
+  { weight: 4, arbitrary: fc.record({ insert: lines, attributes }) },
+  { weight: 1, arbitrary: fc.record({ embed, attributes }) },
+  { weight: 3, arbitrary: fc.record({ retain: fc.nat(6), attributes }) },
+  { weight: 2, arbitrary: fc.record({ delete: fc.nat(4) }) },
+)
+
 const textOperation: fc.Arbitrary<Operation> = fc.oneof(
   { weight: 3, arbitrary: fc.record({ op: fc.constant('textInsert' as const), text: textRoot, string: inserted, pick }) },
   { weight: 2, arbitrary: fc.record({ op: fc.constant('textDelete' as const), text: textRoot, pick }) },
+  { weight: 3, arbitrary: fc.record({ op: fc.constant('textFormat' as const), text: textRoot, attributes, pick }) },
+  {
+    weight: 2,
+    arbitrary: fc.record({ op: fc.constant('textInsertWith' as const), text: textRoot, string: inserted, attributes, pick }),
+  },
+  { weight: 1, arbitrary: fc.record({ op: fc.constant('textEmbed' as const), text: textRoot, embed, attributes, pick }) },
+  {
+    weight: 2,
+    arbitrary: fc.record({
+      op: fc.constant('textApplyDelta' as const),
+      text: textRoot,
+      dropFinalNewline: fc.boolean(),
+      delta: fc.array(deltaStep, { maxLength: 4 }),
+    }),
+  },
+  { weight: 1, arbitrary: fc.record({ op: fc.constant('textSetAttribute' as const), text: textRoot, name: key, value }) },
+  { weight: 1, arbitrary: fc.record({ op: fc.constant('textRemoveAttribute' as const), text: textRoot, name: key }) },
+  {
+    weight: 1,
+    arbitrary: fc.record({
+      op: fc.constant('textInsertInto' as const),
+      text: textRoot,
+      type: fc.constantFrom('map' as const, 'array' as const, 'text' as const),
+      attributes,
+      pick,
+    }),
+  },
 )
 
 const texts: Family = {
@@ -152,10 +204,16 @@ const texts: Family = {
   reads: [
     { weight: 1, arbitrary: fc.record({ op: fc.constant('textLen' as const), doc, text: textRoot }) },
     { weight: 1, arbitrary: fc.record({ op: fc.constant('textToString' as const), doc, text: textRoot }) },
+    { weight: 2, arbitrary: fc.record({ op: fc.constant('textToDelta' as const), doc, text: textRoot }) },
+    { weight: 1, arbitrary: fc.record({ op: fc.constant('textAttributes' as const), doc, text: textRoot }) },
     { weight: 1, arbitrary: fc.record({ op: fc.constant('textByteOffset' as const), doc, text: textRoot, index: fc.nat(12) }) },
     { weight: 1, arbitrary: fc.record({ op: fc.constant('textUtf16Index' as const), doc, text: textRoot, byte: fc.nat(20) }) },
   ],
-  finalReads: ['t', 'u'].map((text): Step => ({ op: 'textToString', doc: 0, text })),
+  finalReads: ['t', 'u'].flatMap((text): Step[] => [
+    { op: 'textToString', doc: 0, text },
+    { op: 'textToDelta', doc: 0, text },
+    { op: 'textAttributes', doc: 0, text },
+  ]),
 }
 
 const type = fc.constantFrom('map' as const, 'array' as const, 'text' as const)
@@ -250,7 +308,30 @@ const positions: Family = {
   finalReads: [],
 }
 
-export const families = [maps, arrays, texts, nested, json, positions]
+// Few, and often roots, so that changes land within them.
+const watched = fc.array(
+  fc.oneof({ weight: 3, arbitrary: place.map((place) => ({ ...place, picks: [] })) }, { weight: 1, arbitrary: place }),
+  { maxLength: 3 },
+)
+const observe = fc.record({ op: fc.constant('observe' as const), doc, within: watched })
+
+/** The observer, and what it read. */
+const observers: Family = {
+  operations: [],
+  reads: [
+    { weight: 2, arbitrary: observe },
+    { weight: 1, arbitrary: fc.record({ op: fc.constant('events' as const), doc }) },
+  ],
+  finalReads: [{ op: 'events', doc: 0 }],
+}
+
+export const families = [maps, arrays, texts, nested, json, observers, positions]
+
+/** Most documents are watched from the start. */
+const watching = fc.oneof(
+  { weight: 3, arbitrary: watched.map((within): Step[] => [{ op: 'observe', doc: 0, within }]) },
+  { weight: 1, arbitrary: fc.constant<Step[]>([]) },
+)
 
 const { operations } = fc.letrec<{ operation: Operation; operations: Operation[] }>((tie) => ({
   operation: fc.oneof(
@@ -279,10 +360,11 @@ const reportV2: Step = { op: 'reportV2' }
 
 /** One peer: transactions and reads, then everything it holds. */
 const onePeer: fc.Arbitrary<Script> = fc
-  .tuple(fc.maxSafeNat(), options, fc.array(step, { minLength: 1, maxLength: 12, size: 'max' }))
-  .map(([clientID, options, steps]) => [
+  .tuple(fc.maxSafeNat(), options, watching, fc.array(step, { minLength: 1, maxLength: 12, size: 'max' }))
+  .map(([clientID, options, watching, steps]) => [
     reportV2,
     { op: 'newDoc', clientID, ...options },
+    ...watching,
     ...steps,
     ...families.flatMap((family) => family.finalReads),
     { op: 'stateVector', doc: 0 },
@@ -347,8 +429,9 @@ const manyPeers: fc.Arbitrary<Script> = peerDocs.chain((peers) =>
     .tuple(
       fc.array(peerStep(peers.length), { minLength: 1, maxLength: 24, size: 'max' }),
       fc.array(fc.boolean(), { minLength: peers.length, maxLength: peers.length }),
+      watching,
     )
-    .map(([steps, v2]) => {
+    .map(([steps, v2, watching]) => {
       const docs = peers.map((_, doc) => doc)
       const state = (doc: number): Step[] => [
         ...families.flatMap((family) => family.finalReads).map((read) => ({ ...read, doc }) as Step),
@@ -359,6 +442,7 @@ const manyPeers: fc.Arbitrary<Script> = peerDocs.chain((peers) =>
       return [
         reportV2,
         ...peers,
+        ...docs.flatMap((doc) => watching.map((step) => structuredClone({ ...step, doc }) as Step)),
         ...withoutProto(steps),
         ...docs.flatMap(state),
         // More than any script's transactions report.
