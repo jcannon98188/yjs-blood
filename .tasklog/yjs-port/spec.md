@@ -374,6 +374,10 @@ Each is a thin vertical slice (local edit, encoding, harness). The v1/v2 encoder
 - An update with a client ID or clock above 2^53-1 is rejected as malformed (Yjs rounds it).
 - States are compared by value. Yjs can report "unchanged" for states that share a nested object by reference where equal copies count as changed (only visible with a nested `constructor` key or NaN).
 
+### Updates (found in "Peers exchange updates in order")
+
+- Rejected as malformed: zero-length structs, clocks past 2^53-1, origin neighbours in two different types, a later neighbour from the same client, and nesting deeper than 512.
+
 ## Out of scope
 
 - A JavaScript package wrapping the wasm build to replace `yjs` in apps.

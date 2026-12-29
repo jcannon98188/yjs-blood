@@ -1,11 +1,12 @@
 ---
 kind: ticket
 title: Late, reordered and repeated updates
-status: open
+status: claimed
+claimed_by: impl-34
 blocked_by: [33]
 tags: [ready-for-agent, enhancement]
 created: 2026-12-29
-updated: 2026-12-29
+updated: 2026-12-29T09:20:02Z
 ---
 
 ## Question
