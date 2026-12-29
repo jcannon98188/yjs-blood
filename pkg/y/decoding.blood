@@ -165,7 +165,7 @@ priv fn read_struct(
         for _ in 0..len {
             values.push(read_any(mut r, mut budget)?)
         }
-        content = .Any(move values)
+        content = .Any(values_of(move values))
     } else if kind == TYPE_REF {
         let type_ref = d.read_type_ref(mut r)?
         holds = if type_ref == ARRAY_TYPE {

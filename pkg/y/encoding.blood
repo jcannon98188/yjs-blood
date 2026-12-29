@@ -169,7 +169,7 @@ priv fn write_content(mut e: UpdateEncoder, content: Content, holds: Option<Type
         .Any(values) => {
             e.write_len(values.len() - offset)
             for i in offset..values.len() {
-                e.write_any(values[i])
+                e.write_any(values.view_of()[i])
             }
         }
         // One unit, so there is never an offset into it.

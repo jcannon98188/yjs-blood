@@ -176,4 +176,25 @@ export const HOSTILE: Workload[] = [
         ),
       ),
   },
+  {
+    name: 'array split from the left',
+    what: 'apply one update of one struct of N strings that deletes every eighth one, each cutting what is left',
+    n: 16_000,
+    steps: (n) =>
+      applied(
+        structsOf(
+          1,
+          (encoder) => {
+            encoding.writeUint8(encoder, ANY_REF)
+            writeRoot(encoder, 'array')
+            encoding.writeVarUint(encoder, n)
+            for (let i = 0; i < n; i++) {
+              encoding.writeUint8(encoder, 119)
+              encoding.writeVarString(encoder, 'a'.repeat(64))
+            }
+          },
+          Array.from({ length: n / 8 }, (_, i): Range => [i * 8, 1]),
+        ),
+      ),
+  },
 ]

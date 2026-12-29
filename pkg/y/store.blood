@@ -12,7 +12,7 @@ struct Id {
 
 enum Content {
     /// One value a unit.
-    Any(Vec<y.Value>)
+    Any(Values)
     /// One byte string, one unit.
     Binary(Vec<u8>)
     /// Characters, a UTF-16 unit each.

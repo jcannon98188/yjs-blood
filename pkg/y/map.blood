@@ -21,7 +21,7 @@ priv fn set_value(mut doc: y.Doc, parent: u64, key: str, move value: y.Value) fa
     check_content(value)?
     place_entry(mut doc, parent, key, match move value {
         .Binary(bytes) => .Binary(bytes),
-        other => .Any([other]),
+        other => .Any(values_of([other])),
     })
 }
 

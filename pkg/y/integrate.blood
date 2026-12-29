@@ -223,8 +223,7 @@ priv fn split_item(mut store: Store, key: std.SlotMap.Key<Item>, at: u64) -> (st
     let tail: Content = .Deleted
     match move content {
         .Any(values) => {
-            tail = .Any(values.slice(at, values.len()))
-            values.truncate(at)
+            tail = .Any(split_values(mut values, at))
             items[place].content = .Any(move values)
         }
         .String(units) => {
