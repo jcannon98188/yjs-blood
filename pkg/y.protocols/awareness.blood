@@ -240,7 +240,7 @@ priv fn replace_local(mut a: y.protocols.Awareness, move state: Option<y.Value>)
                 store(mut a, client, value)
             } else {
                 change.updated.push(client)
-                if !same_state(a, client, value) {
+                if !same_state(a, client, value, false) {
                     change.changed.push(client)
                 }
                 store(mut a, client, value)
@@ -282,10 +282,11 @@ priv fn drop_state(mut a: y.protocols.Awareness, client: u64) -> bool {
     true
 }
 
-/// Whether `value` is the state `client` has, as lib0's `equalityDeep` judges it.
-priv fn same_state(a: y.protocols.Awareness, client: u64, value: y.Value) -> bool {
+/// Whether `value` is the state `client` has, as lib0's `equalityDeep` judges it. That is not
+/// symmetric, and Yjs puts the new state first for a peer's update and the held one first otherwise.
+priv fn same_state(a: y.protocols.Awareness, client: u64, value: y.Value, value_first: bool) -> bool {
     let .Some(held) = a.states.get_view(client) else { return false }
-    deep_equal(held.value, value)
+    if value_first { deep_equal(value, held.value) } else { deep_equal(held.value, value) }
 }
 
 /// lib0's `equalityDeep`. NaN is unequal to itself, and an object is compared key by key from the
@@ -370,7 +371,7 @@ pub fn Awareness.apply_update(
         if !(current < clock || (current == clock && removal && a.states.contains(client))) {
             continue
         }
-        let changed = !removal && !same_state(a, client, entry.state)
+        let changed = !removal && !same_state(a, client, entry.state, true)
         if !removal {
             store(mut a, client, entry.state.clone())
         } else if client == a.client_id && a.local_state().is_some() {
