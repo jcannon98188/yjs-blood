@@ -249,6 +249,9 @@ priv fn missing_client(store: Store, ref: StructRef) -> Option<u64> {
     if ref.right_origin is .Some(id) && id.client != ref.id.client && id.clock >= state(store, id.client) {
         return .Some(id.client)
     }
+    if ref.parent_id is .Some(id) && id.client != ref.id.client && id.clock >= state(store, id.client) {
+        return .Some(id.client)
+    }
     .None
 }
 
@@ -262,6 +265,17 @@ priv fn integrate_ref(mut doc: y.Doc, move ref: StructRef) fails { lib0.Malforme
     }
     if ref.right_origin is .Some(id) && id.clock >= state(doc.store, id.client) {
         fail lib0.Malformed {}
+    }
+    // Nor inside them, which also keeps types from holding one another in a ring.
+    if ref.parent_id is .Some(id) && id.clock >= state(doc.store, id.client) {
+        fail lib0.Malformed {}
+    }
+    if ref.content is .Gc {
+        let offset = state(doc.store, client) - ref.id.clock
+        if offset < ref.len {
+            integrate_gc(mut doc.store, Id { client, clock: ref.id.clock + offset }, ref.len - offset)
+        }
+        return
     }
     let left: Option<std.SlotMap.Key<Item>> = .None
     let origin: Option<Id> = .None
@@ -288,6 +302,11 @@ priv fn integrate_ref(mut doc: y.Doc, move ref: StructRef) fails { lib0.Malforme
     }
     let parent: u64 = 0
     let sub: Option<str> = .None
+    // Beside a `GC` struct, or in a collected type, there is nowhere left to put it.
+    if is_gc(doc.store, left) || is_gc(doc.store, right) {
+        integrate_gc(mut doc.store, Id { client, clock }, ref.len - offset)
+        return
+    }
     if neighbour is .Some(key) {
         parent = item(doc.store, key).parent
         sub = item(doc.store, key).sub.clone()
@@ -298,8 +317,20 @@ priv fn integrate_ref(mut doc: y.Doc, move ref: StructRef) fails { lib0.Malforme
             }
         }
     } else {
-        let .Some(name) = ref.parent else { fail lib0.Malformed {} }
-        parent = root_index(mut doc.store, name)
+        if ref.parent_id is .Some(id) {
+            // Any unit of the struct that holds the type names it, as in Yjs.
+            let holder = item(doc.store, struct_at(doc.store, id))
+            match holder.content {
+                .Type(index) => parent = index,
+                _ => {
+                    integrate_gc(mut doc.store, Id { client, clock }, ref.len - offset)
+                    return
+                }
+            }
+        } else {
+            let .Some(name) = ref.parent else { fail lib0.Malformed {} }
+            parent = root_index(mut doc.store, name)
+        }
         sub = ref.sub.clone()
         if left is .Some(o) && (item(doc.store, o).parent != parent || item(doc.store, o).sub != sub) {
             fail lib0.Malformed {}
@@ -314,6 +345,9 @@ priv fn integrate_ref(mut doc: y.Doc, move ref: StructRef) fails { lib0.Malforme
             other => content = move other,
         }
     }
+    if ref.holds is .Some(kind) {
+        content = .Type(add_type(mut doc.store, "", kind, .Some(Id { client, clock })))
+    }
     integrate(mut doc.store, mut doc.current.deleted, NewItem {
         id: Id { client, clock },
         len: ref.len - offset,
@@ -327,11 +361,18 @@ priv fn integrate_ref(mut doc: y.Doc, move ref: StructRef) fails { lib0.Malforme
     })
 }
 
+priv fn is_gc(store: Store, key: Option<std.SlotMap.Key<Item>>) -> bool {
+    match key {
+        .Some(k) => item(store, k).content is .Gc,
+        .None => false,
+    }
+}
+
 /// The struct that starts at `id`, cutting one in two if need be.
 priv fn clean_start(mut doc: y.Doc, id: Id) -> std.SlotMap.Key<Item> {
     let key = struct_at(doc.store, id)
     let start = item(doc.store, key).id.clock
-    if start < id.clock {
+    if start < id.clock && !(item(doc.store, key).content is .Gc) {
         return split(mut doc, key, id.clock - start)
     }
     key
@@ -342,7 +383,7 @@ priv fn clean_end(mut doc: y.Doc, id: Id) -> std.SlotMap.Key<Item> {
     let key = struct_at(doc.store, id)
     let found = item(doc.store, key)
     let start = found.id.clock
-    if id.clock != start + found.len - 1 {
+    if id.clock != start + found.len - 1 && !(found.content is .Gc) {
         let _right = split(mut doc, key, id.clock - start + 1)
     }
     key

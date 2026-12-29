@@ -14,6 +14,7 @@ struct UpdateEncoder {
     info: lib0.RleEncoder
     string: lib0.StringEncoder
     parent_info: lib0.RleEncoder
+    type_ref: lib0.UintOptRleEncoder
     len: lib0.UintOptRleEncoder
     /// v2 writes a delete set's clocks as differences.
     ds_clock: u64
@@ -29,6 +30,7 @@ priv fn update_encoder(v2: bool) -> UpdateEncoder {
         info: lib0.RleEncoder.new(),
         string: lib0.StringEncoder.new(),
         parent_info: lib0.RleEncoder.new(),
+        type_ref: lib0.UintOptRleEncoder.new(),
         len: lib0.UintOptRleEncoder.new(),
         ds_clock: 0,
     }
@@ -87,6 +89,30 @@ fn UpdateEncoder.write_root_parent(mut e: UpdateEncoder, name: str) {
         e.rest.write_var_uint(1)
     }
     e.write_string(name)
+}
+
+/// The parent is a nested type, named by the ID of the item that holds it.
+fn UpdateEncoder.write_nested_parent(mut e: UpdateEncoder, id: Id) {
+    if e.v2 {
+        e.parent_info.write(0)
+    } else {
+        e.rest.write_var_uint(0)
+    }
+    e.write_left_id(id)
+}
+
+fn UpdateEncoder.write_type(mut e: UpdateEncoder, kind: TypeKind) {
+    let type_ref = match kind {
+        .Array => ARRAY_TYPE,
+        .Map => MAP_TYPE,
+        .Text => TEXT_TYPE,
+        .Unfetched => assert false,
+    }
+    if e.v2 {
+        e.type_ref.write(type_ref)
+    } else {
+        e.rest.write_var_uint(type_ref)
+    }
 }
 
 fn UpdateEncoder.write_string(mut e: UpdateEncoder, s: str) {
@@ -162,8 +188,8 @@ fn UpdateEncoder.into_bytes(move e: UpdateEncoder) -> Vec<u8> {
     out.write_var_bytes(string.view_of())
     let parent_info = std.mem.replace(mut all.parent_info, lib0.RleEncoder.new()).into_bytes()
     out.write_var_bytes(parent_info.view_of())
-    // Type refs: nested types are not held yet.
-    out.write_var_uint(0)
+    let type_ref = std.mem.replace(mut all.type_ref, lib0.UintOptRleEncoder.new()).into_bytes()
+    out.write_var_bytes(type_ref.view_of())
     let len = std.mem.replace(mut all.len, lib0.UintOptRleEncoder.new()).into_bytes()
     out.write_var_bytes(len.view_of())
     for byte in rest {
@@ -181,6 +207,7 @@ struct UpdateDecoder {
     info: lib0.RleDecoder
     string: lib0.StringDecoder
     parent_info: lib0.RleDecoder
+    type_ref: lib0.UintOptRleDecoder
     len: lib0.UintOptRleDecoder
     ds_clock: u64
 }
@@ -195,6 +222,7 @@ priv fn decoder_v1() -> UpdateDecoder fails { lib0.Malformed } {
         info: lib0.RleDecoder.new([]),
         string: lib0.StringDecoder.new(copy_of(empty[0..1]))?,
         parent_info: lib0.RleDecoder.new([]),
+        type_ref: lib0.UintOptRleDecoder.new([]),
         len: lib0.UintOptRleDecoder.new([]),
         ds_clock: 0,
     }
@@ -218,9 +246,9 @@ priv fn decoder_v2(mut r: std.bytes.Reader) -> UpdateDecoder fails { lib0.Malfor
     let info = lib0.RleDecoder.new(lib0.read_var_bytes(mut r)?)
     let string = lib0.StringDecoder.new(lib0.read_var_bytes(mut r)?)?
     let parent_info = lib0.RleDecoder.new(lib0.read_var_bytes(mut r)?)
-    let _type_refs = lib0.read_var_bytes(mut r)?
+    let type_ref = lib0.UintOptRleDecoder.new(lib0.read_var_bytes(mut r)?)
     let len = lib0.UintOptRleDecoder.new(lib0.read_var_bytes(mut r)?)
-    UpdateDecoder { v2: true, client, left_clock, right_clock, info, string, parent_info, len, ds_clock: 0 }
+    UpdateDecoder { v2: true, client, left_clock, right_clock, info, string, parent_info, type_ref, len, ds_clock: 0 }
 }
 
 fn UpdateDecoder.read_client(mut d: UpdateDecoder, mut r: std.bytes.Reader) -> u64 fails { lib0.Malformed } {
@@ -246,6 +274,10 @@ fn UpdateDecoder.read_right_id(mut d: UpdateDecoder, mut r: std.bytes.Reader) ->
 /// Whether the parent is a root, whose name follows.
 fn UpdateDecoder.read_parent_info(mut d: UpdateDecoder, mut r: std.bytes.Reader) -> bool fails { lib0.Malformed } {
     if d.v2 { d.parent_info.read()? == 1 } else { lib0.read_var_uint(mut r)? == 1 }
+}
+
+fn UpdateDecoder.read_type_ref(mut d: UpdateDecoder, mut r: std.bytes.Reader) -> u64 fails { lib0.Malformed } {
+    if d.v2 { d.type_ref.read()? } else { lib0.read_var_uint(mut r)? }
 }
 
 fn UpdateDecoder.read_string(mut d: UpdateDecoder, mut r: std.bytes.Reader) -> str fails { lib0.Malformed } {

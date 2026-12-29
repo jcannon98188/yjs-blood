@@ -8,7 +8,14 @@ const SKIP_REF: u8 = 10
 const DELETED_REF: u8 = 1
 const BINARY_REF: u8 = 3
 const STRING_REF: u8 = 4
+const TYPE_REF: u8 = 7
 const ANY_REF: u8 = 8
+// A struct with no content at all: Yjs's `GC`.
+const GC_REF: u8 = 0
+// The type a `TYPE_REF` holds.
+const ARRAY_TYPE: u64 = 0
+const MAP_TYPE: u64 = 1
+const TEXT_TYPE: u64 = 2
 // The rest of the info byte.
 const HAS_ORIGIN: u8 = 0x80
 const HAS_RIGHT_ORIGIN: u8 = 0x40
@@ -70,6 +77,11 @@ priv fn UpdateEncoder.write_any_number(mut e: UpdateEncoder, x: f64) {
 /// Writes the item from unit `offset` on.
 priv fn write_item(mut e: UpdateEncoder, store: Store, key: std.SlotMap.Key<Item>, offset: u64) {
     let it = item(store, key)
+    if it.content is .Gc {
+        e.write_info(GC_REF)
+        e.write_len(it.len - offset)
+        return
+    }
     let origin: Option<Id> = if offset > 0 {
         .Some(Id { client: it.id.client, clock: it.id.clock + offset - 1 })
     } else {
@@ -78,12 +90,19 @@ priv fn write_item(mut e: UpdateEncoder, store: Store, key: std.SlotMap.Key<Item
     write_head(mut e, it.content, origin, it.right_origin, it.sub.is_some())
     // With a neighbour to copy them from, a reader needs neither the parent nor the key.
     if origin.is_none() && it.right_origin.is_none() {
-        e.write_root_parent(store.types[it.parent].name)
+        match store.types[it.parent].item {
+            .Some(id) => e.write_nested_parent(id),
+            .None => e.write_root_parent(store.types[it.parent].name),
+        }
         if it.sub is .Some(sub) {
             e.write_string(sub)
         }
     }
-    write_content(mut e, it.content, it.len, offset)
+    let holds: Option<TypeKind> = match it.content {
+        .Type(index) => .Some(store.types[index].kind),
+        _ => .None,
+    }
+    write_content(mut e, it.content, holds, it.len, offset)
 }
 
 /// Writes a struct as an update held it.
@@ -93,16 +112,26 @@ priv fn write_ref(mut e: UpdateEncoder, ref: StructRef) {
         e.rest.write_var_uint(ref.len)
         return
     }
+    if ref.content is .Gc {
+        e.write_info(GC_REF)
+        e.write_len(ref.len)
+        return
+    }
     write_head(mut e, ref.content, ref.origin, ref.right_origin, ref.sub.is_some())
     if ref.origin.is_none() && ref.right_origin.is_none() {
         // A struct with neither was read with a parent.
-        let .Some(parent) = ref.parent else { assert false }
-        e.write_root_parent(parent)
+        match ref.parent_id {
+            .Some(id) => e.write_nested_parent(id),
+            .None => {
+                let .Some(parent) = ref.parent else { assert false }
+                e.write_root_parent(parent)
+            }
+        }
         if ref.sub is .Some(sub) {
             e.write_string(sub)
         }
     }
-    write_content(mut e, ref.content, ref.len, 0)
+    write_content(mut e, ref.content, ref.holds, ref.len, 0)
 }
 
 /// The info byte and the two origins.
@@ -118,6 +147,8 @@ priv fn write_head(
         .Binary(_) => BINARY_REF,
         .String(_) => STRING_REF,
         .Deleted => DELETED_REF,
+        .Type(_) => TYPE_REF,
+        .Gc => assert false,
     }
     let info = kind
         | (if origin.is_some() { HAS_ORIGIN } else { 0 })
@@ -132,8 +163,8 @@ priv fn write_head(
     }
 }
 
-/// The content of a struct of `len` units, from unit `offset` on.
-priv fn write_content(mut e: UpdateEncoder, content: Content, len: u64, offset: u64) {
+/// The content of a struct of `len` units, from unit `offset` on. `holds` is the kind of a `.Type`.
+priv fn write_content(mut e: UpdateEncoder, content: Content, holds: Option<TypeKind>, len: u64, offset: u64) {
     match content {
         .Any(values) => {
             e.write_len(values.len() - offset)
@@ -146,6 +177,11 @@ priv fn write_content(mut e: UpdateEncoder, content: Content, len: u64, offset: 
         // An offset inside a surrogate pair writes U+FFFD and leaves the document as it is.
         .String(units) => e.write_string(str_of(units.view_of()[offset..units.len()])),
         .Deleted => e.write_len(len - offset),
+        .Type(_) => {
+            let .Some(kind) = holds else { assert false }
+            e.write_type(kind)
+        }
+        .Gc => assert false,
     }
 }
 

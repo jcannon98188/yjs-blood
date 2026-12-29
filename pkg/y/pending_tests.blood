@@ -136,3 +136,22 @@ test "pending text is held, sent on and cut inside a surrogate pair as Yjs does"
     assert doc.text("t")?.to_str(doc) == "zx😀yé"
     assert full(doc)?.view_of() == [1, 1, 7, 0, 4, 1, 1, 116, 9, 122, 120, 240, 159, 152, 128, 121, 195, 169, 0]
 }
+
+// Client 5 puts an array into the map that is client 1's unit 0, which is not here yet.
+test "a pending struct keeps its nested parent and the kind of the type it holds" {
+    let doc = Doc.new(8, 0)
+    let early: [u8; 12] = [1, 1, 5, 0, 39, 0, 1, 0, 1, 107, 0, 0]
+    assert applied(mut doc, early[0..12])?.len() == 0
+    assert full(doc)?.view_of() == early[0..12]
+    let _ = applied(mut doc, [1, 1, 1, 0, 7, 1, 1, 97, 1, 0])?
+    assert full(doc)?.view_of() == [2, 1, 5, 0, 39, 0, 1, 0, 1, 107, 0, 1, 1, 0, 7, 1, 1, 97, 1, 0]
+    assert doc.store.pending_structs.is_none()
+}
+
+// Client 5's second and third units, both collected, while its first is missing.
+test "neighbouring GC structs that are pending are joined, as Yjs joins them" {
+    let doc = Doc.new(8, 0)
+    assert applied(mut doc, [1, 1, 5, 1, 0, 1, 0])?.len() == 0
+    assert applied(mut doc, [1, 1, 5, 2, 0, 1, 0])?.len() == 0
+    assert full(doc)?.view_of() == [1, 1, 5, 1, 0, 2, 0]
+}

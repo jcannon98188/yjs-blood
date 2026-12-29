@@ -14,27 +14,36 @@ pub fn Doc.map(mut doc: y.Doc, name: str) -> y.Map fails { y.TypeMismatch } {
 }
 
 pub fn Map.set(m: y.Map, mut tx: y.Txn, key: str, move value: y.Value) fails { y.ValueError } {
+    set_value(mut tx.doc, m.index, key, move value)?
+}
+
+priv fn set_value(mut doc: y.Doc, parent: u64, key: str, move value: y.Value) fails { y.ValueError } {
     check_content(value)?
-    let left = tx.doc.store.types[m.index].map.get_cloned(key)
+    place_entry(mut doc, parent, key, match move value {
+        .Binary(bytes) => .Binary(bytes),
+        other => .Any([other]),
+    })
+}
+
+/// Writes a map entry of one unit, after the one now under `key`.
+priv fn place_entry(mut doc: y.Doc, parent: u64, key: str, move content: Content) {
+    let left = doc.store.types[parent].map.get_cloned(key)
     let origin: Option<Id> = match left {
-        .Some(k) => .Some(last_id(item(tx.doc.store, k))),
+        .Some(k) => .Some(last_id(item(doc.store, k))),
         .None => .None,
     }
-    let client = tx.doc.client_id
-    let id = Id { client, clock: state(tx.doc.store, client) }
-    integrate(mut tx.doc.store, mut tx.doc.current.deleted, NewItem {
+    let client = doc.client_id
+    let id = Id { client, clock: state(doc.store, client) }
+    integrate(mut doc.store, mut doc.current.deleted, NewItem {
         id,
         len: 1,
         origin,
         right_origin: .None,
         left,
         right: .None,
-        parent: m.index,
+        parent,
         sub: .Some(key.clone()),
-        content: match move value {
-            .Binary(bytes) => .Binary(bytes),
-            other => .Any([other]),
-        },
+        content: move content,
     })
 }
 

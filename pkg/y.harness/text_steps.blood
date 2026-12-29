@@ -27,16 +27,16 @@ priv fn read_text_operation(mut r: std.bytes.Reader, op: u8) -> TextOperation fa
     }
 }
 
-priv fn apply_text(mut tx: y.Txn, operation: TextOperation) fails { ScriptFailed } {
+priv fn apply_text(mut tx: y.Txn, operation: TextOperation, target: Option<y.Shared>) fails { ScriptFailed } {
     match operation {
         .Insert { text, index, string } => {
-            let handle = text_in(mut tx, text)?
+            let handle = text_in(mut tx, text, target)?
             handle.insert(mut tx, index, string) catch {
                 y.LengthExceeded {} => fail ScriptFailed {}
             }
         }
         .Delete { text, index, length } => {
-            let handle = text_in(mut tx, text)?
+            let handle = text_in(mut tx, text, target)?
             handle.delete(mut tx, index, length) catch {
                 y.LengthExceeded {} => fail ScriptFailed {}
             }
@@ -44,7 +44,11 @@ priv fn apply_text(mut tx: y.Txn, operation: TextOperation) fails { ScriptFailed
     }
 }
 
-priv fn text_in(mut tx: y.Txn, name: str) -> y.Text fails { ScriptFailed } {
+priv fn text_in(mut tx: y.Txn, name: str, target: Option<y.Shared>) -> y.Text fails { ScriptFailed } {
+    if target is .Some(shared) {
+        let .Text(text) = shared else { fail ScriptFailed {} }
+        return text
+    }
     tx.text(name) catch {
         y.TypeMismatch {} => fail ScriptFailed {}
     }

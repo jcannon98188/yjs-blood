@@ -15,8 +15,12 @@ struct StructRef {
     right_origin: Option<Id>
     /// The root that holds it. Only a struct with neither origin says.
     parent: Option<str>
+    /// The unit that holds the nested type that holds it, said in the same case.
+    parent_id: Option<Id>
     sub: Option<str>
     content: Content
+    /// The kind of the type a `.Type` content holds. The type is made when the struct goes in.
+    holds: Option<TypeKind>
     /// A Skip struct: a gap in its client's structs, which says nothing about them.
     skip: bool
 }
@@ -80,23 +84,42 @@ priv fn read_struct(mut d: UpdateDecoder, mut r: std.bytes.Reader, id: Id) -> St
         }
         return gap(id, len)
     }
+    let kind = info & 0x1f
+    if kind == GC_REF {
+        // Nothing but a length, whatever the other bits say.
+        let len = d.read_len(mut r)?
+        checked_end(id.clock, len)?
+        return StructRef {
+            id,
+            len,
+            origin: .None,
+            right_origin: .None,
+            parent: .None,
+            parent_id: .None,
+            sub: .None,
+            content: .Gc,
+            holds: .None,
+            skip: false,
+        }
+    }
     let origin: Option<Id> = if info & HAS_ORIGIN != 0 { .Some(d.read_left_id(mut r)?) } else { .None }
     let right_origin: Option<Id> = if info & HAS_RIGHT_ORIGIN != 0 { .Some(d.read_right_id(mut r)?) } else { .None }
     let parent: Option<str> = .None
+    let parent_id: Option<Id> = .None
     let sub: Option<str> = .None
     if origin.is_none() && right_origin.is_none() {
-        // A nested type as parent is not held yet.
-        if !d.read_parent_info(mut r)? {
-            fail lib0.Malformed {}
+        if d.read_parent_info(mut r)? {
+            parent = .Some(d.read_string(mut r)?)
+        } else {
+            parent_id = .Some(d.read_left_id(mut r)?)
         }
-        parent = .Some(d.read_string(mut r)?)
         if info & HAS_SUB != 0 {
             sub = .Some(d.read_string(mut r)?)
         }
     }
-    let kind = info & 0x1f
     let len: u64 = 1
     let content: Content = .Deleted
+    let holds: Option<TypeKind> = .None
     if kind == DELETED_REF {
         len = d.read_len(mut r)?
     } else if kind == BINARY_REF {
@@ -112,11 +135,24 @@ priv fn read_struct(mut d: UpdateDecoder, mut r: std.bytes.Reader, id: Id) -> St
             values.push(read_any(mut r)?)
         }
         content = .Any(move values)
+    } else if kind == TYPE_REF {
+        let type_ref = d.read_type_ref(mut r)?
+        holds = if type_ref == ARRAY_TYPE {
+            .Some(.Array)
+        } else if type_ref == MAP_TYPE {
+            .Some(.Map)
+        } else if type_ref == TEXT_TYPE {
+            .Some(.Text)
+        } else {
+            // The XML types are not held yet.
+            fail lib0.Malformed {}
+        }
+        content = .Type(0)
     } else {
         fail lib0.Malformed {}
     }
     checked_end(id.clock, len)?
-    StructRef { id, len, origin, right_origin, parent, sub, content, skip: false }
+    StructRef { id, len, origin, right_origin, parent, parent_id, sub, content, holds, skip: false }
 }
 
 /// A struct of no units fails, and so does one that would end past the largest clock. Both are at

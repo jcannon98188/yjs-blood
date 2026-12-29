@@ -18,6 +18,26 @@ export type Value =
  */
 export type Pick = { at: number; count: number; over: boolean }
 
+export type TypeKind = 'array' | 'map' | 'text'
+
+/**
+ * A shared type: a root, then the index or key of each type on the way down. The generator leaves
+ * `path` open as `picks`; running the script on Yjs turns each into one that leads to a type.
+ */
+export type Place = { kind: TypeKind; root: string; path?: (number | string)[]; picks?: number[] }
+
+/** A type to copy. `doc` is the document that holds it, if not the one being written. */
+export type Source = Place & { doc?: number }
+
+/** Shared types written into an array or a map. */
+export type NestedOperation =
+  | { op: 'insertType'; array: string; index?: number; type: TypeKind; pick?: Pick }
+  | { op: 'pushType'; array: string; type: TypeKind }
+  | { op: 'setType'; map: string; key: string; type: TypeKind }
+  | { op: 'insertCopy'; array: string; index?: number; from: Source; pick?: Pick }
+  | { op: 'pushCopy'; array: string; from: Source }
+  | { op: 'setCopy'; map: string; key: string; from: Source }
+
 /** `array` is the name of a root array. */
 export type ArrayOperation =
   | { op: 'insert'; array: string; index?: number; values: Value[]; pick?: Pick }
@@ -34,6 +54,12 @@ export type TextOperation =
 export type Operation =
   | ArrayOperation
   | TextOperation
+  | NestedOperation
+  /**
+   * `inner` on the type at `at`, whose root name it then ignores. The generator offers `choices`,
+   * and running the script on Yjs takes the one for the kind of type it finds.
+   */
+  | { op: 'within'; at: Place; inner?: Operation; choices?: Record<TypeKind, Operation> }
   | { op: 'set'; map: string; key: string; value: Value }
   | { op: 'delete'; map: string; key: string }
   | { op: 'clear'; map: string }
@@ -111,6 +137,8 @@ export type Step =
   | { op: 'arraySlice'; doc: number; array: string; start: number; end: number }
   | { op: 'arrayToVec'; doc: number; array: string }
   | { op: 'arrayToValue'; doc: number; array: string }
+  /** The kind of the type at a place, as 0 array, 1 map or 2 text, and its value. */
+  | { op: 'nestedRead'; doc: number; at: Place }
   | { op: 'textLen'; doc: number; text: string }
   | { op: 'textToString'; doc: number; text: string }
   /** The UTF-8 bytes before a UTF-16 position, or undefined where there is no such place. */

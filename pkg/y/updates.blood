@@ -97,7 +97,7 @@ priv fn slice_struct(move ref: StructRef, diff: u64) -> StructRef {
     let cut = ref
     cut.id.clock += diff
     cut.len -= diff
-    if !cut.skip {
+    if !cut.skip && !(cut.content is .Gc) {
         cut.origin = .Some(Id { client: cut.id.client, clock: cut.id.clock - 1 })
         let content = std.mem.replace(mut cut.content, .Deleted)
         match move content {
@@ -149,9 +149,7 @@ priv fn source_order(a: Source, b: Source) -> std.Ordering {
 }
 
 /// One update that holds what all of `updates` hold. Where they leave a gap in a client's structs,
-/// it has a Skip.
-///
-/// Yjs also joins neighbouring GC structs here, which the port does not read yet.
+/// it has a Skip. Neighbouring GC structs are joined where they overlap or meet between sources.
 priv fn merge_updates(move updates: Vec<Update>) -> Update {
     updates.reverse()
     let sources: Vec<Source> = []
@@ -227,8 +225,13 @@ priv fn merge_updates(move updates: Vec<Update>) -> Update {
                             take = slice_struct(move take, overlap)
                         }
                     }
-                    merged.push(move last)
-                    held = .Some(move take)
+                    if last.content is .Gc && take.content is .Gc {
+                        last.len += take.len
+                        held = .Some(move last)
+                    } else {
+                        merged.push(move last)
+                        held = .Some(move take)
+                    }
                 }
             }
         }
@@ -257,7 +260,18 @@ priv fn merge_updates(move updates: Vec<Update>) -> Update {
 
 /// A Skip struct.
 priv fn gap(id: Id, len: u64) -> StructRef {
-    StructRef { id, len, skip: true, origin: .None, right_origin: .None, parent: .None, sub: .None, content: .Deleted }
+    StructRef {
+        id,
+        len,
+        skip: true,
+        origin: .None,
+        right_origin: .None,
+        parent: .None,
+        parent_id: .None,
+        sub: .None,
+        content: .Deleted,
+        holds: .None,
+    }
 }
 
 /// What of `update` a peer at `state` lacks, with all of its delete set.

@@ -1,0 +1,290 @@
+// The steps that write and read shared types inside shared types. Their opcodes start at 48.
+//
+// operation = WITHIN place, operation           an array, map or text operation on the type at `place`,
+//                                               whose own root name is then not used
+//           | INSERT_TYPE array:string, index:u64, kind:u8
+//           | PUSH_TYPE array:string, kind:u8
+//           | SET_TYPE map:string, key:string, kind:u8
+//           | INSERT_COPY array:string, index:u64, source
+//           | PUSH_COPY array:string, source
+//           | SET_COPY map:string, key:string, source
+// kind      = 0 array | 1 map | 2 text
+// place     = root:kind, name:string, count:u32, segment*
+// segment   = 0, index:u64 | 1, key:string
+// source    = doc:u32, place
+namespace y.harness
+
+const WITHIN: u8 = 48
+const INSERT_TYPE: u8 = 49
+const PUSH_TYPE: u8 = 50
+const SET_TYPE: u8 = 51
+const INSERT_COPY: u8 = 52
+const PUSH_COPY: u8 = 53
+const SET_COPY: u8 = 54
+
+const ARRAY_KIND: u8 = 0
+const MAP_KIND: u8 = 1
+const TEXT_KIND: u8 = 2
+
+enum Segment {
+    Index(u64)
+    Key(str)
+}
+
+/// A root and the way down from it.
+struct Place {
+    kind: u8
+    name: str
+    path: Vec<Segment>
+}
+
+/// A type to copy, in the document that holds it.
+struct Source {
+    doc: u64
+    place: Place
+}
+
+enum NestedOperation {
+    InsertType { array: str, index: u64, kind: u8 }
+    PushType { array: str, kind: u8 }
+    SetType { map: str, key: str, kind: u8 }
+    InsertCopy { array: str, index: u64, source: Source }
+    PushCopy { array: str, source: Source }
+    SetCopy { map: str, key: str, source: Source }
+}
+
+priv fn read_kind(mut r: std.bytes.Reader) -> u8 fails { BadRequest } {
+    let kind = read_u8(mut r)?
+    if kind > TEXT_KIND {
+        fail BadRequest {}
+    }
+    kind
+}
+
+priv fn read_place(mut r: std.bytes.Reader) -> Place fails { BadRequest } {
+    let kind = read_kind(mut r)?
+    let name = read_str(mut r)?
+    let count = read_u32(mut r)?
+    let path: Vec<Segment> = []
+    for _ in 0..count {
+        let tag = read_u8(mut r)?
+        if tag == 0 {
+            path.push(.Index(read_u64(mut r)?))
+        } else if tag == 1 {
+            path.push(.Key(read_str(mut r)?))
+        } else {
+            fail BadRequest {}
+        }
+    }
+    Place { kind, name, path }
+}
+
+priv fn read_source(mut r: std.bytes.Reader) -> Source fails { BadRequest } {
+    let doc = read_u32(mut r)?.to_u64()
+    Source { doc, place: read_place(mut r)? }
+}
+
+priv fn read_nested_operation(mut r: std.bytes.Reader, op: u8) -> NestedOperation fails { BadRequest } {
+    if op == INSERT_TYPE {
+        let array = read_str(mut r)?
+        let index = read_u64(mut r)?
+        .InsertType { array, index, kind: read_kind(mut r)? }
+    } else if op == PUSH_TYPE {
+        let array = read_str(mut r)?
+        .PushType { array, kind: read_kind(mut r)? }
+    } else if op == SET_TYPE {
+        let map = read_str(mut r)?
+        let key = read_str(mut r)?
+        .SetType { map, key, kind: read_kind(mut r)? }
+    } else if op == INSERT_COPY {
+        let array = read_str(mut r)?
+        let index = read_u64(mut r)?
+        .InsertCopy { array, index, source: read_source(mut r)? }
+    } else if op == PUSH_COPY {
+        let array = read_str(mut r)?
+        .PushCopy { array, source: read_source(mut r)? }
+    } else if op == SET_COPY {
+        let map = read_str(mut r)?
+        let key = read_str(mut r)?
+        .SetCopy { map, key, source: read_source(mut r)? }
+    } else {
+        fail BadRequest {}
+    }
+}
+
+/// Follows a path down from a type.
+priv fn walk(doc: y.Doc, root: y.Shared, path: Vec<Segment>) -> y.Shared fails { ScriptFailed } {
+    let at = root
+    for segment in path {
+        let next: Option<y.Shared> = match at {
+            .Array(a) => match segment {
+                .Index(i) => a.get_shared(doc, i),
+                .Key(_) => .None,
+            },
+            .Map(m) => match segment {
+                .Key(key) => m.get_shared(doc, key),
+                .Index(_) => .None,
+            },
+            .Text(_) => .None,
+        }
+        let .Some(found) = next else { fail ScriptFailed {} }
+        at = found
+    }
+    at
+}
+
+/// The type at a place in the open transaction's document.
+priv fn place_in(mut tx: y.Txn, place: Place) -> y.Shared fails { ScriptFailed } {
+    let root: y.Shared = if place.kind == ARRAY_KIND {
+        .Array(array_in(mut tx, place.name, .None)?)
+    } else if place.kind == MAP_KIND {
+        .Map(map_in(mut tx, place.name, .None)?)
+    } else {
+        .Text(text_in(mut tx, place.name, .None)?)
+    }
+    walk(tx.doc(), root, place.path)?
+}
+
+/// The type at a place in another document.
+priv fn place_of(mut doc: y.Doc, place: Place) -> y.Shared fails { ScriptFailed } {
+    let root: y.Shared = if place.kind == ARRAY_KIND {
+        match try doc.array(place.name) {
+            .Ok(a) => .Array(a),
+            .Err(_) => fail ScriptFailed {},
+        }
+    } else if place.kind == MAP_KIND {
+        match try doc.map(place.name) {
+            .Ok(m) => .Map(m),
+            .Err(_) => fail ScriptFailed {},
+        }
+    } else {
+        match try doc.text(place.name) {
+            .Ok(t) => .Text(t),
+            .Err(_) => fail ScriptFailed {},
+        }
+    }
+    walk(doc, root, place.path)?
+}
+
+/// `current` is the index of the open transaction's document, whose place in `docs` is empty.
+priv fn apply_nested_operation(
+    mut tx: y.Txn,
+    operation: NestedOperation,
+    target: Option<y.Shared>,
+    mut docs: Vec<y.Doc>,
+    current: u64,
+) fails { ScriptFailed } {
+    match operation {
+        .InsertType { array, index, kind } => {
+            let handle = array_in(mut tx, array, target)?
+            let written: Option<()> = try {
+                if kind == ARRAY_KIND {
+                    let _new = handle.insert_array(mut tx, index)?
+                } else if kind == MAP_KIND {
+                    let _new = handle.insert_map(mut tx, index)?
+                } else {
+                    let _new = handle.insert_text(mut tx, index)?
+                }
+            }
+            if written.is_none() {
+                fail ScriptFailed {}
+            }
+        }
+        .PushType { array, kind } => {
+            let handle = array_in(mut tx, array, target)?
+            if kind == ARRAY_KIND {
+                let _new = handle.push_array(mut tx)
+            } else if kind == MAP_KIND {
+                let _new = handle.push_map(mut tx)
+            } else {
+                let _new = handle.push_text(mut tx)
+            }
+        }
+        .SetType { map, key, kind } => {
+            let handle = map_in(mut tx, map, target)?
+            if kind == ARRAY_KIND {
+                let _new = handle.set_array(mut tx, key)
+            } else if kind == MAP_KIND {
+                let _new = handle.set_map(mut tx, key)
+            } else {
+                let _new = handle.set_text(mut tx, key)
+            }
+        }
+        .InsertCopy { array, index, source } => {
+            let handle = array_in(mut tx, array, target)?
+            if source.doc == current {
+                let from = place_in(mut tx, source.place)?
+                let written: Option<y.Shared> = try handle.insert_copy(mut tx, index, from)
+                if written.is_none() {
+                    fail ScriptFailed {}
+                }
+            } else {
+                if source.doc >= docs.len() {
+                    fail ScriptFailed {}
+                }
+                let from = place_of(mut docs[source.doc], source.place)?
+                let written: Option<y.Shared> = try handle.insert_copy_from(mut tx, index, docs[source.doc], from)
+                if written.is_none() {
+                    fail ScriptFailed {}
+                }
+            }
+        }
+        .PushCopy { array, source } => {
+            let handle = array_in(mut tx, array, target)?
+            if source.doc == current {
+                let from = place_in(mut tx, source.place)?
+                let written: Option<y.Shared> = try handle.push_copy(mut tx, from)
+                if written.is_none() {
+                    fail ScriptFailed {}
+                }
+            } else {
+                if source.doc >= docs.len() {
+                    fail ScriptFailed {}
+                }
+                let from = place_of(mut docs[source.doc], source.place)?
+                let written: Option<y.Shared> = try handle.push_copy_from(mut tx, docs[source.doc], from)
+                if written.is_none() {
+                    fail ScriptFailed {}
+                }
+            }
+        }
+        .SetCopy { map, key, source } => {
+            let handle = map_in(mut tx, map, target)?
+            if source.doc == current {
+                let from = place_in(mut tx, source.place)?
+                let written: Option<y.Shared> = try handle.set_copy(mut tx, key, from)
+                if written.is_none() {
+                    fail ScriptFailed {}
+                }
+            } else {
+                if source.doc >= docs.len() {
+                    fail ScriptFailed {}
+                }
+                let from = place_of(mut docs[source.doc], source.place)?
+                let written: Option<y.Shared> = try handle.set_copy_from(mut tx, key, docs[source.doc], from)
+                if written.is_none() {
+                    fail ScriptFailed {}
+                }
+            }
+        }
+    }
+}
+
+/// The kind of the type at a place and its value, as a two-element array.
+priv fn nested_read_step(mut r: std.bytes.Reader, mut doc: y.Doc, mut response: std.bytes.Bytes) fails { BadRequest } {
+    let place = read_place(mut r)?
+    let found: Option<y.Shared> = try place_of(mut doc, place)
+    let .Some(shared) = found else {
+        response.push_byte(ERROR)
+        return
+    }
+    let kind = match shared {
+        .Array(_) => ARRAY_KIND,
+        .Map(_) => MAP_KIND,
+        .Text(_) => TEXT_KIND,
+    }
+    match try shared.to_value(doc) {
+        .Ok(value) => push_value_result(mut response, .Array([.Number(kind.to_f64().to_bits()), value_wire(value)])),
+        .Err(_) => response.push_byte(ERROR),
+    }
+}

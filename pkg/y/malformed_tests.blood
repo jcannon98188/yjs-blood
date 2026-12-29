@@ -73,11 +73,23 @@ test "a pending struct that turns out wrong fails the update that reaches it" {
 }
 
 // Later tickets add these.
-test "collected structs and nested parents are refused" {
-    // A GC struct.
-    assert fresh([1, 1, 5, 0, 0, 1, 0]) == REFUSED
-    // A parent named by ID.
-    assert fresh([1, 1, 5, 0, 8, 0, 1, 0, 1, 126, 0]) == REFUSED
+test "XML types are refused" {
+    // An XML element in the root `a`.
+    assert fresh([1, 1, 5, 0, 7, 1, 1, 97, 3, 1, 112, 0]) == REFUSED
+}
+
+test "a GC struct of no units, or one that ends past the largest clock, is refused" {
+    assert fresh([1, 1, 5, 0, 0, 1, 0]) == APPLIED
+    assert fresh([1, 1, 5, 0, 0, 0, 0]) == REFUSED
+    assert fresh([1, 1, 5, 1, 0, 255, 255, 255, 255, 255, 255, 255, 15, 0]) == REFUSED
+}
+
+// It would let types hold one another in a ring. Yjs crashes on it.
+test "a struct whose parent is a later struct of its own client is refused" {
+    // Client 5's first struct, inside itself.
+    assert fresh([1, 1, 5, 0, 7, 0, 5, 0, 0, 0]) == REFUSED
+    // Its first, inside its second.
+    assert fresh([1, 2, 5, 0, 7, 0, 5, 1, 0, 7, 1, 1, 97, 0, 0]) == REFUSED
 }
 
 /// An update that sets `k` in `m` to `null` inside `depth` arrays.

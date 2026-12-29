@@ -35,6 +35,7 @@ const TEXT_LEN: u8 = 32 // doc:u32, text:string
 const TEXT_TO_STRING: u8 = 33 // doc:u32, text:string
 const TEXT_BYTE_OFFSET: u8 = 34 // doc:u32, text:string, index:u64
 const TEXT_UTF16_INDEX: u8 = 35 // doc:u32, text:string, byte:u64
+const NESTED_READ: u8 = 36 // doc:u32, place (see nested_steps.blood)
 
 // A result is a kind and its payload.
 const NOTHING: u8 = 0
@@ -105,7 +106,7 @@ priv fn step(
         assert false
     } else if op == TRANSACT {
         let doc = read_doc(mut r, docs)?
-        let outcome = transact_step(mut r, mut docs[doc], filters[doc])?
+        let outcome = transact_step(mut r, mut docs, doc, filters[doc])?
         record(mut peers, outcome)
         push_value_result(mut response, outcome)
     } else if op == DELIVER {
@@ -132,6 +133,9 @@ priv fn step(
         push_value_result(mut response, to_json_step(mut r)?)
     } else if op == PARSE_JSON {
         push_value_result(mut response, parse_json_step(mut r)?)
+    } else if op == NESTED_READ {
+        let doc = read_doc(mut r, docs)?
+        nested_read_step(mut r, mut docs[doc], mut response)?
     } else if op == ARRAY_GET {
         let doc = read_doc(mut r, docs)?
         array_get_step(mut r, mut docs[doc], mut response)?

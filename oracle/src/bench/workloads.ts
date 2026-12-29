@@ -1,8 +1,9 @@
 // The benchmark workloads. Each is a concrete script, so that Yjs and the port do the same thing.
-// B1.8 to B1.11, B2 and B3 are those of crdt-benchmarks (MIT, (c) Kevin Jahns), written again here,
-// with arrays of numbers where B2 writes text. Its other B1 and its B4 are about text.
+// B1 to B4 are those of crdt-benchmarks (MIT, (c) Kevin Jahns), written again here, with arrays of
+// numbers where B2.1, B2.2 and B2.4 write text. B4's trace is downloaded (see b4.ts).
 import type { Operation, Script, Step } from '../script.ts'
 import { runKeeping } from '../yjs.ts'
+import { EDITS, trace } from './b4.ts'
 
 export type Workload = {
   name: string
@@ -31,6 +32,27 @@ const each = (n: number, operation: (i: number) => Operation): Operation[][] =>
 const array = 'array'
 const map = 'map'
 
+const root = 'text'
+const textInsert = (index: number, string: string): Operation => ({ op: 'textInsert', text: root, index, string })
+const textDelete = (index: number, length: number): Operation => ({ op: 'textDelete', text: root, index, length })
+
+const letter = (i: number) => String.fromCharCode(97 + (i % 26))
+
+/** Two to ten letters. */
+const word = (below: (n: number) => number) => Array.from({ length: 2 + below(9) }, () => letter(below(26))).join('')
+
+/** N words, each at a random position, one a transaction. */
+function words(n: number, seed: number): Operation[][] {
+  const below = random(seed)
+  let length = 0
+  return each(n, () => {
+    const string = word(below)
+    const index = below(length + 1)
+    length += string.length
+    return textInsert(index, string)
+  })
+}
+
 const newDoc = (clientID: number): Step => ({ op: 'newDoc', clientID })
 
 /** A transaction of document `doc` for each list of operations. */
@@ -47,6 +69,78 @@ function updatesOf(clientID: number, transactions: Operation[][]): Uint8Array[] 
 
 /** Workloads on one document written here, each transaction an operation list. */
 const LOCAL: { name: string; what: string; n: number; transactions: (n: number) => Operation[][] }[] = [
+  {
+    name: 'B1.1 text append',
+    what: 'insert N characters at the end, one a transaction',
+    n: 10_000,
+    transactions: (n) => each(n, (i) => textInsert(i, letter(i))),
+  },
+  {
+    name: 'B1.2 text insert string',
+    what: 'insert a string of N characters in one call',
+    n: 100_000,
+    transactions: (n) => [[textInsert(0, Array.from({ length: n }, (_, i) => letter(i)).join(''))]],
+  },
+  {
+    name: 'B1.3 text prepend',
+    what: 'insert N characters at the start, one a transaction',
+    n: 10_000,
+    transactions: (n) => each(n, (i) => textInsert(0, letter(i))),
+  },
+  {
+    name: 'B1.4 text random insert',
+    what: 'insert N characters at random positions, one a transaction',
+    n: 10_000,
+    transactions: (n) => {
+      const below = random(3)
+      return each(n, (i) => textInsert(below(i + 1), letter(i)))
+    },
+  },
+  {
+    name: 'B1.5 text random words',
+    what: 'insert N words at random positions, one a transaction',
+    n: 10_000,
+    transactions: (n) => words(n, 4),
+  },
+  {
+    name: 'B1.6 text insert then delete',
+    what: 'insert a string of N characters, then delete it',
+    n: 100_000,
+    transactions: (n) => [[textInsert(0, Array.from({ length: n }, (_, i) => letter(i)).join(''))], [textDelete(0, n)]],
+  },
+  {
+    name: 'B1.7 text random insert and delete',
+    what: 'insert a word or delete a few characters N times at random positions',
+    n: 10_000,
+    transactions: (n) => {
+      const below = random(5)
+      let length = 0
+      return each(n, () => {
+        if (length > 0 && below(2) === 0) {
+          const index = below(length)
+          const count = Math.min(length - index, 1 + below(9))
+          length -= count
+          return textDelete(index, count)
+        }
+        const string = word(below)
+        const index = below(length + 1)
+        length += string.length
+        return textInsert(index, string)
+      })
+    },
+  },
+  {
+    name: 'B4 editing trace',
+    what: `the first N of the ${EDITS} keystrokes that wrote a paper, one a transaction; all of them at 4N`,
+    n: 65_000,
+    transactions: (n) =>
+      trace()
+        .edits.slice(0, n)
+        .map(([index, deleted, inserted]) => [
+          ...(deleted > 0 ? [textDelete(index, deleted)] : []),
+          ...(inserted ? [textInsert(index, inserted)] : []),
+        ]),
+  },
   {
     name: 'B1.8 array append',
     what: 'insert N numbers at the end, one a transaction',
@@ -188,6 +282,12 @@ export const WORKLOADS: Workload[] = [
     'two clients each insert N numbers at random positions, one a transaction, then exchange',
     5_000,
     (n, client) => scattered(n, client, false),
+  ),
+  concurrent(
+    'B2.3 concurrent random words',
+    'two clients each insert N words at random positions, one a transaction, then exchange',
+    5_000,
+    (n, client) => words(n, client),
   ),
   concurrent(
     'B2.4 concurrent insert and delete',

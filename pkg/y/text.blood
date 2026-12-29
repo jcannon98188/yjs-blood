@@ -61,7 +61,7 @@ pub fn Text.delete(t: y.Text, mut tx: y.Txn, index: u64, len: u64) fails { y.Len
         }
         let .Some(key) = next else { break }
         let it = item(tx.doc.store, key)
-        if it.deleted || !(it.content is .String(_)) {
+        if it.deleted || !(it.content is .String(_) || it.content is .Type(_)) {
             continue(it.right, rest)
         }
         let size = it.len

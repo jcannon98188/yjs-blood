@@ -1,7 +1,7 @@
 // The test protocol, little-endian. It has its own format and never goes through lib0.
 // `pkg/y.harness` is the other end and documents the layout.
 import { GC_FILTERS } from './script.ts'
-import type { Operation, Result, Script, Step, Value } from './script.ts'
+import type { Operation, Place, Result, Script, Step, TypeKind, Value } from './script.ts'
 
 const VERSION = 1
 const OP = {
@@ -31,6 +31,7 @@ const OP = {
   textToString: 33,
   textByteOffset: 34,
   textUtf16Index: 35,
+  nestedRead: 36,
   newAwareness: 64,
   awarenessSetTime: 65,
   awarenessTick: 66,
@@ -46,7 +47,8 @@ const OP = {
   syncRead: 82,
 } as const
 const MODIFICATION = { keep: 0, wrap: 1, null: 2, zero: 3, forget: 4 } as const
-const OPERATION = { set: 1, delete: 2, transact: 3, fail: 4, clear: 5, insert: 16, push: 17, unshift: 18, remove: 19, textInsert: 32, textDelete: 33 } as const
+const OPERATION = { set: 1, delete: 2, transact: 3, fail: 4, clear: 5, insert: 16, push: 17, unshift: 18, remove: 19, textInsert: 32, textDelete: 33, within: 48, insertType: 49, pushType: 50, setType: 51, insertCopy: 52, pushCopy: 53, setCopy: 54 } as const
+const TYPE_KIND: Record<TypeKind, number> = { array: 0, map: 1, text: 2 }
 const KIND = { nothing: 0, bytes: 1, value: 2, error: 3 } as const
 const TAG = {
   undefined: 0,
@@ -134,9 +136,26 @@ class Writer {
     this.u32(clients.length)
     for (const client of clients) this.u64(BigInt(client))
   }
+  place(place: Place) {
+    this.u8(TYPE_KIND[place.kind])
+    this.string(place.root)
+    const path = place.path ?? []
+    this.u32(path.length)
+    for (const segment of path) {
+      if (typeof segment === 'number') {
+        this.u8(0)
+        this.u64(BigInt(segment))
+      } else {
+        this.u8(1)
+        this.string(segment)
+      }
+    }
+  }
   operations(operations: Operation[]) {
     this.u32(operations.length)
-    for (const operation of operations) {
+    for (const operation of operations) this.operation(operation)
+  }
+  operation(operation: Operation) {
       this.u8(OPERATION[operation.op])
       switch (operation.op) {
         case 'set':
@@ -181,8 +200,43 @@ class Writer {
           this.position(operation.index)
           this.position(operation.length)
           break
+        case 'within':
+          this.place(operation.at)
+          // One still open belongs to an operation after a failure.
+          this.operation(operation.inner ?? { op: 'fail' })
+          break
+        case 'insertType':
+          this.string(operation.array)
+          this.position(operation.index)
+          this.u8(TYPE_KIND[operation.type])
+          break
+        case 'pushType':
+          this.string(operation.array)
+          this.u8(TYPE_KIND[operation.type])
+          break
+        case 'setType':
+          this.string(operation.map)
+          this.string(operation.key)
+          this.u8(TYPE_KIND[operation.type])
+          break
+        case 'insertCopy':
+          this.string(operation.array)
+          this.position(operation.index)
+          this.u32(operation.from.doc ?? 0)
+          this.place(operation.from)
+          break
+        case 'pushCopy':
+          this.string(operation.array)
+          this.u32(operation.from.doc ?? 0)
+          this.place(operation.from)
+          break
+        case 'setCopy':
+          this.string(operation.map)
+          this.string(operation.key)
+          this.u32(operation.from.doc ?? 0)
+          this.place(operation.from)
+          break
       }
-    }
   }
   step(step: Step) {
     // A document with options has an opcode of its own.
@@ -226,6 +280,10 @@ class Writer {
         break
       case 'parseJson':
         this.string(step.text)
+        break
+      case 'nestedRead':
+        this.u32(step.doc)
+        this.place(step.at)
         break
       case 'transact':
         this.u32(step.doc)

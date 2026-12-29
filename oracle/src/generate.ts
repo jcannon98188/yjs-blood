@@ -158,6 +158,61 @@ const texts: Family = {
   finalReads: ['t', 'u'].map((text): Step => ({ op: 'textToString', doc: 0, text })),
 }
 
+const type = fc.constantFrom('map' as const, 'array' as const, 'text' as const)
+const picks = fc.array(fc.nat(99), { maxLength: 3 })
+
+/** A type under one of the roots, or a root itself. */
+const place = fc.oneof(
+  { weight: 4, arbitrary: fc.record({ kind: fc.constant('array' as const), root: array, picks }) },
+  { weight: 3, arbitrary: fc.record({ kind: fc.constant('map' as const), root: map, picks }) },
+  { weight: 1, arbitrary: fc.record({ kind: fc.constant('text' as const), root: textRoot, picks }) },
+)
+/** A type to copy, from the document being written unless `doc` says otherwise. */
+const source = fc
+  .tuple(place, fc.option(fc.nat(4), { nil: undefined, freq: 3 }))
+  .map(([place, doc]) => (doc === undefined ? place : { ...place, doc }))
+
+const insertType = fc.record({ op: fc.constant('insertType' as const), array, type, pick })
+const pushType = fc.record({ op: fc.constant('pushType' as const), array, type })
+const setType = fc.record({ op: fc.constant('setType' as const), map, key, type })
+const insertCopy = fc.record({ op: fc.constant('insertCopy' as const), array, from: source, pick })
+const pushCopy = fc.record({ op: fc.constant('pushCopy' as const), array, from: source })
+const setCopy = fc.record({ op: fc.constant('setCopy' as const), map, key, from: source })
+
+/** One operation for each kind of type, of which the kind found takes its own. */
+const choices = fc.record({
+  array: fc.oneof(
+    { weight: 4, arbitrary: arrayOperation },
+    { weight: 1, arbitrary: insertType },
+    { weight: 1, arbitrary: insertCopy },
+  ),
+  map: fc.oneof(
+    { weight: 3, arbitrary: maps.operations[0].arbitrary },
+    { weight: 1, arbitrary: maps.operations[1].arbitrary },
+    { weight: 1, arbitrary: setType },
+    { weight: 1, arbitrary: setCopy },
+  ),
+  text: textOperation,
+})
+
+/** Shared types inside shared types, and copies of them. */
+const nested: Family = {
+  operations: [
+    { weight: 1, arbitrary: insertType },
+    { weight: 2, arbitrary: pushType },
+    { weight: 2, arbitrary: setType },
+    { weight: 1, arbitrary: insertCopy },
+    { weight: 1, arbitrary: pushCopy },
+    { weight: 1, arbitrary: setCopy },
+    { weight: 8, arbitrary: fc.record({ op: fc.constant('within' as const), at: place, choices }) },
+  ],
+  reads: [{ weight: 2, arbitrary: fc.record({ op: fc.constant('nestedRead' as const), doc, at: place }) }],
+  finalReads: [
+    ...['x', 'y'].map((root): Step => ({ op: 'nestedRead', doc: 0, at: { kind: 'array', root, path: [] } })),
+    ...['m', 'n', ''].map((root): Step => ({ op: 'nestedRead', doc: 0, at: { kind: 'map', root, path: [] } })),
+  ],
+}
+
 /** Values on their own, in no shared type. */
 const json: Family = {
   operations: [],
@@ -168,7 +223,7 @@ const json: Family = {
   finalReads: [],
 }
 
-export const families = [maps, arrays, texts, json]
+export const families = [maps, arrays, texts, nested, json]
 
 const { operations } = fc.letrec<{ operation: Operation; operations: Operation[] }>((tie) => ({
   operation: fc.oneof(
