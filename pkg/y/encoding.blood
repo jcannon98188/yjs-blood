@@ -1,60 +1,18 @@
-// The v1 format. Ported from yjs 13.6.33, `utils/encoding.js`, `utils/UpdateEncoder.js` and the
-// `write` methods of `structs/Item.js`, `ContentAny.js` and `ContentDeleted.js` (MIT, (c) Kevin
+// Writing updates and state vectors. Ported from yjs 13.6.33, `utils/encoding.js` and the `write`
+// methods of `structs/Item.js`, `Skip.js`, `ContentAny.js`, `ContentString.js` and `ContentDeleted.js` (MIT, (c) Kevin
 // Jahns and contributors).
 namespace y
 
-// The content's kind, in the low five bits of an item's info byte.
+// The content's kind, in the low five bits of an item's info byte; a Skip struct's whole info byte.
+const SKIP_REF: u8 = 10
 const DELETED_REF: u8 = 1
 const BINARY_REF: u8 = 3
+const STRING_REF: u8 = 4
 const ANY_REF: u8 = 8
 // The rest of the info byte.
 const HAS_ORIGIN: u8 = 0x80
 const HAS_RIGHT_ORIGIN: u8 = 0x40
 const HAS_SUB: u8 = 0x20
-
-/// What the store is written through: v2 will differ only behind these methods.
-struct UpdateEncoder {
-    rest: lib0.Encoder
-}
-
-priv fn UpdateEncoder.write_count(mut e: UpdateEncoder, n: u64) {
-    e.rest.write_var_uint(n)
-}
-
-priv fn UpdateEncoder.write_client(mut e: UpdateEncoder, client: u64) {
-    e.rest.write_var_uint(client)
-}
-
-priv fn UpdateEncoder.write_clock(mut e: UpdateEncoder, clock: u64) {
-    e.rest.write_var_uint(clock)
-}
-
-priv fn UpdateEncoder.write_info(mut e: UpdateEncoder, info: u8) {
-    e.rest.write_u8(info)
-}
-
-priv fn UpdateEncoder.write_id(mut e: UpdateEncoder, id: Id) {
-    e.rest.write_var_uint(id.client)
-    e.rest.write_var_uint(id.clock)
-}
-
-/// The parent is a root, named by the string that follows.
-priv fn UpdateEncoder.write_root_parent(mut e: UpdateEncoder, name: str) {
-    e.rest.write_var_uint(1)
-    e.rest.write_var_string(name)
-}
-
-priv fn UpdateEncoder.write_string(mut e: UpdateEncoder, s: str) {
-    e.rest.write_var_string(s)
-}
-
-priv fn UpdateEncoder.write_len(mut e: UpdateEncoder, len: u64) {
-    e.rest.write_var_uint(len)
-}
-
-priv fn UpdateEncoder.write_binary(mut e: UpdateEncoder, bytes: Vec<u8>) {
-    e.rest.write_var_bytes(bytes.view_of())
-}
 
 /// lib0's `writeAny`: a tag, then the value.
 priv fn UpdateEncoder.write_any(mut e: UpdateEncoder, value: y.Value) {
@@ -117,22 +75,7 @@ priv fn write_item(mut e: UpdateEncoder, store: Store, key: std.SlotMap.Key<Item
     } else {
         it.origin
     }
-    let kind = match it.content {
-        .Any(_) => ANY_REF,
-        .Binary(_) => BINARY_REF,
-        .Deleted => DELETED_REF,
-    }
-    let info = kind
-        | (if origin.is_some() { HAS_ORIGIN } else { 0 })
-        | (if it.right_origin.is_some() { HAS_RIGHT_ORIGIN } else { 0 })
-        | (if it.sub.is_some() { HAS_SUB } else { 0 })
-    e.write_info(info)
-    if origin is .Some(id) {
-        e.write_id(id)
-    }
-    if it.right_origin is .Some(id) {
-        e.write_id(id)
-    }
+    write_head(mut e, it.content, origin, it.right_origin, it.sub.is_some())
     // With a neighbour to copy them from, a reader needs neither the parent nor the key.
     if origin.is_none() && it.right_origin.is_none() {
         e.write_root_parent(store.types[it.parent].name)
@@ -140,7 +83,58 @@ priv fn write_item(mut e: UpdateEncoder, store: Store, key: std.SlotMap.Key<Item
             e.write_string(sub)
         }
     }
-    match it.content {
+    write_content(mut e, it.content, it.len, offset)
+}
+
+/// Writes a struct as an update held it.
+priv fn write_ref(mut e: UpdateEncoder, ref: StructRef) {
+    if ref.skip {
+        e.write_info(SKIP_REF)
+        e.rest.write_var_uint(ref.len)
+        return
+    }
+    write_head(mut e, ref.content, ref.origin, ref.right_origin, ref.sub.is_some())
+    if ref.origin.is_none() && ref.right_origin.is_none() {
+        // A struct with neither was read with a parent.
+        let .Some(parent) = ref.parent else { assert false }
+        e.write_root_parent(parent)
+        if ref.sub is .Some(sub) {
+            e.write_string(sub)
+        }
+    }
+    write_content(mut e, ref.content, ref.len, 0)
+}
+
+/// The info byte and the two origins.
+priv fn write_head(
+    mut e: UpdateEncoder,
+    content: Content,
+    origin: Option<Id>,
+    right_origin: Option<Id>,
+    has_sub: bool,
+) {
+    let kind = match content {
+        .Any(_) => ANY_REF,
+        .Binary(_) => BINARY_REF,
+        .String(_) => STRING_REF,
+        .Deleted => DELETED_REF,
+    }
+    let info = kind
+        | (if origin.is_some() { HAS_ORIGIN } else { 0 })
+        | (if right_origin.is_some() { HAS_RIGHT_ORIGIN } else { 0 })
+        | (if has_sub { HAS_SUB } else { 0 })
+    e.write_info(info)
+    if origin is .Some(id) {
+        e.write_left_id(id)
+    }
+    if right_origin is .Some(id) {
+        e.write_right_id(id)
+    }
+}
+
+/// The content of a struct of `len` units, from unit `offset` on.
+priv fn write_content(mut e: UpdateEncoder, content: Content, len: u64, offset: u64) {
+    match content {
         .Any(values) => {
             e.write_len(values.len() - offset)
             for i in offset..values.len() {
@@ -149,7 +143,9 @@ priv fn write_item(mut e: UpdateEncoder, store: Store, key: std.SlotMap.Key<Item
         }
         // One unit, so there is never an offset into it.
         .Binary(bytes) => e.write_binary(bytes),
-        .Deleted => e.write_len(it.len - offset),
+        // An offset inside a surrogate pair writes U+FFFD and leaves the document as it is.
+        .String(units) => e.write_string(str_of(units.view_of()[offset..units.len()])),
+        .Deleted => e.write_len(len - offset),
     }
 }
 
@@ -170,11 +166,11 @@ priv fn write_delete_set(mut e: UpdateEncoder, ranges: Vec<Range>) {
         while end < ranges.len() && ranges[end].client == client {
             end += 1
         }
-        e.write_client(client)
+        e.write_ds_client(client)
         e.write_count(end - start)
         for i in start..end {
-            e.write_clock(ranges[i].clock)
-            e.write_len(ranges[i].len)
+            e.write_ds_clock(ranges[i].clock)
+            e.write_ds_len(ranges[i].len)
         }
         continue(end)
     }
@@ -216,10 +212,10 @@ priv fn write_structs(mut e: UpdateEncoder, store: Store, since: Vec<u64>) {
 
 /// What a transaction added since `before`.
 priv fn encode_transaction(store: Store, before: Vec<u64>, deleted: Vec<Range>) -> Vec<u8> {
-    let e = UpdateEncoder { rest: lib0.Encoder.new() }
+    let e = update_encoder(false)
     write_structs(mut e, store, before)
     write_delete_set(mut e, deleted)
-    e.rest.into_bytes()
+    e.into_bytes()
 }
 
 /// The clocks this document has seen, in the v1 format.
@@ -234,7 +230,8 @@ pub fn Doc.encode_state_vector(doc: y.Doc) -> Vec<u8> {
 }
 
 /// What a peer at `state_vector` lacks, and every delete, as one v1 update. The state vector `[0]`
-/// is that of an empty document, so it gives the whole document.
+/// is that of an empty document, so it gives the whole document. What the document holds as pending
+/// is included, so a peer that has what this one still waits for can use it.
 pub fn Doc.encode_state_as_update(doc: y.Doc, state_vector: [u8]) -> Vec<u8> fails { y.Malformed } {
     let decoded = try decode_state_vector(state_vector)
     let .Ok(seen) = move decoded else { fail y.Malformed {} }
@@ -242,8 +239,31 @@ pub fn Doc.encode_state_as_update(doc: y.Doc, state_vector: [u8]) -> Vec<u8> fai
     for client in doc.store.clients {
         since.push(seen.get_cloned(client.id) ?? 0)
     }
-    let e = UpdateEncoder { rest: lib0.Encoder.new() }
+    let e = update_encoder(false)
     write_structs(mut e, doc.store, since)
     write_delete_set(mut e, deletes_in(doc.store))
-    e.rest.into_bytes()
+    let own = e.into_bytes()
+    if doc.store.pending_structs.is_none() && doc.store.pending_deletes.is_none() {
+        return own
+    }
+    let added = try with_pending(doc.store, own, seen)
+    let .Ok(update) = move added else { fail y.Malformed {} }
+    update
+}
+
+/// `own` merged with the pending deletes and with what of the pending structs a peer at `seen` lacks.
+priv fn with_pending(
+    store: Store,
+    own: Vec<u8>,
+    seen: std.BTreeMap<u64, u64>,
+) -> Vec<u8> fails { lib0.Malformed } {
+    let updates: Vec<Update> = [decode_update(own.view_of(), false)?]
+    if store.pending_deletes is .Some(pending) {
+        updates.push(decode_update(pending.view_of(), true)?)
+    }
+    if store.pending_structs is .Some(pending) {
+        updates.push(diff_update(decode_update(pending.update.view_of(), true)?, seen))
+    }
+    let merged = merge_updates(move updates)
+    encode_merged(move merged, false)
 }

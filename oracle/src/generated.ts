@@ -1,6 +1,7 @@
 // The generated part of the quick run and the deep run: one seed after another until one goes
 // wrong, then its smallest script saved.
 import { awarenessScripts } from './generate-awareness.ts'
+import { syncScripts } from './generate-sync.ts'
 import { scripts } from './generate.ts'
 import { formatScript, savedScripts } from './saved.ts'
 import { save, search, type Build } from './search.ts'
@@ -11,6 +12,7 @@ export const PER_SEED = 200
 export const KINDS = [
   { name: 'generated scripts', arbitrary: scripts },
   { name: 'generated awareness scripts', arbitrary: awarenessScripts },
+  { name: 'generated sync scripts', arbitrary: syncScripts },
 ]
 
 /** Prints what it found, and answers whether every script matched. */

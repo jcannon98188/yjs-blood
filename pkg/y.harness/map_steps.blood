@@ -4,6 +4,7 @@
 // operation = SET map:string, key:string, value | DELETE map:string, key:string
 //           | NESTED count:u32, operation* | FAIL | CLEAR map:string
 //           | an array operation (see array_steps.blood)
+//           | a text operation (see text_steps.blood)
 namespace y.harness
 
 const SET: u8 = 1
@@ -22,6 +23,7 @@ enum Operation {
     Fail
     Clear { map: str }
     Array(ArrayOperation)
+    Text(TextOperation)
 }
 
 /// What a script's `fail` operation raises, and a value the document cannot hold.
@@ -64,6 +66,8 @@ priv fn read_operations(mut r: std.bytes.Reader, depth: u64) -> Vec<Operation> f
             operations.push(.Fail)
         } else if op == CLEAR {
             operations.push(.Clear { map: read_str(mut r)? })
+        } else if op == TEXT_INSERT || op == TEXT_DELETE {
+            operations.push(.Text(read_text_operation(mut r, op)?))
         } else {
             operations.push(.Array(read_array_operation(mut r, op)?))
         }
@@ -91,6 +95,7 @@ priv fn apply(mut tx: y.Txn, operations: Vec<Operation>) fails { ScriptFailed } 
                 handle.clear(mut tx)
             }
             .Array(inner) => apply_array(mut tx, inner)?,
+            .Text(inner) => apply_text(mut tx, inner)?,
         }
     }
 }

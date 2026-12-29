@@ -8,6 +8,7 @@ namespace y
 pub enum ContentKind {
     Any
     Binary
+    String
     /// Only a length: collected before, or written that way.
     Deleted
 }
@@ -35,6 +36,7 @@ priv fn info(store: Store, it: Item) -> y.ItemInfo {
         content: match it.content {
             .Any(_) => .Any,
             .Binary(_) => .Binary,
+            .String(_) => .String,
             .Deleted => .Deleted,
         },
     }
@@ -142,6 +144,7 @@ priv fn mergeable(store: Store, left_key: std.SlotMap.Key<Item>, right_key: std.
     let same_kind = match left.content {
         .Any(_) => right.content is .Any(_),
         .Binary(_) => false,
+        .String(_) => right.content is .String(_),
         .Deleted => right.content is .Deleted,
     }
     same_kind
@@ -176,6 +179,11 @@ priv fn merge(mut store: Store, left: std.SlotMap.Key<Item>, right: std.SlotMap.
             let .Any(tail) = move more else { assert false }
             values.append_move(tail)
             items[at].content = .Any(move values)
+        }
+        .String(units) => {
+            let .String(tail) = move more else { assert false }
+            units.append_move(tail)
+            items[at].content = .String(move units)
         }
         // Refused by `mergeable`.
         .Binary(_) => assert false,

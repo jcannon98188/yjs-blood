@@ -23,6 +23,8 @@ function name(step: Step): string {
       return `delivery of ${step.count} updates to doc ${step.to}`
     case 'apply':
       return `update applied to doc ${step.doc}`
+    case 'redeliver':
+      return `redelivery to doc ${step.to} of update ${step.at}`
     case 'sync':
       return `sync from doc ${step.from} to doc ${step.to}`
     case 'transact':
@@ -41,6 +43,19 @@ function name(step: Step): string {
     case 'arrayToVec':
     case 'arrayToValue':
       return `${step.op} ${inspect(step.array)} of doc ${step.doc}`
+    case 'textLen':
+    case 'textToString':
+      return `${step.op} ${inspect(step.text)} of doc ${step.doc}`
+    case 'textByteOffset':
+      return `${step.op} ${inspect(step.text)} ${step.index} of doc ${step.doc}`
+    case 'textUtf16Index':
+      return `${step.op} ${inspect(step.text)} ${step.byte} of doc ${step.doc}`
+    case 'syncStep1':
+      return `sync step 1 of doc ${step.doc}`
+    case 'syncUpdate':
+      return `update message of update ${step.at}`
+    case 'syncRead':
+      return `message read by doc ${step.doc}`
     case 'newAwareness':
       return `new awareness, client ${step.clientID}`
     case 'awarenessModify':

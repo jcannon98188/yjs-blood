@@ -1,0 +1,145 @@
+// Shared text, unformatted. Ported from yjs 13.6.33, `types/YText.js` (MIT, (c) Kevin Jahns and
+// contributors). Positions count UTF-16 units and come from the position tree, which finds the
+// neighbours that Yjs's walk from the start would.
+namespace y
+
+/// A text in one document. It holds no borrow of the document.
+@derive(Copy)
+pub struct Text {
+    priv index: u64
+}
+
+/// The root text called `name`, created if missing.
+pub fn Doc.text(mut doc: y.Doc, name: str) -> y.Text fails { y.TypeMismatch } {
+    y.Text { index: root_type(mut doc.store, name, .Text)? }
+}
+
+/// Puts `s` before the unit at `index`: after anything deleted there.
+pub fn Text.insert(t: y.Text, mut tx: y.Txn, index: u64, s: str) fails { y.LengthExceeded } {
+    if s.is_empty() {
+        return
+    }
+    let len = visible_len(tx.doc.store, t.index)
+    if index > len {
+        fail y.LengthExceeded {}
+    }
+    let left: Option<std.SlotMap.Key<Item>> = .None
+    if index == len {
+        left = last_item(tx.doc.store, t.index)
+    } else {
+        let (found, offset) = find_position(tx.doc.store, t.index, index)
+        if offset > 0 {
+            split(mut tx.doc, found, offset)
+            left = .Some(found)
+        } else {
+            left = item(tx.doc.store, found).left
+        }
+    }
+    let right = match left {
+        .Some(key) => item(tx.doc.store, key).right,
+        .None => tx.doc.store.types[t.index].start,
+    }
+    let _written = place_item(mut tx.doc, t.index, left, right, .String(utf16_of(s)))
+}
+
+/// Deletes the characters in the `len` units from `index` on; anything else the text holds is
+/// stepped over. Past the end, it deletes those there are and then fails.
+pub fn Text.delete(t: y.Text, mut tx: y.Txn, index: u64, len: u64) fails { y.LengthExceeded } {
+    if len == 0 {
+        return
+    }
+    let text_len = visible_len(tx.doc.store, t.index)
+    if index >= text_len {
+        fail y.LengthExceeded {}
+    }
+    let past_end = len > text_len - index
+    let (found, offset) = find_position(tx.doc.store, t.index, index)
+    let first = if offset > 0 { split(mut tx.doc, found, offset) } else { found }
+    loop (next: Option<std.SlotMap.Key<Item>> = .Some(first), rest: u64 = len) {
+        if rest == 0 {
+            break
+        }
+        let .Some(key) = next else { break }
+        let it = item(tx.doc.store, key)
+        if it.deleted || !(it.content is .String(_)) {
+            continue(it.right, rest)
+        }
+        let size = it.len
+        if rest < size {
+            split(mut tx.doc, key, rest)
+        }
+        delete_item(mut tx.doc.store, mut tx.doc.current.deleted, key)
+        continue(item(tx.doc.store, key).right, rest - std.num.min(rest, size))
+    }
+    if past_end {
+        fail y.LengthExceeded {}
+    }
+}
+
+/// The number of UTF-16 units.
+pub fn Text.len(t: y.Text, doc: y.Doc) -> u64 {
+    visible_len(doc.store, t.index)
+}
+
+/// The characters. Anything else the text holds is left out.
+pub fn Text.to_str(t: y.Text, doc: y.Doc) -> str {
+    let units: Vec<u16> = []
+    let next = doc.store.types[t.index].start
+    while next is .Some(key) {
+        let it = item(doc.store, key)
+        if !it.deleted {
+            if it.content is .String(run) {
+                for unit in run {
+                    units.push(unit)
+                }
+            }
+        }
+        next = it.right
+    }
+    str_of(units.view_of())
+}
+
+/// The position of the character that starts `byte` bytes into `to_str`, or of the end. None inside
+/// a character and past the end.
+pub fn Text.utf16_index(t: y.Text, doc: y.Doc, byte: u64) -> Option<u64> {
+    let (units, bytes) = boundary(doc.store, t.index, 0, byte)
+    if bytes == byte { .Some(units) } else { .None }
+}
+
+/// The number of bytes of `to_str` before the position `index`. None inside a surrogate pair and
+/// past the end.
+pub fn Text.byte_offset(t: y.Text, doc: y.Doc, index: u64) -> Option<u64> {
+    let (units, bytes) = boundary(doc.store, t.index, index, 0)
+    if units == index { .Some(bytes) } else { .None }
+}
+
+/// The first place between characters at least `units` positions and `bytes` UTF-8 bytes into the
+/// text, or its end: both counts there.
+priv fn boundary(store: Store, parent: u64, units: u64, bytes: u64) -> (u64, u64) {
+    let at: u64 = 0
+    let offset: u64 = 0
+    let next = store.types[parent].start
+    while next is .Some(key) {
+        let it = item(store, key)
+        if !it.deleted {
+            if it.content is .String(run) {
+                // A surrogate pair never spans items: a cut replaces both halves.
+                for unit in run {
+                    if !is_low_surrogate(unit) && at >= units && offset >= bytes {
+                        return (at, offset)
+                    }
+                    at += 1
+                    offset += utf8_width(unit)
+                }
+            } else {
+                // Positions with no bytes of their own.
+                if offset >= bytes && units < at + it.len {
+                    return (std.num.max(units, at), offset)
+                }
+                at += it.len
+            }
+        }
+        next = it.right
+    }
+    (at, offset)
+}

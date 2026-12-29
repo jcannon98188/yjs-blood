@@ -167,6 +167,8 @@ priv fn value_at(it: Item, offset: u64) -> y.Value {
     match it.content {
         .Any(values) => values[offset].clone(),
         .Binary(bytes) => .Binary(bytes.clone()),
+        // A peer's text read as values: one unit each, and half a pair is U+FFFD.
+        .String(units) => .Str(str_of(units.view_of()[offset..(offset + 1)])),
         .Deleted => assert false,
     }
 }

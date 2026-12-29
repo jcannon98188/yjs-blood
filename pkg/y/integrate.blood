@@ -172,6 +172,10 @@ priv fn split_item(mut store: Store, key: std.SlotMap.Key<Item>, at: u64) -> (st
             values.truncate(at)
             items[place].content = .Any(move values)
         }
+        .String(units) => {
+            tail = .String(split_units(mut units, at))
+            items[place].content = .String(move units)
+        }
         // Its one unit is never cut.
         .Binary(_) => assert false,
         .Deleted => {}
@@ -227,6 +231,7 @@ priv fn content_len(content: Content) -> u64 {
     match content {
         .Any(values) => values.len(),
         .Binary(_) => 1,
+        .String(units) => units.len(),
         .Deleted => assert false,
     }
 }

@@ -1,11 +1,12 @@
 ---
 kind: ticket
 title: Nested types and "insert a copy"
-status: open
+status: claimed
+claimed_by: impl-37
 blocked_by: [36]
 tags: [ready-for-agent, enhancement]
 created: 2026-12-29
-updated: 2026-12-29
+updated: 2026-12-29T09:52:10Z
 ---
 
 ## Question

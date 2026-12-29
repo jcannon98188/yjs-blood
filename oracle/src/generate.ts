@@ -130,6 +130,34 @@ const arrays: Family = {
   finalReads: ['x', 'y'].map((array): Step => ({ op: 'arrayToVec', doc: 0, array })),
 }
 
+// Mostly roots of their own. 'x' is also an array's name and 'm' a map's, so that a peer's values
+// land in a text, and its characters in an array.
+const textRoot = fc.oneof(
+  { weight: 6, arbitrary: fc.constantFrom('t', 'u') },
+  { weight: 1, arbitrary: fc.constantFrom('x', 'm') },
+)
+// Surrogate pairs often, so that positions cut them.
+const inserted = fc.oneof(
+  { weight: 2, arbitrary: fc.constantFrom('a', 'bc', '😀', 'a😀b', '😀😀', 'é€') },
+  { weight: 1, arbitrary: text },
+)
+
+const textOperation: fc.Arbitrary<Operation> = fc.oneof(
+  { weight: 3, arbitrary: fc.record({ op: fc.constant('textInsert' as const), text: textRoot, string: inserted, pick }) },
+  { weight: 2, arbitrary: fc.record({ op: fc.constant('textDelete' as const), text: textRoot, pick }) },
+)
+
+const texts: Family = {
+  operations: [{ weight: 10, arbitrary: textOperation }],
+  reads: [
+    { weight: 1, arbitrary: fc.record({ op: fc.constant('textLen' as const), doc, text: textRoot }) },
+    { weight: 1, arbitrary: fc.record({ op: fc.constant('textToString' as const), doc, text: textRoot }) },
+    { weight: 1, arbitrary: fc.record({ op: fc.constant('textByteOffset' as const), doc, text: textRoot, index: fc.nat(12) }) },
+    { weight: 1, arbitrary: fc.record({ op: fc.constant('textUtf16Index' as const), doc, text: textRoot, byte: fc.nat(20) }) },
+  ],
+  finalReads: ['t', 'u'].map((text): Step => ({ op: 'textToString', doc: 0, text })),
+}
+
 /** Values on their own, in no shared type. */
 const json: Family = {
   operations: [],
@@ -140,7 +168,7 @@ const json: Family = {
   finalReads: [],
 }
 
-const families = [maps, arrays, json]
+export const families = [maps, arrays, texts, json]
 
 const { operations } = fc.letrec<{ operation: Operation; operations: Operation[] }>((tie) => ({
   operation: fc.oneof(
@@ -152,13 +180,13 @@ const { operations } = fc.letrec<{ operation: Operation; operations: Operation[]
   operations: fc.array(tie('operation'), { maxLength: 6 }),
 }))
 
-const step: fc.Arbitrary<Step> = fc.oneof(
+export const step: fc.Arbitrary<Step> = fc.oneof(
   { weight: 6, arbitrary: fc.record({ op: fc.constant('transact' as const), doc, ops: operations }) },
   ...families.flatMap((family) => family.reads),
 )
 
 /** Mostly Yjs's defaults. */
-const options = fc.oneof(
+export const options = fc.oneof(
   { weight: 4, arbitrary: fc.constant({}) },
   { weight: 2, arbitrary: fc.constant({ gc: false }) },
   { weight: 3, arbitrary: fc.record({ gcFilter: fc.constantFrom(...GC_FILTERS) }) },
@@ -180,7 +208,7 @@ const onePeer: fc.Arbitrary<Script> = fc
  * peer that received one holds no plain data, and cannot write it again if it was bytes. The port
  * drops the key, which a Blood test covers.
  */
-function withoutProto<T>(value: T): T {
+export function withoutProto<T>(value: T): T {
   if (typeof value !== 'object' || value === null || value instanceof Uint8Array) return value
   if (Array.isArray(value)) return value.map(withoutProto) as T
   return Object.fromEntries(
@@ -199,14 +227,18 @@ function peerStep(peers: number): fc.Arbitrary<Step> {
       arbitrary: fc.tuple(step, peer).map(([step, doc]): Step => ('doc' in step ? { ...step, doc } : step)),
     },
     { weight: 3, arbitrary: fc.record({ op: fc.constant('deliver' as const), to: peer, count: fc.integer({ min: 1, max: 5 }) }) },
+    // Early, late and again.
+    { weight: 4, arbitrary: fc.record({ op: fc.constant('redeliver' as const), to: peer, at: fc.nat(99) }) },
+    // What a document holds while some of it may be pending.
+    { weight: 2, arbitrary: fc.record({ op: fc.constantFrom('updateV1' as const, 'stateVector' as const), doc: peer }) },
     // Of a document to itself too, which changes nothing.
     { weight: 2, arbitrary: fc.record({ op: fc.constant('sync' as const), from: peer, to: peer }) },
   )
 }
 
 /**
- * Two to five peers that edit, and exchange updates each after what it depends on. Each is read as it
- * is, then given everything and read again.
+ * Two to five peers that edit and exchange updates, in order or not. Each is read as it is, then given
+ * everything and read again.
  */
 const manyPeers: fc.Arbitrary<Script> = fc
   .uniqueArray(fc.tuple(fc.maxSafeNat(), options), { minLength: 2, maxLength: 5, selector: ([clientID]) => clientID })

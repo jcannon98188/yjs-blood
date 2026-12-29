@@ -15,6 +15,8 @@ enum Content {
     Any(Vec<y.Value>)
     /// One byte string, one unit.
     Binary(Vec<u8>)
+    /// Characters, a UTF-16 unit each.
+    String(Vec<u16>)
     /// The length is the item's.
     Deleted
 }
@@ -45,6 +47,7 @@ enum TypeKind {
     Unfetched
     Map
     Array
+    Text
 }
 
 /// A root was fetched as another kind of type than it already is.
@@ -79,6 +82,17 @@ struct Store {
     client_index: std.BTreeMap<u64, u64>
     types: Vec<Ty>
     roots: std.BTreeMap<str, u64>
+    pending_structs: Option<PendingStructs>
+    /// Deletes of units the document does not have yet, as a v2 update.
+    pending_deletes: Option<Vec<u8>>
+}
+
+/// Structs that wait for others the document does not have.
+struct PendingStructs {
+    /// The clock that was last missing, by client ID: they are retried once a client is past it.
+    missing: std.BTreeMap<u64, u64>
+    /// The structs, as a v2 update.
+    update: Vec<u8>
 }
 
 /// Allocates nothing: each transaction makes two empty documents.
@@ -89,6 +103,8 @@ priv fn new_store() -> Store {
         client_index: std.BTreeMap.new(),
         types: [],
         roots: std.BTreeMap.new(),
+        pending_structs: .None,
+        pending_deletes: .None,
     }
 }
 

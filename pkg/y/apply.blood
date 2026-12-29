@@ -6,19 +6,95 @@
 // the store sees it.
 namespace y
 
-/// The update builds on structs this document does not have.
-@derive(Copy, Eq)
-pub struct Missing {}
+/// Applies a v1 update. What builds on structs the document lacks is held as pending, and applied
+/// by the update that fills the gap.
+priv fn apply(mut doc: y.Doc, update: [u8]) fails { y.Malformed } {
+    let done = try apply_v1(mut doc, update)
+    let .Ok(_) = move done else { fail y.Malformed {} }
+}
 
-priv fn apply(mut doc: y.Doc, update: [u8]) fails { y.Malformed, y.Missing } {
+priv fn apply_v1(mut doc: y.Doc, update: [u8]) fails { lib0.Malformed } {
     let r = std.bytes.Reader.new(update)
-    let decoded = try read_structs(mut r)
-    let .Ok(structs) = move decoded else { fail y.Malformed {} }
-    let waiting = integrate_structs(mut doc, move structs)?
-    let applied = try apply_delete_set(mut doc, mut r)
-    let .Ok(unapplied) = move applied else { fail y.Malformed {} }
-    if waiting || unapplied {
-        fail y.Missing {}
+    let d = decoder_v1()?
+    let structs = read_structs(mut d, mut r)?
+    let retry = take_structs(mut doc, move structs)?
+    let rest = apply_delete_set(mut doc, mut d, mut r)?
+    retry_deletes(mut doc, move rest)?
+    // Once: nothing is pending while the pending structs are applied, so they cannot ask again.
+    if retry {
+        let .Some(pending) = std.mem.replace(mut doc.store.pending_structs, .None) else { return }
+        let r = std.bytes.Reader.new(pending.update.view_of())
+        let d = decoder_v2(mut r)?
+        let structs = read_structs(mut d, mut r)?
+        let _retry = take_structs(mut doc, move structs)?
+        let rest = apply_delete_set(mut doc, mut d, mut r)?
+        retry_deletes(mut doc, move rest)?
+    }
+}
+
+/// Integrates what can be of `structs` and adds the rest to what is pending. Answers whether what was
+/// pending before is now worth another try.
+priv fn take_structs(mut doc: y.Doc, move structs: std.BTreeMap<u64, Vec<StructRef>>) -> bool fails { lib0.Malformed } {
+    let left_over = integrate_structs(mut doc, move structs)?
+    let held = std.mem.replace(mut doc.store.pending_structs, .None)
+    match move held {
+        .None => {
+            doc.store.pending_structs = move left_over
+            false
+        }
+        .Some(pending) => {
+            let waiting = pending
+            let retry: [bool; 1] = [false]
+            waiting.missing.for_each({ client, clock =>
+                if clock < state(doc.store, client) {
+                    retry[0] = true
+                }
+            })
+            if move left_over is .Some(more) {
+                more.missing.for_each({ client, clock => miss(mut waiting.missing, client, clock) })
+                let merged = try merge_v2(waiting.update, more.update)
+                match move merged {
+                    .Ok(update) => waiting.update = update,
+                    .Err(_) => {
+                        // What was pending stays.
+                        doc.store.pending_structs = .Some(move waiting)
+                        fail lib0.Malformed {}
+                    }
+                }
+            }
+            doc.store.pending_structs = .Some(move waiting)
+            retry[0]
+        }
+    }
+}
+
+/// Keeps the lowest clock a client is missing.
+priv fn miss(mut missing: std.BTreeMap<u64, u64>, client: u64, clock: u64) {
+    if !(missing.get_cloned(client) is .Some(held) && held <= clock) {
+        missing.insert(client, clock)
+    }
+}
+
+/// Tries the pending deletes again, and holds what is still not applied of them and of `rest`.
+priv fn retry_deletes(mut doc: y.Doc, move rest: Option<Vec<u8>>) fails { lib0.Malformed } {
+    // Kept until the retry has succeeded.
+    let held = doc.store.pending_deletes.clone()
+    match move held {
+        .None => doc.store.pending_deletes = move rest,
+        .Some(pending) => {
+            let r = std.bytes.Reader.new(pending.view_of())
+            let d = decoder_v2(mut r)?
+            // It holds no structs.
+            let _blocks = lib0.read_var_uint(mut r)?
+            let again = apply_delete_set(mut doc, mut d, mut r)?
+            doc.store.pending_deletes = match move rest {
+                .None => again,
+                .Some(first) => match move again {
+                    .None => .Some(move first),
+                    .Some(second) => .Some(merge_v2(first, second)?),
+                },
+            }
+        }
     }
 }
 
@@ -69,57 +145,98 @@ priv fn take_next(mut queues: Vec<Refs>) -> Option<StructRef> {
 }
 
 /// Integrates each struct after what it depends on, in Yjs's order, which decides the order a map's
-/// keys are first set in. Answers whether some struct was left out for want of another.
+/// keys are first set in. Returns the structs that were left out for want of another, if any.
 priv fn integrate_structs(
     mut doc: y.Doc,
     move structs: std.BTreeMap<u64, Vec<StructRef>>,
-) -> bool fails { y.Malformed } {
+) -> Option<PendingStructs> fails { lib0.Malformed } {
     // Lowest client first, so that the highest is taken first.
     let queues: Vec<Refs> = []
     structs.for_each({ client, refs => queues.push(Refs { client, refs: refs.clone() }) })
-    let waiting = false
+    let left = LeftOver { clients: std.BTreeMap.new(), missing: std.BTreeMap.new() }
     // Structs that wait for another, the last on top.
     let stack: Vec<StructRef> = []
     let held = take_next(mut queues)
     loop () {
         let .Some(head) = std.mem.replace(mut held, .None) else { break }
-        let own = state(doc.store, head.id.client)
-        let blocked = own < head.id.clock
-        if !blocked && missing_client(doc.store, head) is .Some(client) {
-            stack.push(head)
-            let next: Option<StructRef> = match queue_of(queues, client) {
-                .Some(at) => take_from(mut queues, at),
-                .None => .None,
+        if !head.skip {
+            if state(doc.store, head.id.client) < head.id.clock {
+                // An earlier struct of the same client is missing.
+                miss(mut left.missing, head.id.client, head.id.clock - 1)
+                stack.push(head)
+                leave_out(structs, mut queues, mut stack, mut left)
+            } else if missing_client(doc.store, head) is .Some(client) {
+                stack.push(head)
+                let next: Option<StructRef> = match queue_of(queues, client) {
+                    .Some(at) => take_from(mut queues, at),
+                    .None => .None,
+                }
+                if next.is_some() {
+                    held = next
+                    continue
+                }
+                miss(mut left.missing, client, state(doc.store, client))
+                leave_out(structs, mut queues, mut stack, mut left)
+            } else {
+                integrate_ref(mut doc, move head)?
             }
-            if next.is_some() {
-                held = next
-                continue
-            }
-            waiting = true
-            give_up(mut queues, mut stack)
-        } else if blocked {
-            // An earlier struct of the same client is missing.
-            stack.push(head)
-            waiting = true
-            give_up(mut queues, mut stack)
-        } else {
-            integrate_ref(mut doc, move head)?
         }
         held = pop_last(mut stack)
         if held.is_none() {
             held = take_next(mut queues)
         }
     }
-    waiting
+    if left.clients.is_empty() {
+        return .None
+    }
+    // Highest client first.
+    let kept: Vec<Refs> = []
+    left.clients.for_each({ client, refs => kept.push(Refs { client, refs: refs.clone() }) })
+    kept.reverse()
+    let ordered: Vec<StructRef> = []
+    for block in kept {
+        for ref in block.refs {
+            ordered.push(ref.clone())
+        }
+    }
+    .Some(PendingStructs { missing: left.missing.clone(), update: encode_update(move ordered, [], true) })
 }
 
-/// Drops every client with a struct on the stack: nothing later of theirs can go in either.
-priv fn give_up(mut queues: Vec<Refs>, mut stack: Vec<StructRef>) {
+/// The structs that could not be integrated, each client's in order.
+struct LeftOver {
+    clients: std.BTreeMap<u64, Vec<StructRef>>
+    missing: std.BTreeMap<u64, u64>
+}
+
+/// Sets aside every struct on the stack, each with all that follows it in its client's structs:
+/// nothing later of theirs can go in either. As in Yjs, what follows is counted from the last struct
+/// taken from the client's queue, and a second struct of a client on the stack replaces what was kept.
+priv fn leave_out(
+    structs: std.BTreeMap<u64, Vec<StructRef>>,
+    mut queues: Vec<Refs>,
+    mut stack: Vec<StructRef>,
+    mut left: LeftOver,
+) {
     for waiting in stack {
-        if queue_of(queues, waiting.id.client) is .Some(at) {
-            let all = queues.items.slice_mut(0, queues.len())
-            all[at].refs.clear()
+        let client = waiting.id.client
+        let kept: Vec<StructRef> = []
+        if left.clients.get_cloned(client).is_none() {
+            // Both have the next struct last, so what is still queued is a prefix of `all`.
+            let .Some(all) = structs.get_cloned(client) else { assert false }
+            let remaining: u64 = 0
+            if queue_of(queues, client) is .Some(at) {
+                remaining = queues[at].refs.len()
+                let slots = queues.items.slice_mut(0, queues.len())
+                slots[at].refs.clear()
+            }
+            // A queue that is gone was emptied, and its last struct taken.
+            for i in 0..(remaining + 1) {
+                kept.push(all[remaining - i].clone())
+            }
+        } else {
+            kept.push(waiting.clone())
         }
+        left.clients.insert(client, move kept)
     }
     stack.clear()
 }
@@ -137,14 +254,14 @@ priv fn missing_client(store: Store, ref: StructRef) -> Option<u64> {
 
 /// Finds the neighbours of a struct whose dependencies are all here, and integrates what the store
 /// does not already hold of it.
-priv fn integrate_ref(mut doc: y.Doc, move ref: StructRef) fails { y.Malformed } {
+priv fn integrate_ref(mut doc: y.Doc, move ref: StructRef) fails { lib0.Malformed } {
     let client = ref.id.client
     // A struct cannot be written next to its own client's later ones.
     if ref.origin is .Some(id) && id.clock >= state(doc.store, id.client) {
-        fail y.Malformed {}
+        fail lib0.Malformed {}
     }
     if ref.right_origin is .Some(id) && id.clock >= state(doc.store, id.client) {
-        fail y.Malformed {}
+        fail lib0.Malformed {}
     }
     let left: Option<std.SlotMap.Key<Item>> = .None
     let origin: Option<Id> = .None
@@ -177,21 +294,23 @@ priv fn integrate_ref(mut doc: y.Doc, move ref: StructRef) fails { y.Malformed }
         // Yjs would link a struct into one list while filing it under another.
         for other in [left, right] {
             if other is .Some(o) && (item(doc.store, o).parent != parent || item(doc.store, o).sub != sub) {
-                fail y.Malformed {}
+                fail lib0.Malformed {}
             }
         }
     } else {
-        let .Some(name) = ref.parent else { fail y.Malformed {} }
+        let .Some(name) = ref.parent else { fail lib0.Malformed {} }
         parent = root_index(mut doc.store, name)
         sub = ref.sub.clone()
         if left is .Some(o) && (item(doc.store, o).parent != parent || item(doc.store, o).sub != sub) {
-            fail y.Malformed {}
+            fail lib0.Malformed {}
         }
     }
     let content = std.mem.replace(mut ref.content, .Deleted)
     if offset > 0 {
         match move content {
             .Any(values) => content = .Any(values.slice(offset, values.len())),
+            // As `ContentString.splice` cuts it, half a pair and all.
+            .String(units) => content = .String(split_units(mut units, offset)),
             other => content = move other,
         }
     }
@@ -229,30 +348,44 @@ priv fn clean_end(mut doc: y.Doc, id: Id) -> std.SlotMap.Key<Item> {
     key
 }
 
-/// Deletes what the set names, and answers whether it names units the document does not have.
-priv fn apply_delete_set(mut doc: y.Doc, mut r: std.bytes.Reader) -> bool fails { lib0.Malformed } {
-    let unapplied = false
+/// Deletes what the set names. Returns the ranges of units the document does not have, as a v2
+/// update, if there are any.
+priv fn apply_delete_set(
+    mut doc: y.Doc,
+    mut d: UpdateDecoder,
+    mut r: std.bytes.Reader,
+) -> Option<Vec<u8>> fails { lib0.Malformed } {
+    let unapplied: Vec<Range> = []
     let clients = lib0.read_var_uint(mut r)?
     for _ in 0..clients {
-        let client = lib0.read_var_uint(mut r)?
+        let client = d.read_ds_client(mut r)?
         let ranges = lib0.read_var_uint(mut r)?
         for _ in 0..ranges {
-            let clock = lib0.read_var_uint(mut r)?
-            let len = lib0.read_var_uint(mut r)?
+            let clock = d.read_ds_clock(mut r)?
+            let len = d.read_ds_len(mut r)?
             // Both are at most 2^53 - 1, so the sum cannot overflow.
             let end = clock + len
             let state = state(doc.store, client)
             if clock >= state {
-                unapplied = true
+                unapplied.push(Range { client, clock, len })
                 continue
             }
             if state < end {
-                unapplied = true
+                unapplied.push(Range { client, clock: state, len: end - state })
             }
             delete_range(mut doc, Id { client, clock }, end)
         }
     }
-    unapplied
+    if unapplied.is_empty() {
+        return .None
+    }
+    // v2 cannot hold a range of no units, where Yjs throws too.
+    for range in unapplied {
+        if range.len == 0 {
+            fail lib0.Malformed {}
+        }
+    }
+    .Some(encode_update([], move unapplied, true))
 }
 
 /// Deletes the units from `from`, which the document has, up to the clock `end`.

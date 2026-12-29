@@ -2,7 +2,8 @@
 // First, as it sets the clock before lib0 loads.
 import { awarenessOracle } from './awareness.ts'
 import * as Y from 'yjs'
-import type { ArrayOperation, GcFilter, Operation, Pick, Result, Script, Step, Value } from './script.ts'
+import { syncOracle } from './sync.ts'
+import type { ArrayOperation, GcFilter, Operation, Pick, Result, Script, Step, TextOperation, Value } from './script.ts'
 
 class ScriptFailed extends Error {}
 
@@ -17,14 +18,14 @@ function expected(error: unknown): boolean {
   )
 }
 
-/** Turns a position left open into one in an array of `length` values. */
-function resolve(operation: ArrayOperation & { pick?: Pick }, length: number) {
+/** Turns a position left open into one in an array or text of `length` units. */
+function resolve(operation: (ArrayOperation | TextOperation) & { pick?: Pick }, length: number) {
   const { pick } = operation
   if (!pick) return
   delete operation.pick
-  if (operation.op === 'insert') {
+  if (operation.op === 'insert' || operation.op === 'textInsert') {
     operation.index = pick.over ? length + 1 + (pick.at % 2) : pick.at % (length + 1)
-  } else if (operation.op === 'remove') {
+  } else if (operation.op === 'remove' || operation.op === 'textDelete') {
     const index = pick.at % (length + 1)
     operation.index = index
     const rest = length - index
@@ -61,20 +62,89 @@ function applyArray(doc: Y.Doc, operation: ArrayOperation) {
   }
 }
 
+/**
+ * The port refuses a write past the end where Yjs appends, truncates or ignores it: an insert there
+ * is never made, and a delete that starts inside the text is made and then fails.
+ */
+function applyText(doc: Y.Doc, operation: TextOperation) {
+  const text = doc.getText(operation.text)
+  resolve(operation, text.length)
+  const index = operation.index!
+  switch (operation.op) {
+    case 'textInsert':
+      // An empty string is no call at all.
+      if (operation.string === '') break
+      if (index > text.length) throw new ScriptFailed()
+      text.insert(index, operation.string)
+      break
+    case 'textDelete': {
+      const length = operation.length!
+      if (length === 0) break
+      if (index >= text.length) throw new ScriptFailed()
+      const past = index + length > text.length
+      text.delete(index, length)
+      if (past) throw new ScriptFailed()
+      break
+    }
+  }
+}
+
+type TextRead = Extract<Step, { op: 'textLen' | 'textToString' | 'textByteOffset' | 'textUtf16Index' }>
+
+/**
+ * Each place between two characters, as its UTF-16 position and the bytes of `toString` before it.
+ * Values a peer put in the text take positions and no bytes. Yjs has no such conversion.
+ */
+function boundaries(text: Y.Text): [units: number, bytes: number][] {
+  const found: [number, number][] = []
+  let units = 0
+  let bytes = 0
+  for (let item = text._start; item !== null; item = item.right) {
+    if (item.deleted || !item.countable) continue
+    const characters = item.content instanceof Y.ContentString ? [...item.content.str] : null
+    for (let i = 0; i < (characters?.length ?? item.length); i++) {
+      found.push([units, bytes])
+      units += characters ? characters[i].length : 1
+      bytes += characters ? Buffer.byteLength(characters[i]) : 0
+    }
+  }
+  found.push([units, bytes])
+  return found
+}
+
+function readText(text: Y.Text, step: TextRead): unknown {
+  switch (step.op) {
+    case 'textLen':
+      return text.length
+    case 'textToString':
+      return text.toString()
+    case 'textByteOffset':
+      return boundaries(text).find(([units]) => units === step.index)?.[1]
+    case 'textUtf16Index':
+      return boundaries(text).find(([, bytes]) => bytes === step.byte)?.[0]
+  }
+}
+
+/**
+ * An array reads a peer's text one unit at a time, so Yjs can answer half a surrogate pair, which
+ * the port's UTF-8 strings cannot hold.
+ */
+const wellFormed = (value: unknown): unknown => (typeof value === 'string' ? value.toWellFormed() : value)
+
 type ArrayRead = Extract<Step, { op: 'arrayGet' | 'arrayLen' | 'arraySlice' | 'arrayToVec' | 'arrayToValue' }>
 
 function readArray(array: Y.Array<unknown>, step: ArrayRead): unknown {
   switch (step.op) {
     case 'arrayGet':
-      return array.get(step.index)
+      return wellFormed(array.get(step.index))
     case 'arrayLen':
       return array.length
     case 'arraySlice':
-      return array.slice(step.start, step.end)
+      return array.slice(step.start, step.end).map(wellFormed)
     case 'arrayToVec':
-      return array.toArray()
+      return array.toArray().map(wellFormed)
     case 'arrayToValue':
-      return array.toJSON()
+      return array.toJSON().map(wellFormed)
   }
 }
 
@@ -105,6 +175,10 @@ function apply(doc: Y.Doc, operations: Operation[]) {
         break
       case 'fail':
         throw new ScriptFailed()
+      case 'textInsert':
+      case 'textDelete':
+        applyText(doc, operation)
+        break
       default:
         applyArray(doc, operation)
     }
@@ -183,6 +257,7 @@ export function runKeeping(script: Script, docs: Y.Doc[]): Result[] {
   // What the transactions reported, and how much of it each document has been given.
   const log: Uint8Array[] = []
   const delivered: number[] = []
+  const sync = syncOracle(docs, log)
   return script.map((step): Result => {
     switch (step.op) {
       case 'newDoc': {
@@ -216,6 +291,10 @@ export function runKeeping(script: Script, docs: Y.Doc[]): Result[] {
       }
       case 'apply':
         return { kind: 'value', value: deliver(docs[step.doc], step.update) }
+      case 'redeliver': {
+        const due = log.length === 0 ? [] : [log[step.at % log.length]]
+        return { kind: 'value', value: due.flatMap((update) => deliver(docs[step.to], update)) }
+      }
       case 'sync': {
         const update = Y.encodeStateAsUpdate(docs[step.from], Y.encodeStateVector(docs[step.to]))
         return { kind: 'value', value: [update, ...deliver(docs[step.to], update)] }
@@ -234,6 +313,15 @@ export function runKeeping(script: Script, docs: Y.Doc[]): Result[] {
       case 'arrayToVec':
       case 'arrayToValue':
         return read(() => readArray(docs[step.doc].getArray(step.array), step))
+      case 'textLen':
+      case 'textToString':
+      case 'textByteOffset':
+      case 'textUtf16Index':
+        return read(() => readText(docs[step.doc].getText(step.text), step))
+      case 'syncStep1':
+      case 'syncUpdate':
+      case 'syncRead':
+        return sync(step)
       default:
         return awareness(step)
     }

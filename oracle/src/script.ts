@@ -14,7 +14,7 @@ export type Value =
 
 /**
  * A position the generator leaves open. Running the script on Yjs turns it into an `index`, and a
- * `length`, that fit what the array then holds, or reach past it if `over`.
+ * `length`, that fit what the array or text then holds, or reach past it if `over`.
  */
 export type Pick = { at: number; count: number; over: boolean }
 
@@ -25,9 +25,15 @@ export type ArrayOperation =
   | { op: 'unshift'; array: string; values: Value[] }
   | { op: 'remove'; array: string; index?: number; length?: number; pick?: Pick }
 
+/** `text` is the name of a root text. Positions count UTF-16 units. */
+export type TextOperation =
+  | { op: 'textInsert'; text: string; index?: number; string: string; pick?: Pick }
+  | { op: 'textDelete'; text: string; index?: number; length?: number; pick?: Pick }
+
 /** What a transaction's body does. `map` is the name of a root map. */
 export type Operation =
   | ArrayOperation
+  | TextOperation
   | { op: 'set'; map: string; key: string; value: Value }
   | { op: 'delete'; map: string; key: string }
   | { op: 'clear'; map: string }
@@ -70,6 +76,20 @@ export type AwarenessStep =
   /** Answers the local state, the states, and the clock of each of `clients`. */
   | { op: 'awarenessStates'; awareness: number; clients: number[] }
 
+/**
+ * A message the generator leaves open: one an earlier step wrote, perhaps damaged. Running the script
+ * on Yjs turns it into the bytes.
+ */
+export type MessagePick = { from: number; damage: 'none' | 'cut' | 'type' | 'append'; at: number }
+
+export type SyncStep =
+  /** Answers sync step 1 of the document. */
+  | { op: 'syncStep1'; doc: number }
+  /** Answers the update message of one of the updates the script's transactions reported, or null. */
+  | { op: 'syncUpdate'; at: number }
+  /** Reads a message. Answers its type, or null if it was refused, then the reply and the reports. */
+  | { op: 'syncRead'; doc: number; message?: Uint8Array; pick?: MessagePick }
+
 /** `doc` is the index of a document in creation order. */
 export type Step =
   | { op: 'newDoc'; clientID: number; seed?: number; gc?: boolean; gcFilter?: GcFilter }
@@ -91,11 +111,22 @@ export type Step =
   | { op: 'arraySlice'; doc: number; array: string; start: number; end: number }
   | { op: 'arrayToVec'; doc: number; array: string }
   | { op: 'arrayToValue'; doc: number; array: string }
+  | { op: 'textLen'; doc: number; text: string }
+  | { op: 'textToString'; doc: number; text: string }
+  /** The UTF-8 bytes before a UTF-16 position, or undefined where there is no such place. */
+  | { op: 'textByteOffset'; doc: number; text: string; index: number }
+  /** The UTF-16 position `byte` bytes into the string, or undefined. */
+  | { op: 'textUtf16Index'; doc: number; text: string; byte: number }
   /**
    * Applies to `to` up to `count` more of the updates the script's transactions reported, oldest
    * first, so that each comes after what it builds on. Answers the updates `to` reported.
    */
   | { op: 'deliver'; to: number; count: number }
+  /**
+   * Applies to `to` one of those updates, whichever `at` falls on, however early, late or often it
+   * has had it. Leaves what `deliver` gives next as it is. Answers the updates `to` reported.
+   */
+  | { op: 'redeliver'; to: number; at: number }
   /** Applies to `to` what `from` says its state vector lacks. Answers that update, then the reports. */
   | { op: 'sync'; from: number; to: number }
   /**
@@ -104,6 +135,7 @@ export type Step =
    */
   | { op: 'apply'; doc: number; update: Uint8Array }
   | AwarenessStep
+  | SyncStep
   /** Only the port: it traps, which tests the driver. */
   | { op: 'trap' }
 
