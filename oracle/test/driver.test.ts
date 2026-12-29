@@ -1,6 +1,9 @@
 // The driver's command: one saved script, on Yjs and on the port.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import { mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { compare } from '../src/compare.ts'
@@ -8,11 +11,25 @@ import { runOnYjs } from '../src/yjs.ts'
 
 const driver = fileURLToPath(new URL('../src/run.ts', import.meta.url))
 
-test('the empty document matches Yjs byte for byte', () => {
+test('the empty document matches Yjs byte for byte on every target', () => {
   const run = spawnSync(process.execPath, [driver], { encoding: 'utf8' })
   assert.equal(run.status, 0, run.stderr)
-  assert.match(run.stdout, /match +v1 update of doc 0: 0000\n/)
-  assert.match(run.stdout, /match +state vector of doc 0: 00\n/)
+  for (const target of ['native', 'wasm32-wasip1', 'wasm32-unknown-unknown']) {
+    const report = run.stdout.split(/^(?=\S)/m).find((block) => block.startsWith(`empty-document on ${target}: match\n`))
+    assert.match(report ?? run.stdout, /match +v1 update of doc 0: 0000\n/)
+    assert.match(report ?? run.stdout, /match +state vector of doc 0: 00\n/)
+  }
+  assert.match(run.stdout, /^1 of 1 scripts match on every target\n/m)
+})
+
+test('a script the port cannot run fails the command and names each target', () => {
+  const script = join(mkdtempSync(join(tmpdir(), 'driver-')), 'no-such-document.json')
+  writeFileSync(script, '[{ "op": "stateVector", "doc": 0 }]')
+  const run = spawnSync(process.execPath, [driver, script], { encoding: 'utf8' })
+  assert.equal(run.status, 1)
+  assert.match(run.stdout, /^native: the port failed \(exit 1\): y\.harness\.BadRequest/m)
+  assert.match(run.stdout, /^wasm32-wasip1: the port failed \(exit 1\): y\.harness\.BadRequest/m)
+  assert.match(run.stdout, /^wasm32-unknown-unknown: the port failed: y\.harness\.BadRequest/m)
 })
 
 test('a byte that differs is reported with both sides', () => {

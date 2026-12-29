@@ -13,6 +13,8 @@ function name(step: Step): string {
       return `v1 update of doc ${step.doc}`
     case 'echo':
       return 'echo'
+    case 'trap':
+      return 'trap'
   }
 }
 

@@ -6,7 +6,7 @@ A Blood implementation of the Yjs CRDT. The spec is `.tasklog/yjs-port/spec.md`.
 
 ## Setup
 
-On Linux (WSL on Windows), with Clang 16+ and Node 26+. `workspace.blood` pins the one supported Blood version.
+On Linux (WSL on Windows), with Clang 16+, `wasm-ld` and Node 26+. `workspace.blood` pins the one supported Blood version.
 
 ```sh
 blood toolchain install 0.0.26
@@ -17,7 +17,7 @@ blood toolchain install 0.0.26
 
 | Command | What it does |
 | --- | --- |
-| `node oracle/src/run.ts` | Builds the port and compares it byte for byte with Yjs on the saved scripts |
+| `node oracle/src/run.ts` | Builds the port for native, `wasm32-wasip1` and `wasm32-unknown-unknown`, and compares each byte for byte with Yjs on the saved scripts |
 | `(cd oracle && npm test && npm run typecheck)` | Tests of the driver and the harness protocol |
 | `blood test && blood check && blood lint` | The Blood packages |
 

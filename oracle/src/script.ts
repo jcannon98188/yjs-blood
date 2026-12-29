@@ -18,6 +18,8 @@ export type Step =
   | { op: 'stateVector'; doc: number }
   | { op: 'updateV1'; doc: number }
   | { op: 'echo'; value: Value }
+  /** Only the port: it traps, which tests the driver. */
+  | { op: 'trap' }
 
 export type Script = Step[]
 
