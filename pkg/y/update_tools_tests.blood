@@ -1,0 +1,144 @@
+// The functions that work on updates without a document. The expected bytes are yjs 13.6.33's.
+namespace y
+
+/// `v2_tests.blood`'s RICH_V1 as `convertUpdateFormatV1ToV2` rewrites it. It is not the document's
+/// own v2 form: the tools leave the parentSub bit off the map entry that replaced another.
+const TOOL_V2: [u8; 77] = [0, 0, 2, 65, 6, 6, 0, 2, 10, 76, 16, 74, 1, 2, 17, 8, 0, 129, 0, 131, 0, 33, 0, 4, 0, 129, 0, 199, 0, 40, 0, 136, 15, 10, 97, 109, 107, 116, 97, 240, 159, 152, 128, 110, 65, 2, 3, 1, 3, 1, 2, 0, 1, 1, 2, 65, 4, 1, 9, 0, 119, 1, 120, 1, 9, 126, 125, 2, 1, 1, 3, 1, 0, 1, 0, 3, 0]
+const TOOL_V1: [u8; 71] = [1, 9, 1, 0, 8, 1, 1, 97, 1, 119, 1, 120, 129, 1, 0, 1, 131, 1, 1, 1, 9, 33, 1, 1, 109, 1, 107, 1, 4, 1, 1, 116, 5, 97, 240, 159, 152, 128, 129, 1, 6, 1, 199, 1, 0, 1, 1, 1, 40, 0, 1, 8, 1, 110, 1, 126, 136, 1, 3, 1, 125, 2, 1, 1, 3, 1, 1, 3, 1, 7, 1]
+
+/// Structs 0 and 2 of a client, so a skip stands for struct 1, and one delete.
+const GAP_V1: [u8; 24] = [1, 3, 1, 0, 8, 1, 1, 97, 1, 125, 1, 10, 1, 136, 1, 1, 1, 125, 3, 1, 1, 1, 0, 1]
+const GAP_V2: [u8; 37] = [0, 0, 2, 65, 0, 1, 2, 0, 5, 8, 0, 10, 0, 136, 3, 1, 97, 1, 1, 1, 0, 2, 65, 0, 1, 3, 0, 125, 1, 1, 125, 3, 1, 1, 1, 0, 0]
+
+test "an update is converted from v1 to v2 as Yjs converts it" {
+    assert convert_update_v1_to_v2(RICH_V1[0..RICH_V1.len()], .{})?.view_of() == TOOL_V2
+    assert convert_update_v1_to_v2(GAP_V1[0..GAP_V1.len()], .{})?.view_of() == GAP_V2
+    assert convert_update_v1_to_v2([0, 0], .{})?.view_of() == [0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0]
+}
+
+test "an update is converted from v2 to v1 as Yjs converts it" {
+    assert convert_update_v2_to_v1(RICH_V2[0..RICH_V2.len()], .{})?.view_of() == TOOL_V1
+    assert convert_update_v2_to_v1(GAP_V2[0..GAP_V2.len()], .{})?.view_of() == GAP_V1
+}
+
+const U0: [u8; 13] = [1, 1, 1, 0, 4, 1, 1, 116, 3, 97, 98, 99, 0]
+const U1: [u8; 12] = [1, 1, 1, 3, 132, 1, 2, 3, 100, 101, 102, 0]
+const U2: [u8; 14] = [1, 1, 1, 6, 40, 1, 1, 109, 1, 107, 1, 125, 1, 0]
+const U3: [u8; 15] = [1, 1, 1, 7, 168, 1, 6, 1, 125, 2, 1, 1, 1, 6, 1]
+const OTHER: [u8; 12] = [1, 1, 2, 0, 4, 1, 1, 116, 2, 120, 121, 0]
+
+test "updates are merged as Yjs merges them" {
+    let turned: Vec<Vec<u8>> = [owned(U1[0..U1.len()]), owned(U0[0..U0.len()])]
+    assert merge_updates(turned[0..turned.len()], .{})?.view_of() == [1, 2, 1, 0, 4, 1, 1, 116, 3, 97, 98, 99, 132, 1, 2, 3, 100, 101, 102, 0]
+    let two: Vec<Vec<u8>> = [owned(U0[0..U0.len()]), owned(OTHER[0..OTHER.len()]), owned(U2[0..U2.len()]), owned(U3[0..U3.len()])]
+    assert merge_updates(two[0..two.len()], .{})?.view_of() == [2, 1, 2, 0, 4, 1, 1, 116, 2, 120, 121, 4, 1, 0, 4, 1, 1, 116, 3, 97, 98, 99, 10, 3, 40, 1, 1, 109, 1, 107, 1, 125, 1, 136, 1, 6, 1, 125, 2, 1, 1, 1, 6, 1]
+    let converted: Vec<Vec<u8>> = []
+    for update in two {
+        converted.push(convert_update_v1_to_v2(update.view_of(), .{})?)
+    }
+    assert merge_updates_v2(converted[0..converted.len()], .{})?.view_of() == [0, 0, 3, 2, 65, 0, 1, 12, 0, 7, 4, 1, 10, 0, 40, 0, 136, 16, 9, 116, 120, 121, 116, 97, 98, 99, 109, 107, 1, 2, 1, 3, 65, 0, 1, 1, 0, 2, 65, 0, 2, 1, 0, 4, 0, 3, 125, 1, 125, 2, 1, 1, 1, 6, 0]
+}
+
+test "no updates merge to the empty one, and one alone is handed back as it is" {
+    let none: Vec<Vec<u8>> = []
+    assert merge_updates(none[0..0], .{})?.view_of() == [0, 0]
+    assert merge_updates_v2(none[0..0], .{})?.view_of() == [0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0]
+    // Not even read, so not refused.
+    let bad: Vec<Vec<u8>> = [[9, 9, 9]]
+    assert merge_updates(bad[0..1], .{})?.view_of() == [9, 9, 9]
+}
+
+/// A GC struct and an item with the same ID: Yjs writes the one that comes later in the list.
+const COLLECTED: [u8; 7] = [1, 1, 1, 0, 0, 3, 0]
+
+test "which of two structs with one ID is kept depends on the order of the updates, as in Yjs" {
+    let item_last: Vec<Vec<u8>> = [owned(COLLECTED[0..COLLECTED.len()]), owned(U0[0..U0.len()])]
+    assert merge_updates(item_last[0..2], .{})?.view_of() == U0
+    let item_first: Vec<Vec<u8>> = [owned(U0[0..U0.len()]), owned(COLLECTED[0..COLLECTED.len()])]
+    assert merge_updates(item_first[0..2], .{})?.view_of() == COLLECTED
+}
+
+/// U0, OTHER, U2 and U3 merged.
+const MERGED: [u8; 44] = [2, 1, 2, 0, 4, 1, 1, 116, 2, 120, 121, 4, 1, 0, 4, 1, 1, 116, 3, 97, 98, 99, 10, 3, 40, 1, 1, 109, 1, 107, 1, 125, 1, 136, 1, 6, 1, 125, 2, 1, 1, 1, 6, 1]
+
+test "a diff holds what a state vector lacks, and all of the delete set, as in Yjs" {
+    let merged = MERGED[0..MERGED.len()]
+    assert diff_update(merged, [1, 1, 2], .{})?.view_of() == [2, 1, 2, 0, 4, 1, 1, 116, 2, 120, 121, 4, 1, 2, 132, 1, 1, 1, 99, 10, 3, 40, 1, 1, 109, 1, 107, 1, 125, 1, 136, 1, 6, 1, 125, 2, 1, 1, 1, 6, 1]
+    assert diff_update(merged, [0], .{})?.view_of() == MERGED
+    assert diff_update(merged, [2, 1, 100, 2, 100], .{})?.view_of() == [0, 1, 1, 1, 6, 1]
+    // The skip would be the first struct written.
+    assert diff_update(GAP_V1[0..GAP_V1.len()], [1, 1, 1], .{})?.view_of() == [1, 1, 1, 2, 136, 1, 1, 1, 125, 3, 1, 1, 1, 0, 1]
+    let v2 = convert_update_v1_to_v2(merged, .{})?
+    assert diff_update_v2(v2.view_of(), [1, 1, 2], .{})?.view_of() == [0, 0, 3, 2, 65, 1, 2, 2, 10, 0, 9, 4, 0, 132, 0, 10, 0, 40, 0, 136, 11, 6, 116, 120, 121, 99, 109, 107, 1, 2, 65, 1, 1, 1, 0, 2, 65, 0, 2, 1, 0, 4, 2, 3, 125, 1, 125, 2, 1, 1, 1, 6, 0]
+}
+
+/// Client 1 from clock 5, then client 2 from 0 with a skip after its first two structs.
+const LATE: [u8; 16] = [2, 1, 1, 5, 0, 2, 3, 2, 0, 0, 1, 10, 2, 0, 3, 0]
+/// Client 1 in two blocks, with client 2 between them.
+const SPLIT: [u8; 17] = [3, 1, 1, 0, 0, 2, 1, 2, 0, 0, 1, 1, 1, 9, 0, 4, 0]
+
+test "the state vector of an update is what Yjs reads from its structs" {
+    let v2 = convert_update_v1_to_v2(MERGED[0..MERGED.len()], .{})?
+    assert encode_state_vector_from_update(MERGED[0..MERGED.len()], .{})?.view_of() == [2, 2, 2, 1, 3]
+    assert encode_state_vector_from_update_v2(v2.view_of(), .{})?.view_of() == [2, 2, 2, 1, 3]
+    assert encode_state_vector_from_update(GAP_V1[0..GAP_V1.len()], .{})?.view_of() == [1, 1, 1]
+    assert encode_state_vector_from_update(LATE[0..LATE.len()], .{})?.view_of() == [1, 2, 1]
+    assert encode_state_vector_from_update(SPLIT[0..SPLIT.len()], .{})?.view_of() == [2, 1, 2, 2, 1]
+    assert encode_state_vector_from_update([0, 0], .{})?.view_of() == [0]
+    // The delete set is not read, so it may be missing.
+    assert encode_state_vector_from_update(U0[0..12], .{})?.view_of() == [1, 1, 3]
+}
+
+test "a skip counts in a state vector only where it starts the whole update, as in Yjs" {
+    assert encode_state_vector_from_update([1, 1, 1, 0, 10, 1, 0], .{})?.view_of() == [1, 1, 1]
+    assert encode_state_vector_from_update([2, 1, 2, 0, 0, 1, 1, 1, 0, 10, 1, 0], .{})?.view_of() == [1, 2, 1]
+}
+
+test "the meta of an update is each client's first and last clock, in the order Yjs's maps list them" {
+    let late = parse_update_meta(LATE[0..LATE.len()], .{})?
+    assert late.from == [at(1, 5), at(2, 0)]
+    assert late.to == [at(1, 7), at(2, 6)]
+    let split = parse_update_meta(SPLIT[0..SPLIT.len()], .{})?
+    assert split.from == [at(1, 9), at(2, 0)]
+    assert split.to == [at(1, 13), at(2, 1)]
+    let v2 = convert_update_v1_to_v2(MERGED[0..MERGED.len()], .{})?
+    let merged = parse_update_meta_v2(v2.view_of(), .{})?
+    assert merged.from == [at(2, 0), at(1, 0)]
+    assert merged.to == [at(2, 2), at(1, 8)]
+    assert parse_update_meta([0, 0], .{})?.from.is_empty()
+}
+
+test "a state vector is decoded as Yjs's map holds it" {
+    assert decode_state_vector([3, 5, 1, 2, 7, 5, 9, 1, 2, 3], .{})? == [at(5, 9), at(2, 7)]
+}
+
+priv fn at(client: u64, clock: u64) -> ClientClock {
+    ClientClock { client, clock }
+}
+
+/// An array holding one of each plain content, map entries (one replaced, one under the empty key,
+/// one a nested array) and text, with deletes.
+const PRIVATE_V1: [u8; 103] = [1, 12, 1, 0, 1, 1, 1, 97, 1, 136, 1, 0, 2, 125, 2, 118, 1, 1, 107, 117, 1, 120, 131, 1, 2, 2, 9, 9, 131, 1, 3, 1, 8, 33, 1, 1, 109, 4, 110, 97, 109, 101, 1, 33, 1, 1, 109, 5, 111, 116, 104, 101, 114, 1, 168, 1, 5, 1, 119, 1, 121, 40, 1, 1, 109, 0, 1, 125, 1, 167, 1, 6, 0, 8, 0, 1, 9, 1, 125, 5, 4, 1, 1, 116, 5, 97, 240, 159, 152, 128, 129, 1, 13, 1, 1, 1, 3, 0, 1, 5, 2, 14, 1]
+
+test "an update is obfuscated as Yjs obfuscates it" {
+    let out = obfuscate_update(PRIVATE_V1[0..PRIVATE_V1.len()], .{})?
+    assert out.view_of() == [1, 12, 1, 0, 1, 1, 1, 97, 1, 136, 1, 0, 2, 125, 1, 125, 1, 131, 1, 2, 1, 2, 131, 1, 3, 1, 3, 33, 1, 1, 109, 1, 52, 1, 33, 1, 1, 109, 1, 53, 1, 136, 1, 5, 1, 125, 6, 40, 1, 1, 109, 0, 1, 125, 7, 135, 1, 6, 0, 8, 0, 1, 9, 1, 125, 9, 4, 1, 1, 116, 3, 48, 48, 48, 129, 1, 13, 1, 1, 1, 3, 0, 1, 5, 2, 14, 1]
+    // GC and skip structs are not counted.
+    assert obfuscate_update([1, 4, 1, 0, 0, 2, 4, 1, 1, 116, 3, 97, 98, 99, 10, 1, 4, 1, 1, 116, 2, 100, 101, 0], .{})?.view_of() == [1, 4, 1, 0, 0, 2, 4, 1, 1, 116, 3, 48, 48, 48, 10, 1, 4, 1, 1, 116, 2, 49, 49, 0]
+    let v2 = convert_update_v1_to_v2(PRIVATE_V1[0..PRIVATE_V1.len()], .{})?
+    let hidden = obfuscate_update_v2(v2.view_of(), .{})?
+    assert convert_update_v2_to_v1(hidden.view_of(), .{})?.view_of() == out.view_of()
+}
+
+test "GC structs that meet between updates are joined into one, as in Yjs" {
+    let both: Vec<Vec<u8>> = [[1, 2, 1, 3, 0, 2, 0, 5, 0], [1, 1, 1, 0, 0, 3, 0]]
+    assert merge_updates(both[0..2], .{})?.view_of() == [1, 1, 1, 0, 0, 10, 0]
+}
+
+priv fn owned(bytes: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for byte in bytes {
+        out.push(byte)
+    }
+    out
+}

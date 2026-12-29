@@ -3,6 +3,7 @@
 // Each shared type is a `Family`; a new type, or a new operation of one, is added there. A position
 // is left open here and filled in when the script runs on Yjs.
 import * as fc from 'fast-check'
+import { toolStep } from './generate-tools.ts'
 import { GC_FILTERS } from './script.ts'
 import type { Operation, Script, Step, Value } from './script.ts'
 
@@ -238,6 +239,7 @@ const { operations } = fc.letrec<{ operation: Operation; operations: Operation[]
 export const step: fc.Arbitrary<Step> = fc.oneof(
   { weight: 6, arbitrary: fc.record({ op: fc.constant('transact' as const), doc, ops: operations }) },
   ...families.flatMap((family) => family.reads),
+  { weight: 2, arbitrary: toolStep },
 )
 
 /** Mostly Yjs's defaults. */
@@ -256,7 +258,8 @@ const onePeer: fc.Arbitrary<Script> = fc
   .map(([clientID, options, steps]) => [
     reportV2,
     { op: 'newDoc', clientID, ...options },
-    ...steps,
+    // A tool step reads the updates again, where Yjs keeps a `__proto__` key as a prototype.
+    ...(steps.some((step) => step.op === 'tool') ? withoutProto(steps) : steps),
     ...families.flatMap((family) => family.finalReads),
     { op: 'stateVector', doc: 0 },
     { op: 'updateV1', doc: 0 },

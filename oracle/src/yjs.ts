@@ -3,6 +3,7 @@
 import { awarenessOracle } from './awareness.ts'
 import * as Y from 'yjs'
 import { syncOracle } from './sync.ts'
+import { toolOracle } from './tools.ts'
 import type { ArrayOperation, GcFilter, NestedOperation, Operation, Pick, Place, Result, Script, Source, Step, TextOperation, TypeKind, Value } from './script.ts'
 
 class ScriptFailed extends Error {}
@@ -475,6 +476,7 @@ export function runKeeping(script: Script, docs: Y.Doc[]): Result[] {
   // The client ID each twin started with, by its index.
   const twins = new Map<number, number>()
   const sync = syncOracle(docs, log)
+  const tool = toolOracle(docs, log)
   /** Applies the logged updates at `indexes`, in v1 or v2. */
   const give = (to: number, indexes: number[], v2 = false): Report[] =>
     indexes.flatMap((i) => {
@@ -559,6 +561,8 @@ export function runKeeping(script: Script, docs: Y.Doc[]): Result[] {
       case 'textByteOffset':
       case 'textUtf16Index':
         return read(() => readText(docs[step.doc].getText(step.text), step))
+      case 'tool':
+        return tool(step)
       case 'syncStep1':
       case 'syncUpdate':
       case 'syncRead':

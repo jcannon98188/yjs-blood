@@ -116,6 +116,35 @@ export type SyncStep =
   /** Reads a message. Answers its type, or null if it was refused, then the reply and the reports. */
   | { op: 'syncRead'; doc: number; message?: Uint8Array; pick?: MessagePick }
 
+/** An update a tool step takes, in the step's format. `doc` and `since` are documents. */
+export type ToolSource =
+  /** One of the updates the script's transactions reported. */
+  | { at: number }
+  /** What the document holds, or what `since` lacks of it. */
+  | { doc: number; since?: number }
+  /** One an earlier tool step answered. */
+  | { tool: number }
+  /** These v1 bytes. */
+  | { bytes: Uint8Array }
+
+/**
+ * A function on updates without a document. Running the script on Yjs turns `sources` into
+ * `updates` and `vector` into `state`. `v2` is the format of the updates taken, so a conversion
+ * goes from it. `stateVector` reads one from an update.
+ */
+export type ToolStep = {
+  op: 'tool'
+  fn: 'merge' | 'convert' | 'diff' | 'stateVector' | 'meta' | 'obfuscate' | 'decodeStateVector'
+  v2: boolean
+  sources: ToolSource[]
+  /** For a diff and a decoding. */
+  vector: { doc: number } | { bytes: Uint8Array }
+  /** Bytes after the first update. */
+  trailing?: number[]
+  updates?: Uint8Array[]
+  state?: Uint8Array
+}
+
 /** `doc` is the index of a document in creation order. */
 export type Step =
   /** A twin, which shares another document's client ID, writes nothing until it has changed its own. */
@@ -169,6 +198,7 @@ export type Step =
    * `doc` reported, then null if the port refused it.
    */
   | { op: 'apply'; doc: number; update: Uint8Array }
+  | ToolStep
   | AwarenessStep
   | SyncStep
   /** Only the port: it traps, which tests the driver. */

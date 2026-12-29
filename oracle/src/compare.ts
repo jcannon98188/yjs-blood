@@ -23,6 +23,8 @@ function name(step: Step): string {
       return `parseJson ${inspect(step.text)}`
     case 'trap':
       return 'trap'
+    case 'tool':
+      return `${step.v2 ? 'v2 ' : ''}${step.fn} of ${inspect(step.sources, { depth: null, breakLength: Infinity })}`
     case 'nestedRead':
       return `nestedRead ${inspect(step.at, { breakLength: Infinity })} of doc ${step.doc}`
     case 'deliver':
