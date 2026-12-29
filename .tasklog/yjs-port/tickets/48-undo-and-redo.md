@@ -26,3 +26,5 @@ Milestone 7. Read the spec (`yjs-port/spec`): "Undo manager".
 ## Comments
 
 From ticket 29: Blood 0.0.26 refused valid programs once `Doc` held a function field (repro in the run's notes, `ticket-29.md`). `captureTransaction` and `deleteFilter` are planned as stored functions, so check this first.
+
+From ticket 47: `absolute_position` and `absolute_position_ignoring_undo` behave the same for now. Undo must port `followRedone` into the first and add the oracle's undone-deletion cases.

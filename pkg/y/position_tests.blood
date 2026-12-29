@@ -1,0 +1,280 @@
+namespace y
+
+// Expected bytes come from Yjs 13.6.33 with `doc.clientID = 7`.
+
+priv fn abc_text(mut doc: y.Doc) -> y.Text fails { y.TypeMismatch } {
+    let t = doc.text("t")?
+    doc.transact(.{}, { mut tx => t.insert(mut tx, 0, "abc") catch { y.LengthExceeded {} => assert false } }, { _, _ => {} })
+    t
+}
+
+test "a relative position in a text is tied to the unit after it, or before it" {
+    let doc = Doc.new(7, 0)
+    let t = abc_text(mut doc)?
+    // (index, assoc, bytes)
+    let cases: Vec<(u64, i64, Vec<u8>)> = [
+        (0, 0, [0, 7, 0, 0]),
+        (1, 0, [0, 7, 1, 0]),
+        (3, 0, [1, 1, 116, 0]),
+        (0, -1, [1, 1, 116, 65]),
+        (1, -1, [0, 7, 0, 65]),
+        (3, -1, [0, 7, 2, 65]),
+        (1, 100, [0, 7, 1, 164, 1]),
+        (1, -100, [0, 7, 0, 228, 1]),
+    ]
+    for (index, assoc, bytes) in cases {
+        let position = t.relative_position(doc, index, assoc)?
+        assert position.encode() == bytes
+    }
+}
+
+test "the end of a type is named by the root or by the unit that holds the type" {
+    let doc = Doc.new(7, 0)
+    let _text = abc_text(mut doc)?
+    let empty = doc.text("")?
+    assert empty.relative_position(doc, 0, 0)?.encode() == [1, 0, 0]
+    assert empty.relative_position(doc, 0, -1)?.encode() == [1, 0, 65]
+    let a = doc.array("a")?
+    let inner: Option<y.Array> = .None
+    doc.transact(.{}, { mut tx => inner = .Some(a.insert_array(mut tx, 0) catch { y.LengthExceeded {} => assert false }) }, { _, _ => {} })
+    let .Some(n) = inner else { assert false }
+    assert n.relative_position(doc, 0, 0)?.encode() == [2, 7, 3, 0]
+    doc.transact(.{}, { mut tx => n.insert(mut tx, 0, [.Number(1.0)]) catch { _ => assert false } }, { _, _ => {} })
+    assert n.relative_position(doc, 0, 0)?.encode() == [0, 7, 4, 0]
+}
+
+test "a relative position cannot be made past the end" {
+    let doc = Doc.new(7, 0)
+    let t = abc_text(mut doc)?
+    assert (try t.relative_position(doc, 4, 0)).is_err()
+    // Yjs ties this one to the last character.
+    assert (try t.relative_position(doc, 4, -1)).is_err()
+    let a = doc.array("a")?
+    assert (try a.relative_position(doc, 1, 0)).is_err()
+}
+
+test "a relative position is read from its binary form" {
+    let doc = Doc.new(7, 0)
+    let t = abc_text(mut doc)?
+    let cases: Vec<(u64, i64)> = [(1, 0), (3, 0), (0, -1), (1, -100)]
+    for (index, assoc) in cases {
+        let position = t.relative_position(doc, index, assoc)?
+        let read = y.RelativePosition.decode(position.encode().view_of())?
+        assert read.encode() == position.encode()
+    }
+    // A position tied to a unit does not say what type it is in.
+    assert y.RelativePosition.decode([0, 7, 1, 0])? != t.relative_position(doc, 1, 0)?
+    assert y.RelativePosition.decode([1, 1, 116, 0])? == t.relative_position(doc, 3, 0)?
+    // assoc may be left out, bytes past it are ignored, and -0 is kept.
+    assert y.RelativePosition.decode([0, 7, 1])?.encode() == [0, 7, 1, 0]
+    assert y.RelativePosition.decode([0, 7, 1, 65, 9, 9])?.encode() == [0, 7, 1, 65]
+    assert y.RelativePosition.decode([0, 7, 1, 64])?.encode() == [0, 7, 1, 64]
+    assert y.RelativePosition.decode([0, 7, 1, 64])? == y.RelativePosition.decode([0, 7, 1, 0])?
+}
+
+// Yjs reads an unknown tag as a position that names nothing, which it then cannot write or resolve.
+test "an unknown tag and bytes that end early are errors" {
+    let cases: Vec<Vec<u8>> = [
+        [],
+        [3, 0],
+        [200, 1],
+        [0],
+        [0, 7],
+        [1, 2, 97],
+        [1, 1, 255, 0],
+        [2, 7],
+        [0, 7, 1, 128],
+        // A client ID above 2^53 - 1.
+        [0, 255, 255, 255, 255, 255, 255, 255, 255, 1, 0, 0],
+    ]
+    for bytes in cases {
+        assert (try y.RelativePosition.decode(bytes.view_of())).is_err()
+    }
+}
+
+priv fn json_of(p: y.RelativePosition) -> str fails { y.JsonError } {
+    let .Some(text) = p.to_value().to_json()? else { assert false }
+    text
+}
+
+priv fn from_json(text: str) -> y.RelativePosition fails { y.JsonError, y.Malformed } {
+    y.RelativePosition.from_value(y.Value.from_json(text)?)?
+}
+
+test "the JSON form is what Yjs's relativePositionToJSON gives" {
+    let doc = Doc.new(7, 0)
+    let t = abc_text(mut doc)?
+    let middle = t.relative_position(doc, 1, -1)?
+    let text = "{\"tname\":\"t\",\"item\":{\"client\":7,\"clock\":0},\"assoc\":-1}"
+    assert json_of(middle)? == text
+    assert from_json(text)? == middle
+    let a = doc.array("a")?
+    let inner: Option<y.Array> = .None
+    doc.transact(.{}, { mut tx => inner = .Some(a.insert_array(mut tx, 0) catch { y.LengthExceeded {} => assert false }) }, { _, _ => {} })
+    let .Some(n) = inner else { assert false }
+    let end = n.relative_position(doc, 0, 0)?
+    let nested = "{\"type\":{\"client\":7,\"clock\":3},\"assoc\":0}"
+    assert json_of(end)? == nested
+    assert from_json(nested)? == end
+    // Fields that are missing or null take their defaults.
+    assert json_of(from_json("{\"item\":{\"client\":7,\"clock\":1},\"type\":null}")?)? == "{\"item\":{\"client\":7,\"clock\":1},\"assoc\":0}"
+}
+
+// Yjs leaves an empty name out, and then reads a position that names nothing.
+test "a root called the empty string survives JSON" {
+    let doc = Doc.new(7, 0)
+    let empty = doc.text("")?
+    let end = empty.relative_position(doc, 0, 0)?
+    let text = "{\"tname\":\"\",\"assoc\":0}"
+    assert json_of(end)? == text
+    assert from_json(text)? == end
+}
+
+test "JSON that is no relative position is an error" {
+    let cases: Vec<str> = [
+        "null",
+        "7",
+        "\"t\"",
+        "[]",
+        // Names no unit, root or type.
+        "{}",
+        "{\"assoc\":0}",
+        "{\"tname\":7}",
+        "{\"item\":7}",
+        "{\"item\":{}}",
+        "{\"item\":{\"client\":1}}",
+        "{\"item\":{\"client\":-1,\"clock\":0}}",
+        "{\"item\":{\"client\":1.5,\"clock\":0}}",
+        "{\"item\":{\"client\":9007199254740992,\"clock\":0}}",
+        "{\"item\":{\"client\":\"1\",\"clock\":0}}",
+        "{\"type\":{\"client\":1,\"clock\":1e300}}",
+        "{\"tname\":\"t\",\"assoc\":0.5}",
+        "{\"tname\":\"t\",\"assoc\":1e300}",
+        "{\"tname\":\"t\",\"assoc\":true}",
+    ]
+    for text in cases {
+        let read = try y.RelativePosition.from_value(y.Value.from_json(text)?)
+        assert read is .Err(_)
+    }
+}
+
+priv fn resolve(doc: y.Doc, p: y.RelativePosition) -> (y.PositionType, u64, i64) {
+    let .Some(found) = doc.absolute_position(p) else { assert false }
+    (found.target, found.index, found.assoc)
+}
+
+priv fn edit(mut doc: y.Doc, t: y.Text, index: u64, remove: u64, insert: str) {
+    doc.transact(.{}, { mut tx =>
+        t.delete(mut tx, index, remove) catch { y.LengthExceeded {} => assert false }
+        t.insert(mut tx, index, insert) catch { y.LengthExceeded {} => assert false }
+    }, { _, _ => {} })
+}
+
+test "an absolute position follows the unit it is tied to" {
+    let doc = Doc.new(7, 0)
+    let t = abc_text(mut doc)?
+    let after = t.relative_position(doc, 1, 0)?
+    let before = t.relative_position(doc, 1, -1)?
+    let end = t.relative_position(doc, 3, 0)?
+    let start = t.relative_position(doc, 0, -1)?
+    edit(mut doc, t, 1, 0, "xy")
+    let root: y.PositionType = .Root("t")
+    assert resolve(doc, after) == (root.clone(), 3, 0)
+    assert resolve(doc, before) == (root.clone(), 1, -1)
+    assert resolve(doc, end) == (root.clone(), 5, 0)
+    assert resolve(doc, start) == (root.clone(), 0, -1)
+    // A deleted unit leaves the place where it was, whichever way it is tied.
+    edit(mut doc, t, 2, 2, "")
+    assert resolve(doc, after) == (root.clone(), 2, 0)
+    let .Some(kept) = doc.absolute_position_ignoring_undo(after) else { assert false }
+    assert kept.index == 2
+}
+
+test "an absolute position in a nested type has its handle, and is at the start once it is deleted" {
+    let doc = Doc.new(7, 0)
+    // Or the deletion collects the type and what is in it.
+    doc.gc = false
+    let a = doc.array("a")?
+    let inner: Option<y.Array> = .None
+    doc.transact(.{}, { mut tx =>
+        let n = a.insert_array(mut tx, 0) catch { y.LengthExceeded {} => assert false }
+        n.insert(mut tx, 0, [y.Value.number(1.0), y.Value.number(2.0)]) catch { _ => assert false }
+        inner = .Some(n)
+    }, { _, _ => {} })
+    let .Some(n) = inner else { assert false }
+    let second = n.relative_position(doc, 1, 0)?
+    let end = n.relative_position(doc, 2, 0)?
+    let nested: y.PositionType = .Nested(.Array(n))
+    assert resolve(doc, second) == (nested.clone(), 1, 0)
+    assert resolve(doc, end) == (nested.clone(), 2, 0)
+    doc.transact(.{}, { mut tx => a.delete(mut tx, 0, 1) catch { y.LengthExceeded {} => assert false } }, { _, _ => {} })
+    assert resolve(doc, second) == (nested.clone(), 0, 0)
+    assert resolve(doc, end) == (nested.clone(), 0, 0)
+}
+
+test "a position in unknown or collected data does not resolve" {
+    let doc = Doc.new(7, 0)
+    let _t = abc_text(mut doc)?
+    let cases: Vec<Vec<u8>> = [
+        // A unit, and a type, that this document has not.
+        [0, 7, 3, 0],
+        [0, 8, 0, 0],
+        [2, 7, 3, 0],
+        [2, 8, 0, 0],
+        // A unit that holds no type.
+        [2, 7, 0, 0],
+    ]
+    for bytes in cases {
+        let p = y.RelativePosition.decode(bytes)?
+        assert doc.absolute_position(p).is_none()
+    }
+}
+
+test "a position in a type that was deleted and collected does not resolve" {
+    let doc = Doc.new(7, 0)
+    let a = doc.array("a")?
+    let inner: Option<y.Array> = .None
+    doc.transact(.{}, { mut tx =>
+        let n = a.insert_array(mut tx, 0) catch { y.LengthExceeded {} => assert false }
+        n.insert(mut tx, 0, [y.Value.number(1.0)]) catch { _ => assert false }
+        inner = .Some(n)
+    }, { _, _ => {} })
+    let .Some(n) = inner else { assert false }
+    let first = n.relative_position(doc, 0, 0)?
+    let end = n.relative_position(doc, 1, 0)?
+    doc.transact(.{}, { mut tx => a.delete(mut tx, 0, 1) catch { y.LengthExceeded {} => assert false } }, { _, _ => {} })
+    assert doc.absolute_position(first).is_none()
+    assert doc.absolute_position(end).is_none()
+}
+
+// Yjs creates the root that it is asked about.
+test "resolving creates no root" {
+    let doc = Doc.new(7, 0)
+    let other = Doc.new(8, 0)
+    let t = abc_text(mut other)?
+    let end = t.relative_position(other, 3, 0)?
+    let before = doc.encode_state_as_update([0])?
+    assert resolve(doc, end) == (.Root("t"), 0, 0)
+    assert doc.encode_state_as_update([0])? == before
+    // Still a root of any kind.
+    let _map = doc.map("t")?
+}
+
+test "no damaged position traps" {
+    let doc = Doc.new(7, 0)
+    let t = abc_text(mut doc)?
+    let good = t.relative_position(doc, 1, -1)?.encode()
+    let resolved: u64 = 0
+    for at in 0..good.len() {
+        for byte in 0..256 {
+            let bytes = good.clone()
+            bytes[at] = byte.to_u8()
+            if (try y.RelativePosition.decode(bytes)) is .Ok(p) {
+                if doc.absolute_position(p).is_some() {
+                    resolved += 1
+                }
+            }
+        }
+    }
+    assert resolved > 0
+}

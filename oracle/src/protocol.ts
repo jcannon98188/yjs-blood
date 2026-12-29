@@ -37,6 +37,8 @@ const OP = {
   deliverV2: 39,
   redeliverV2: 40,
   syncV2: 41,
+  relativePosition: 96,
+  readPosition: 97,
   newAwareness: 64,
   awarenessSetTime: 65,
   awarenessTick: 66,
@@ -50,7 +52,7 @@ const OP = {
   syncStep1: 80,
   syncUpdate: 81,
   syncRead: 82,
-  tool: 96,
+  tool: 112,
 } as const
 const TOOL = { merge: 1, convert: 2, diff: 3, stateVector: 4, meta: 5, obfuscate: 6, decodeStateVector: 7 } as const
 /** The document's default, which Yjs has no counterpart of. */
@@ -353,6 +355,20 @@ class Writer {
         this.u32(step.doc)
         this.string(step.text)
         this.u64(BigInt(step.byte))
+        break
+      case 'relativePosition':
+        this.u32(step.doc)
+        this.place(step.at)
+        this.position(step.index)
+        this.u64(BigInt.asUintN(64, BigInt(step.assoc)))
+        break
+      case 'readPosition':
+        this.u32(step.doc)
+        this.u8(step.bytes === undefined ? 1 : 0)
+        // A form still open belongs to a script that has not been run on Yjs.
+        if (step.bytes === undefined) this.string(step.text!)
+        else this.bytes(step.bytes)
+        this.u8(step.follow ? 1 : 0)
         break
       case 'syncStep1':
         this.u32(step.doc)

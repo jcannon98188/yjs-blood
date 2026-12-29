@@ -41,7 +41,7 @@ const UPDATE_V2: u8 = 38 // doc:u32
 const DELIVER_V2: u8 = 39 // to:u32, count:u32
 const REDELIVER_V2: u8 = 40 // to:u32, at:u32
 const SYNC_V2: u8 = 41 // from:u32, to:u32
-const TOOL: u8 = 96 // a function on updates and its arguments (see tool_steps.blood)
+const TOOL: u8 = 112 // a function on updates and its arguments (see tool_steps.blood)
 
 // A result is a kind and its payload.
 const NOTHING: u8 = 0
@@ -184,6 +184,8 @@ priv fn step(
         tool_step(mut r, mut response)?
     } else if op >= SYNC_STEP1 && op <= SYNC_READ {
         push_value_result(mut response, sync_message_step(op, mut r, mut docs, filters, peers)?)
+    } else if op >= RELATIVE_POSITION {
+        position_step(op, mut r, mut docs, mut response)?
     } else {
         awareness_step(op, mut r, mut awareness, mut response)?
     }

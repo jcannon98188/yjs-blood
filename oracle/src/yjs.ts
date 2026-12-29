@@ -4,6 +4,7 @@ import { awarenessOracle } from './awareness.ts'
 import * as Y from 'yjs'
 import { syncOracle } from './sync.ts'
 import { toolOracle } from './tools.ts'
+import { positionOracle } from './positions.ts'
 import type { ArrayOperation, GcFilter, NestedOperation, Operation, Pick, Place, Result, Script, Source, Step, TextOperation, TypeKind, Value } from './script.ts'
 
 class ScriptFailed extends Error {}
@@ -483,6 +484,7 @@ export function runKeeping(script: Script, docs: Y.Doc[]): Result[] {
       const update = v2 ? logV2[i] : log[i]
       return update === undefined ? [] : deliver(docs[to], update, v2, reportV2)
     })
+  const position = positionOracle(docs, find, deepWellFormed)
   const run = () => script.map((step): Result => {
     switch (step.op) {
       case 'newDoc': {
@@ -563,6 +565,14 @@ export function runKeeping(script: Script, docs: Y.Doc[]): Result[] {
         return read(() => readText(docs[step.doc].getText(step.text), step))
       case 'tool':
         return tool(step)
+      case 'relativePosition':
+      case 'readPosition':
+        try {
+          return position(step)
+        } catch (error) {
+          if (!expected(error)) throw error
+          return { kind: 'error' }
+        }
       case 'syncStep1':
       case 'syncUpdate':
       case 'syncRead':

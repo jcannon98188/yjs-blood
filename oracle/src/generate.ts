@@ -224,7 +224,34 @@ const json: Family = {
   finalReads: [],
 }
 
-export const families = [maps, arrays, texts, nested, json]
+const assoc = fc.oneof(
+  { weight: 6, arbitrary: fc.constantFrom(0, -1) },
+  { weight: 1, arbitrary: fc.constantFrom(1, 63, -64, Number.MAX_SAFE_INTEGER, -Number.MAX_SAFE_INTEGER) },
+)
+
+const positionPick = fc.record({
+  // Mostly a recent one.
+  from: fc.integer({ min: -4, max: 3 }),
+  form: fc.constantFrom('binary' as const, 'json' as const),
+  damage: fc.oneof(
+    { weight: 6, arbitrary: fc.constant('none' as const) },
+    { weight: 1, arbitrary: fc.constantFrom('cut' as const, 'flip' as const, 'append' as const) },
+  ),
+  at: fc.nat(99),
+  byte: fc.nat(255),
+})
+
+/** Relative positions made, sent and resolved as the types under them change. */
+const positions: Family = {
+  operations: [],
+  reads: [
+    { weight: 2, arbitrary: fc.record({ op: fc.constant('relativePosition' as const), doc, at: place, assoc, pick }) },
+    { weight: 2, arbitrary: fc.record({ op: fc.constant('readPosition' as const), doc, follow: fc.boolean(), pick: positionPick }) },
+  ],
+  finalReads: [],
+}
+
+export const families = [maps, arrays, texts, nested, json, positions]
 
 const { operations } = fc.letrec<{ operation: Operation; operations: Operation[] }>((tie) => ({
   operation: fc.oneof(
