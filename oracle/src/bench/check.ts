@@ -31,12 +31,12 @@ function floor(quantity: Verdict['quantity'], big: Measured[Verdict['target']]):
 }
 
 /**
- * The same for Yjs. Its encoding and load are timed inside its process, not taken as the difference of
- * two runs, so they mean something far sooner: raised to the port's floor, a short one that grew with
- * the document would read as not having grown at all.
+ * The same for Yjs. Its times are taken inside its process, not as the difference of two runs, so
+ * they mean something far sooner: raised to the port's floor, a short one that grew with the document
+ * would read as not having grown at all.
  */
 function yjsFloor(quantity: Verdict['quantity'], big: Measured[Verdict['target']]): number {
-  return quantity === 'encode' || quantity === 'load' ? 0.01 : floor(quantity, big)
+  return quantity === 'memory' ? floor(quantity, big) : 0.01
 }
 
 export function check(small: Measured, big: Measured): Verdict[] {

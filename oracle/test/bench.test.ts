@@ -22,15 +22,18 @@ test('a time lost in the noise of a subtraction is read as the smallest one that
 
 test('Yjs’s short times are not raised to what the port’s are out by', () => {
   // B1.2 at N and 4N: both sides are linear, and Yjs's encoding and load take well under the port's floors.
-  const at = (encode: number, load: number, yjsEncode: number, yjsLoad: number): Measured => {
-    const port = { apply: 1, encode, load, memory: 1, replay: 1 }
-    return { yjs: { apply: 1, encode: yjsEncode, load: yjsLoad, memory: 1 }, native: port, wasm: port }
+  const at = (encode: number, load: number, yjsEncode: number, yjsLoad: number, apply = 1, yjsApply = 1): Measured => {
+    const port = { apply, encode, load, memory: 1, replay: 1 }
+    return { yjs: { apply: yjsApply, encode: yjsEncode, load: yjsLoad, memory: 1 }, native: port, wasm: port }
   }
   const small = at(0.59, 0.666, 0.0558, 0.0757)
   const failed = (big: Measured) => check(small, big).filter((verdict) => verdict.failed)
   assert.deepEqual(failed(at(2.29, 2.3, 0.232, 0.247)), [])
   // A port that grows with the square still fails.
   assert.equal(failed(at(9.44, 10.7, 0.232, 0.247)).length, 4)
+  // B1.6: the apply grows less than the document does, and Yjs's is under the port's floor at both sizes.
+  const apply = (port: number, yjs: number) => at(1, 1, 1, 1, port, yjs)
+  assert.deepEqual(check(apply(4.65, 0.669), apply(12.8, 1.04)).filter((verdict) => verdict.failed), [])
 })
 
 test('Yjs’s memory grows with the document, not with what V8 sets aside for any run', () => {
