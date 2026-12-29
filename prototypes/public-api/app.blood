@@ -1,0 +1,85 @@
+// PROTOTYPE (throwaway). The proposed public API, as a program that would use it.
+namespace app
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    try {
+        edit()?
+        0
+    } catch {
+        _ => {
+            std.sys.Stdio.eprintln("app failed")
+            1
+        }
+    }
+}
+
+fn edit() needs { std.sys.Stdio } fails { y.TypeMismatch, y.OutOfRange, y.Malformed } {
+    // 1. A document and its root types.
+    let doc = y.Doc.new(1, 42)
+    let body = doc.text("body")?
+    let meta = doc.map("meta")?
+    let todos = doc.array("todos")?
+
+    // 2. Every write happens in a transaction. The observer is handed to the call,
+    //    so it can capture and change local state.
+    let outbox: Vec<Vec<u8>> = []
+    let dirty: bool = false
+
+    doc.transact(y.Origin { kind: "keyboard" }, { mut tx =>
+        body.insert(mut tx, 0, "hello")?
+        meta.set(mut tx, "title", .Str("Notes"))
+
+        // Nested types: insert it empty, get a handle, fill it. No preliminary types.
+        let todo = todos.insert_map(mut tx, 0)?
+        todo.set(mut tx, "done", .Bool(false))
+        let label = todo.set_text(mut tx, "label")
+        label.insert(mut tx, 0, "buy milk")?
+
+        // Reads take the document, inside a transaction or out.
+        let end = body.len(tx.doc)
+        body.insert(mut tx, end, " world")?
+    }, { mut d, event =>
+        match event {
+            .Changed(changed) => {
+                if d.is_within(changed, .Array(todos)) { dirty = true }
+                if changed == .Text(body) {
+                    let ops = d.delta(body)
+                }
+            }
+            .Update => outbox.push(d.update_v1()),
+            .AfterTransaction => {}
+        }
+    })?
+
+    // 3. Outside a transaction, reads just work.
+    std.sys.Stdio.eprintln(body.to_str(doc))
+    let cursor = body.utf16_index(doc, 5)?
+
+    // 4. Syncing with a peer: same observer shape, `origin` marks who sent it.
+    let peer = y.Doc.new(2, 7)
+    let diff = doc.encode_state_as_update(peer.encode_state_vector())?
+    peer.apply_update(diff, y.Origin { kind: "websocket", id: 3 }, { mut d, event =>
+        if event == .Update && d.origin() != "websocket" { outbox.push(d.update_v1()) }
+    })?
+
+    // 5. An observer may write. It opens a transaction, which is queued behind the
+    //    current one and reported to this same observer, as in Yjs.
+    doc.transact(.{}, { mut tx =>
+        body.delete(mut tx, 0, 1)?
+    }, { mut d, event =>
+        if event == .Changed(.Text(body)) {
+            d.transact(y.Origin { kind: "stamp" }, { mut tx =>
+                meta.set(mut tx, "edited", .Bool(true))
+            }, { _, _ => })
+        }
+    })?
+
+    // 6. An app that always wants the same handling wraps `transact` once.
+    write(mut doc, mut outbox, { mut tx => body.insert(mut tx, 0, "!")? })?
+}
+
+fn write(mut doc: y.Doc, mut outbox: Vec<Vec<u8>>, body: (mut y.Txn) -> () fails E) fails E {
+    doc.transact(.{}, body, { mut d, event =>
+        if event == .Update { outbox.push(d.update_v1()) }
+    })?
+}

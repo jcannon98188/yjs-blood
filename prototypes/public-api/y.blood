@@ -1,0 +1,115 @@
+// PROTOTYPE (throwaway). Signatures only: every body is a stub, nothing here works.
+// Its one job is to let the checker say whether app.blood is expressible in Blood.
+namespace y
+
+/// Stand-in for the value type of "Representing JavaScript values".
+pub enum Value {
+    Null
+    Bool(bool)
+    Number(f64)
+    Str(str)
+}
+
+/// Why a transaction happened. `kind` stands in for Yjs matching an origin by its
+/// constructor; the default is Yjs's `null`.
+pub struct Origin {
+    pub kind: str = ""
+    pub id: u64 = 0
+}
+
+pub struct OutOfRange {}
+pub struct TypeMismatch {}
+pub struct Malformed {}
+
+// Shared types are small handles into one document. They hold no borrow.
+@derive(Copy, Eq)
+pub struct Text {
+    pub id: u64
+}
+
+@derive(Copy, Eq)
+pub struct Array {
+    pub id: u64
+}
+
+@derive(Copy, Eq)
+pub struct Map {
+    pub id: u64
+}
+
+@derive(Copy, Eq)
+pub enum Shared {
+    Text(y.Text)
+    Array(y.Array)
+    Map(y.Map)
+}
+
+/// What an observer is told. Details are read from the document while the handler runs.
+@derive(Copy, Eq)
+pub enum Event {
+    Changed(y.Shared)
+    Update
+    AfterTransaction
+}
+
+pub struct Doc {
+    pub client_id: u64
+}
+
+/// The right to write. Only `transact` and `apply_update` make one.
+pub struct Txn {
+    pub doc: y.Doc
+}
+
+// The client ID is given; `seed` feeds the IDs Yjs would draw at random later.
+pub fn Doc.new(client_id: u64, seed: u64) -> y.Doc { y.Doc { client_id } }
+
+pub fn Doc.text(mut doc: y.Doc, name: str) -> y.Text fails { y.TypeMismatch } { y.Text { id: 0 } }
+pub fn Doc.array(mut doc: y.Doc, name: str) -> y.Array fails { y.TypeMismatch } { y.Array { id: 1 } }
+pub fn Doc.map(mut doc: y.Doc, name: str) -> y.Map fails { y.TypeMismatch } { y.Map { id: 2 } }
+
+pub fn Doc.transact(
+    mut doc: y.Doc,
+    origin: y.Origin,
+    body: (mut y.Txn) -> () fails E,
+    observe: (mut y.Doc, y.Event) -> (),
+) fails E {
+    let tx = y.Txn { doc: y.Doc.new(doc.client_id, 0) }
+    body(mut tx)?
+    observe(mut doc, .Update)
+}
+
+pub fn Doc.apply_update(
+    mut doc: y.Doc,
+    update: [u8],
+    origin: y.Origin,
+    observe: (mut y.Doc, y.Event) -> (),
+) fails { y.Malformed } {
+    observe(mut doc, .Update)
+}
+
+pub fn Doc.encode_state_vector(doc: y.Doc) -> Vec<u8> { [] }
+pub fn Doc.encode_state_as_update(doc: y.Doc, state_vector: [u8]) -> Vec<u8> fails { y.Malformed } { [] }
+
+// Valid only inside an observer.
+pub fn Doc.update_v1(doc: y.Doc) -> Vec<u8> { [] }
+pub fn Doc.origin(doc: y.Doc) -> view str { "" }
+pub fn Doc.delta(mut doc: y.Doc, text: y.Text) -> Vec<str> { [] }
+pub fn Doc.keys_changed(doc: y.Doc, map: y.Map) -> Vec<str> { [] }
+/// Is `inner` the type `outer` or nested inside it? Replaces `observeDeep`.
+pub fn Doc.is_within(doc: y.Doc, inner: y.Shared, outer: y.Shared) -> bool { true }
+
+// Text. Positions count UTF-16 code units.
+pub fn Text.insert(t: y.Text, mut tx: y.Txn, index: u64, s: str) fails { y.OutOfRange } {}
+pub fn Text.delete(t: y.Text, mut tx: y.Txn, index: u64, len: u64) fails { y.OutOfRange } {}
+pub fn Text.len(t: y.Text, doc: y.Doc) -> u64 { 0 }
+pub fn Text.to_str(t: y.Text, doc: y.Doc) -> str { "" }
+pub fn Text.utf16_index(t: y.Text, doc: y.Doc, byte_index: u64) -> u64 fails { y.OutOfRange } { byte_index }
+
+pub fn Map.set(m: y.Map, mut tx: y.Txn, key: str, move v: y.Value) {}
+pub fn Map.get(m: y.Map, doc: y.Doc, key: str) -> Option<y.Value> { .None }
+pub fn Map.set_text(m: y.Map, mut tx: y.Txn, key: str) -> y.Text { y.Text { id: 3 } }
+
+pub fn Array.push(a: y.Array, mut tx: y.Txn, move vs: Vec<y.Value>) {}
+pub fn Array.insert(a: y.Array, mut tx: y.Txn, index: u64, move vs: Vec<y.Value>) fails { y.OutOfRange } {}
+pub fn Array.insert_map(a: y.Array, mut tx: y.Txn, index: u64) -> y.Map fails { y.OutOfRange } { y.Map { id: 4 } }
