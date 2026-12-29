@@ -295,7 +295,10 @@ priv fn deep_equal(a: y.Value, b: y.Value) -> bool {
     match a {
         .Object(left) => {
             let .Object(right) = b else { return false }
-            if left.contains("constructor") || left.len() != right.len() {
+            if left.len() != right.len() {
+                return false
+            }
+            if left.get("constructor") is .Some(own) && !(own is .Undefined) {
                 return false
             }
             if right.get("constructor") is .Some(constructor) {
@@ -305,7 +308,11 @@ priv fn deep_equal(a: y.Value, b: y.Value) -> bool {
             }
             for key in left.keys() {
                 let .Some(x) = left.get(key) else { assert false }
-                if !deep_equal(x, right.get(key) ?? .Undefined) {
+                let same = match right.get(key) {
+                    .Some(y) => deep_equal(x, y),
+                    .None => equals_missing(x, key),
+                }
+                if !same {
                     return false
                 }
             }
@@ -324,6 +331,21 @@ priv fn deep_equal(a: y.Value, b: y.Value) -> bool {
             true
         }
         _ => a == b,
+    }
+}
+
+/// Whether `x` equals what an object without the key `key` answers for it: undefined, or what every
+/// JavaScript object inherits. Of the inherited, only the `__proto__` object can be equalled.
+priv fn equals_missing(x: y.Value, key: str) -> bool {
+    match key {
+        "__proto__" => match x {
+            .Object(o) => o.len() == 0,
+            _ => false,
+        },
+        "constructor" | "hasOwnProperty" | "isPrototypeOf" | "propertyIsEnumerable" | "toLocaleString"
+        | "toString" | "valueOf" | "__defineGetter__" | "__defineSetter__" | "__lookupGetter__"
+        | "__lookupSetter__" => false,
+        _ => x is .Undefined,
     }
 }
 
