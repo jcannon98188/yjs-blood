@@ -4,7 +4,7 @@
 namespace y
 
 /// A text in one document. It holds no borrow of the document.
-@derive(Copy)
+@derive(Copy, Eq)
 pub struct Text {
     priv index: u64
 }

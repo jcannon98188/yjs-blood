@@ -35,7 +35,10 @@ test "transact inside a body joins the open transaction, whose origin stands" {
         m.set(mut tx, "a", .Number(1.0))?
         tx.transact({ mut inner => m.set(mut inner, "b", .Number(2.0))? })?
         m.set(mut tx, "c", .Number(3.0))?
-    }, { mut d, _ =>
+    }, { mut d, event =>
+        if event != .Update {
+            return
+        }
         updates.push(d.update_v1())
         let origin = d.origin()
         origins.push("${origin.kind} ${origin.id}")
@@ -54,7 +57,10 @@ test "a transaction started by an observer runs at once and is reported after th
     let m = doc.map("m")?
     let updates: Vec<Vec<u8>> = []
     let origins: Vec<str> = []
-    doc.transact(.{ kind: "first" }, { mut tx => m.set(mut tx, "a", .Number(1.0))? }, { mut d, _ =>
+    doc.transact(.{ kind: "first" }, { mut tx => m.set(mut tx, "a", .Number(1.0))? }, { mut d, event =>
+        if event != .Update {
+            return
+        }
         updates.push(d.update_v1())
         let origin = d.origin()
         origins.push(origin.kind.clone())

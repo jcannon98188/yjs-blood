@@ -1,3 +1,4 @@
 {
-    "affine": ["y.Doc"]
+    "allow": ["lex_banned_suffix"],
+    "affine": ["y.Doc", "y.Budget"]
 }

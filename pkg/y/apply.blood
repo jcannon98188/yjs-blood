@@ -6,17 +6,29 @@
 // the store sees it.
 namespace y
 
-/// Applies a v1 update. What builds on structs the document lacks is held as pending, and applied
-/// by the update that fills the gap.
-priv fn apply(mut doc: y.Doc, update: [u8]) fails { y.Malformed } {
-    let done = try apply_v1(mut doc, update)
+/// Applies an update of either format. What builds on structs the document lacks is held as
+/// pending, and applied by the update that fills the gap.
+priv fn apply(mut doc: y.Doc, update: [u8], v2: bool) fails { y.Malformed } {
+    let done = try apply_bytes(mut doc, update, v2)
     let .Ok(_) = move done else { fail y.Malformed {} }
 }
 
-priv fn apply_v1(mut doc: y.Doc, update: [u8]) fails { lib0.Malformed } {
+priv fn apply_bytes(mut doc: y.Doc, update: [u8], v2: bool) fails { lib0.Malformed } {
+    // Once: nothing is pending while the pending structs are applied, so they cannot ask again.
+    let cap = doc.decode_cap
+    if apply_once(mut doc, update, v2, cap)? {
+        let .Some(pending) = std.mem.replace(mut doc.store.pending_structs, .None) else { return }
+        // The document wrote it, so it is not capped.
+        let _retry = apply_once(mut doc, pending.update.view_of(), true, std.u64.MAX)?
+    }
+}
+
+/// Applies an update that may decode to `cap` structs, values and delete ranges. Answers whether
+/// what was pending before is now worth another try.
+priv fn apply_once(mut doc: y.Doc, update: [u8], v2: bool, cap: u64) -> bool fails { lib0.Malformed } {
     let r = std.bytes.Reader.new(update)
-    let d = decoder_v1()?
-    let budget = new_budget(doc.decode_cap)
+    let d = if v2 { decoder_v2(mut r)? } else { decoder_v1()? }
+    let budget = new_budget(cap)
     let structs = read_structs(mut d, mut r, mut budget)?
     // The delete set is read before anything is written, so that the cap leaves the document
     // unchanged. Bytes that are otherwise wrong are applied as far as they go.
@@ -31,20 +43,7 @@ priv fn apply_v1(mut doc: y.Doc, update: [u8]) fails { lib0.Malformed } {
         fail lib0.Malformed {}
     }
     retry_deletes(mut doc, move rest)?
-    // Once: nothing is pending while the pending structs are applied, so they cannot ask again.
-    if retry {
-        let .Some(pending) = std.mem.replace(mut doc.store.pending_structs, .None) else { return }
-        let r = std.bytes.Reader.new(pending.update.view_of())
-        let d = decoder_v2(mut r)?
-        // The document wrote it, so it is not capped.
-        let uncapped = new_budget(std.u64.MAX)
-        let structs = read_structs(mut d, mut r, mut uncapped)?
-        let ranges: Vec<Range> = []
-        read_delete_set(mut d, mut r, mut uncapped, mut ranges)?
-        let _retry = take_structs(mut doc, move structs)?
-        let rest = apply_delete_set(mut doc, move ranges)?
-        retry_deletes(mut doc, move rest)?
-    }
+    retry
 }
 
 /// Integrates what can be of `structs` and adds the rest to what is pending. Answers whether what was
