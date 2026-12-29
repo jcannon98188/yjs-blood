@@ -1,0 +1,269 @@
+namespace y
+
+// The model of `conflict_model_tests.blood` replayed against the real code: three documents, one
+// update per insert or delete, and after every step the store holds what the model says.
+//
+// Items are units here, as the store merges them. The model's client `c` is client ID `c + 1`.
+
+priv struct Exchange {
+    model: ConflictModel
+    docs: Vec<y.Doc>
+    /// The update each item was inserted with, by item index.
+    inserts: Vec<Vec<u8>>
+    /// The update that deletes each item, by item index.
+    deletes: Vec<Vec<u8>>
+    /// What the model tracks and no store holds.
+    heard: Vec<u64>
+    deleted: u64
+}
+
+priv fn exchange(model: ConflictModel) -> Exchange {
+    Exchange { model, docs: [], inserts: [], deletes: [], heard: [], deleted: 0 }
+}
+
+/// One unit of the sequence or of the key's history, in order.
+@derive(Copy)
+priv struct Unit {
+    item: u8
+    origin: Option<u8>
+    right_origin: Option<u8>
+    dead: bool
+    id: Id
+}
+
+priv fn item_index(m: ConflictModel, id: Id) -> u8 {
+    (id.client - 1).to_u8() * m.inserts + id.clock.to_u8()
+}
+
+priv fn units(m: ConflictModel, doc: y.Doc) -> Vec<Unit> {
+    let units: Vec<Unit> = []
+    let name = if m.shape == .MapKey { "m" } else { "a" }
+    let .Some(parent) = doc.store.roots.get_cloned(name) else { return units }
+    let sub: Option<str> = if m.shape == .MapKey { .Some("k") } else { .None }
+    let next = first_of(doc.store, parent, sub)
+    while next is .Some(key) {
+        let it = item(doc.store, key)
+        for offset in 0..it.len {
+            let id = Id { client: it.id.client, clock: it.id.clock + offset }
+            let origin: Option<u8> = if offset > 0 {
+                .Some(item_index(m, Id { client: id.client, clock: id.clock - 1 }))
+            } else {
+                match it.origin {
+                    .Some(before) => .Some(item_index(m, before)),
+                    .None => .None,
+                }
+            }
+            let right_origin: Option<u8> = match it.right_origin {
+                .Some(after) => .Some(item_index(m, after)),
+                .None => .None,
+            }
+            units.push(Unit { item: item_index(m, id), origin, right_origin, dead: it.deleted, id })
+        }
+        next = it.right
+    }
+    units
+}
+
+/// Puts one unit between the units `gap - 1` and `gap`, deleted ones included, which no public
+/// index can name.
+priv fn insert_at(mut tx: y.Txn, list: Vec<Unit>, gap: u64) fails { y.TypeMismatch } {
+    let a = tx.array("a")?
+    let left: Option<std.SlotMap.Key<Item>> = .None
+    if gap > 0 {
+        left = .Some(clean_end(mut tx.doc, list[gap - 1].id))
+    }
+    let right: Option<std.SlotMap.Key<Item>> = .None
+    if gap < list.len() {
+        right = .Some(clean_start(mut tx.doc, list[gap].id))
+    }
+    let _last = place_item(mut tx.doc, a.index, left, right, .Any([.Null]))
+}
+
+/// Runs a local write on one replica and keeps the update it reports.
+priv fn reported_by(mut doc: y.Doc, body: (mut y.Txn) -> () fails E) -> Vec<u8> fails E {
+    let update: Vec<u8> = []
+    doc.transact(.{}, body, { mut d, event =>
+        if event == .Update {
+            for byte in d.update_v1() {
+                update.push(byte)
+            }
+        }
+    })?
+    update
+}
+
+priv fn local_write(mut sut: Exchange, a: ModelAction) fails { y.TypeMismatch, y.LengthExceeded, y.ValueError } {
+    let docs = sut.docs.items.slice_mut(0, sut.docs.len())
+    match a {
+        .Insert { client, gap } => {
+            let doc = client.to_u64()
+            let list = units(sut.model, docs[doc])
+            let id = Id { client: client.to_u64() + 1, clock: state(docs[doc].store, client.to_u64() + 1) }
+            let map = sut.model.shape == .MapKey
+            let update = reported_by(mut docs[doc], { mut tx =>
+                if map {
+                    let m = tx.map("m")?
+                    m.set(mut tx, "k", .Null)?
+                } else {
+                    insert_at(mut tx, list, gap.to_u64())?
+                }
+            })?
+            let inserts = sut.inserts.items.slice_mut(0, sut.inserts.len())
+            inserts[item_index(sut.model, id).to_u64()] = move update
+        }
+        .Delete { client, item } => {
+            let doc = client.to_u64()
+            let index: u64 = 0
+            for unit in units(sut.model, docs[doc]) {
+                if unit.item == item {
+                    break
+                }
+                if !unit.dead {
+                    index += 1
+                }
+            }
+            let map = sut.model.shape == .MapKey
+            let update = reported_by(mut docs[doc], { mut tx =>
+                if map {
+                    let m = tx.map("m")?
+                    m.delete(mut tx, "k")
+                } else {
+                    let list = tx.array("a")?
+                    list.delete(mut tx, index, 1)?
+                }
+            })?
+            let deletes = sut.deletes.items.slice_mut(0, sut.deletes.len())
+            deletes[item.to_u64()] = move update
+        }
+        .Deliver { .. } | .DeliverDelete { .. } => assert false,
+    }
+}
+
+impl verify.Sut<ModelState, ModelAction> for Exchange {
+    fn reset(mut sut: Exchange) {
+        sut.docs.clear()
+        sut.inserts.clear()
+        sut.deletes.clear()
+        sut.heard.clear()
+        sut.deleted = 0
+        for client in 0..MODEL_CLIENTS {
+            sut.docs.push(Doc.new(client.to_u64() + 1, 0))
+            sut.heard.push(0)
+        }
+        for _ in 0..(MODEL_CLIENTS * sut.model.inserts) {
+            sut.inserts.push([])
+            sut.deletes.push([])
+        }
+    }
+
+    fn apply(mut sut: Exchange, a: ModelAction) fails { verify.Refused } {
+        let failed = false
+        match a {
+            .Deliver { to, item } => {
+                let docs = sut.docs.items.slice_mut(0, sut.docs.len())
+                let update = sut.inserts[item.to_u64()].clone()
+                try {
+                    docs[to.to_u64()].apply_update(update.view_of(), .{}, { _, _ => })?
+                } catch {
+                    y.Malformed { .. } => failed = true,
+                    y.Missing { .. } => failed = true,
+                }
+            }
+            .DeliverDelete { to, item } => {
+                let docs = sut.docs.items.slice_mut(0, sut.docs.len())
+                let update = sut.deletes[item.to_u64()].clone()
+                try {
+                    docs[to.to_u64()].apply_update(update.view_of(), .{}, { _, _ => })?
+                } catch {
+                    y.Malformed { .. } => failed = true,
+                    y.Missing { .. } => failed = true,
+                }
+                let heard = sut.heard.items.slice_mut(0, sut.heard.len())
+                heard[to.to_u64()] = heard[to.to_u64()] | bit(item)
+            }
+            .Insert { .. } => {
+                let done: Option<()> = try local_write(mut sut, a)
+                failed = done.is_none()
+            }
+            .Delete { client, item } => {
+                let done: Option<()> = try local_write(mut sut, a)
+                failed = done.is_none()
+                let heard = sut.heard.items.slice_mut(0, sut.heard.len())
+                heard[client.to_u64()] = heard[client.to_u64()] | bit(item)
+                sut.deleted = sut.deleted | bit(item)
+            }
+        }
+        if failed {
+            fail verify.Refused {}
+        }
+        for doc in 0..sut.docs.len() {
+            check_store(sut.docs[doc].store)
+        }
+    }
+
+    fn observe(sut: Exchange) -> ModelState {
+        let items: Vec<Option<ModelItem>> = []
+        for _ in 0..(MODEL_CLIENTS * sut.model.inserts) {
+            items.push(.None)
+        }
+        let replicas: Vec<ModelReplica> = []
+        for client in 0..sut.docs.len() {
+            let list: Vec<u8> = []
+            let dead: u64 = 0
+            for unit in units(sut.model, sut.docs[client]) {
+                list.push(unit.item)
+                if unit.dead {
+                    dead = dead | bit(unit.item)
+                }
+                // An item's writer says what it was inserted between.
+                if unit.id.client == client + 1 {
+                    let all = items.items.slice_mut(0, items.len())
+                    all[unit.item.to_u64()] = .Some(ModelItem { origin: unit.origin, right_origin: unit.right_origin })
+                }
+            }
+            replicas.push(ModelReplica { list, dead, heard: sut.heard[client] })
+        }
+        ModelState { items, replicas, deleted: sut.deleted }
+    }
+}
+
+/// Every step between the states the model explores, taken by the real code.
+priv fn conforms(m: ConflictModel) -> verify.Proof<ModelAction> {
+    let model = verify.spec<ConflictModel, ModelState, ModelAction>(m)
+    let found = model.try_explore(.{ name: "conflicts" })
+    model.try_conform(found.space, mut exchange(m), .{ name: "integration" })
+}
+
+// Replaying a step runs every step before it, so the everyday bounds are below the model's own and
+// the rest wait for the slow tier.
+
+test "the integration code takes every step of three concurrent inserts as the model does" {
+    conforms(ConflictModel { inserts: 3 }).assert_proved()
+}
+
+@timeout(ms: 600000)
+test "the integration code applies three inserts, a delete and repeats as the model does" {
+    conforms(ConflictModel { inserts: 3, deletes: 1 }).assert_proved()
+}
+
+test "the integration code settles three concurrent sets and a delete of a key as the model does" {
+    conforms(map_key(3, 1, .None)).assert_proved()
+}
+
+@tag("slow")
+@timeout(ms: 3600000)
+test "the integration code applies three inserts and two deletes as the model does" {
+    conforms(ConflictModel { inserts: 3, deletes: 2 }).assert_proved()
+}
+
+@tag("slow")
+@timeout(ms: 3600000)
+test "the integration code settles four concurrent sets and a delete of a key as the model does" {
+    conforms(map_key(4, 1, .None)).assert_proved()
+}
+
+@tag("slow")
+@timeout(ms: 3600000)
+test "the integration code takes every step of four concurrent inserts as the model does" {
+    conforms(ConflictModel { inserts: 4 }).assert_proved()
+}

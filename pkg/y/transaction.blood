@@ -83,6 +83,33 @@ pub fn Doc.transact_filtered(
     body(mut tx)?
 }
 
+/// Applies a v1 update from a peer as one transaction, and tells `observe` what it changed.
+///
+/// Each struct must come with or after everything it depends on: what does not is left out, and the
+/// call fails with `Missing`. A call that fails is not undone.
+pub fn Doc.apply_update(
+    mut doc: y.Doc,
+    update: [u8],
+    origin: y.Origin,
+    observe: (mut y.Doc, y.Event) -> (),
+) fails { y.Malformed, y.Missing } {
+    doc.apply_update_filtered(update, origin, { _ => true }, observe)?
+}
+
+/// `apply_update` with a `gc_filter`, as `transact_filtered` takes one.
+pub fn Doc.apply_update_filtered(
+    mut doc: y.Doc,
+    update: [u8],
+    origin: y.Origin,
+    gc_filter: (y.ItemInfo) -> bool,
+    observe: (mut y.Doc, y.Event) -> (),
+) fails { y.Malformed, y.Missing } {
+    let tx = y.Txn { doc: std.mem.replace(mut doc, y.Doc.new(0, 0)) }
+    begin(mut tx.doc, origin)
+    defer finish(mut doc, mut tx, gc_filter, observe)
+    apply(mut tx.doc, update)?
+}
+
 priv fn begin(mut doc: y.Doc, origin: y.Origin) {
     let before: Vec<u64> = []
     for client in 0..doc.store.clients.len() {

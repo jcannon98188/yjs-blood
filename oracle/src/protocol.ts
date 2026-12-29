@@ -18,6 +18,8 @@ const OP = {
   toJson: 11,
   parseJson: 12,
   newDocWith: 13,
+  deliver: 14,
+  sync: 15,
   arrayGet: 16,
   arrayLen: 17,
   arraySlice: 18,
@@ -171,6 +173,14 @@ class Writer {
         this.value(step.value)
         break
       case 'trap':
+        break
+      case 'deliver':
+        this.u32(step.to)
+        this.u32(step.count)
+        break
+      case 'sync':
+        this.u32(step.from)
+        this.u32(step.to)
         break
       case 'parseJson':
         this.string(step.text)

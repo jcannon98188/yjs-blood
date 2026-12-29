@@ -22,6 +22,8 @@ const MAP_ENTRIES: u8 = 10 // doc:u32, map:string
 const TO_JSON: u8 = 11 // value
 const PARSE_JSON: u8 = 12 // text:string
 const NEW_DOC_WITH: u8 = 13 // client_id:u64, seed:u64, gc:u8, filter:u8 (see gc.blood)
+const DELIVER: u8 = 14 // to:u32, count:u32 (see peer_steps.blood)
+const SYNC: u8 = 15 // from:u32, to:u32
 const ARRAY_GET: u8 = 16 // doc:u32, array:string, index:u64
 const ARRAY_LEN: u8 = 17 // doc:u32, array:string
 const ARRAY_SLICE: u8 = 18 // doc:u32, array:string, start:u64, end:u64 (the bits of an i64)
@@ -51,8 +53,9 @@ pub fn run(request: [u8]) -> Vec<u8> fails { BadRequest } {
     let docs: Vec<y.Doc> = []
     // The gc filter of each document.
     let filters: Vec<u8> = []
+    let peers = Peers { log: [], delivered: [] }
     for _ in 0..count {
-        step(mut r, mut docs, mut filters, mut response)?
+        step(mut r, mut docs, mut filters, mut peers, mut response)?
     }
     if !r.is_empty() {
         fail BadRequest {}
@@ -64,6 +67,7 @@ priv fn step(
     mut r: std.bytes.Reader,
     mut docs: Vec<y.Doc>,
     mut filters: Vec<u8>,
+    mut peers: Peers,
     mut response: std.bytes.Bytes,
 ) fails { BadRequest } {
     let op = read_u8(mut r)?
@@ -82,7 +86,9 @@ priv fn step(
         push_bytes_result(mut response, bytes)
     } else if op == UPDATE_V1 {
         let doc = read_doc(mut r, docs)?
-        let bytes = docs[doc].encode_state_as_update()
+        let encoded = try docs[doc].encode_state_as_update([0])
+        // The state vector of an empty document.
+        let .Ok(bytes) = move encoded else { assert false }
         push_bytes_result(mut response, bytes)
     } else if op == ECHO {
         let value = read_value(mut r)?
@@ -91,7 +97,13 @@ priv fn step(
         assert false
     } else if op == TRANSACT {
         let doc = read_doc(mut r, docs)?
-        push_value_result(mut response, transact_step(mut r, mut docs[doc], filters[doc])?)
+        let outcome = transact_step(mut r, mut docs[doc], filters[doc])?
+        record(mut peers, outcome)
+        push_value_result(mut response, outcome)
+    } else if op == DELIVER {
+        push_value_result(mut response, deliver_step(mut r, mut docs, filters, mut peers)?)
+    } else if op == SYNC {
+        push_value_result(mut response, sync_step(mut r, mut docs, filters)?)
     } else if op == MAP_GET {
         let doc = read_doc(mut r, docs)?
         map_get_step(mut r, mut docs[doc], mut response)?

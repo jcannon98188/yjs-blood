@@ -146,6 +146,16 @@ function transact(doc: Y.Doc, operations: Operation[]): (Uint8Array | null)[] {
   return updates
 }
 
+/** Applies `update` and answers the updates the document reported. */
+function deliver(doc: Y.Doc, update: Uint8Array): Uint8Array[] {
+  const updates: Uint8Array[] = []
+  const collect = (reported: Uint8Array) => updates.push(reported)
+  doc.on('update', collect)
+  Y.applyUpdate(doc, update)
+  doc.off('update', collect)
+  return updates
+}
+
 function rootName(item: Y.Item): string | undefined {
   const parent = item.parent as Y.AbstractType<unknown>
   return [...parent.doc!.share].find(([, type]) => type === parent)?.[0]
@@ -163,6 +173,9 @@ const gcFilters: Record<GcFilter, (item: Y.Item) => boolean> = {
 
 export function runOnYjs(script: Script): Result[] {
   const docs: Y.Doc[] = []
+  // What the transactions reported, and how much of it each document has been given.
+  const log: Uint8Array[] = []
+  const delivered: number[] = []
   return script.map((step): Result => {
     switch (step.op) {
       case 'newDoc': {
@@ -183,8 +196,21 @@ export function runOnYjs(script: Script): Result[] {
         return { kind: 'value', value: parseJson(step.text) }
       case 'trap':
         throw new Error('Yjs has no trap step')
-      case 'transact':
-        return { kind: 'value', value: transact(docs[step.doc], step.ops) }
+      case 'transact': {
+        const updates = transact(docs[step.doc], step.ops)
+        log.push(...updates.filter((update) => update !== null))
+        return { kind: 'value', value: updates }
+      }
+      case 'deliver': {
+        const next = delivered[step.to] ?? 0
+        const due = log.slice(next, next + step.count)
+        delivered[step.to] = next + due.length
+        return { kind: 'value', value: due.flatMap((update) => deliver(docs[step.to], update)) }
+      }
+      case 'sync': {
+        const update = Y.encodeStateAsUpdate(docs[step.from], Y.encodeStateVector(docs[step.to]))
+        return { kind: 'value', value: [update, ...deliver(docs[step.to], update)] }
+      }
       case 'mapGet':
         return read(() => docs[step.doc].getMap(step.map).get(step.key))
       case 'mapHas':

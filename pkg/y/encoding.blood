@@ -233,10 +233,17 @@ pub fn Doc.encode_state_vector(doc: y.Doc) -> Vec<u8> {
     e.into_bytes()
 }
 
-/// The whole document as one v1 update.
-pub fn Doc.encode_state_as_update(doc: y.Doc) -> Vec<u8> {
+/// What a peer at `state_vector` lacks, and every delete, as one v1 update. The state vector `[0]`
+/// is that of an empty document, so it gives the whole document.
+pub fn Doc.encode_state_as_update(doc: y.Doc, state_vector: [u8]) -> Vec<u8> fails { y.Malformed } {
+    let decoded = try decode_state_vector(state_vector)
+    let .Ok(seen) = move decoded else { fail y.Malformed {} }
+    let since: Vec<u64> = []
+    for client in doc.store.clients {
+        since.push(seen.get_cloned(client.id) ?? 0)
+    }
     let e = UpdateEncoder { rest: lib0.Encoder.new() }
-    write_structs(mut e, doc.store, [])
+    write_structs(mut e, doc.store, since)
     write_delete_set(mut e, deletes_in(doc.store))
     e.rest.into_bytes()
 }
