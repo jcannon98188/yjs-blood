@@ -1,11 +1,12 @@
 ---
 kind: ticket
 title: Change events
-status: open
+status: claimed
+claimed_by: impl-40
 blocked_by: [37]
 tags: [ready-for-agent, enhancement]
 created: 2026-12-29
-updated: 2026-12-29
+updated: 2026-12-29T14:18:46Z
 ---
 
 ## Question

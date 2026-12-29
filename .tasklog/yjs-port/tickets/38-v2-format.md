@@ -1,11 +1,12 @@
 ---
 kind: ticket
 title: v2 format
-status: open
+status: claimed
+claimed_by: impl-38
 blocked_by: [34, 37]
 tags: [ready-for-agent, enhancement]
 created: 2026-12-29
-updated: 2026-12-29
+updated: 2026-12-29T14:18:46Z
 ---
 
 ## Question

@@ -1,11 +1,12 @@
 ---
 kind: ticket
 title: Hostile input defences
-status: open
+status: claimed
+claimed_by: impl-35
 blocked_by: [31, 34]
 tags: [ready-for-agent, enhancement]
 created: 2026-12-29
-updated: 2026-12-29
+updated: 2026-12-29T14:18:45Z
 ---
 
 ## Question
