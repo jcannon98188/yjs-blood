@@ -18,6 +18,7 @@ pub enum XmlNode {
 
 /// Steps through the nodes under a fragment or an element, depth first. It holds no borrow of the
 /// document and is stepped with the one it was made from, which may change between two steps.
+/// Once the node it is at has been collected with its deleted parent, it answers nothing more.
 @derive(Copy)
 pub struct XmlWalker {
     /// The type walked.

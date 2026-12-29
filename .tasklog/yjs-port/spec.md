@@ -328,6 +328,7 @@ The one-hour deep run is not a condition for each milestone. It is run once, on 
 - `first_child`, `next_sibling`, `prev_sibling` and the walker pass over children that are not XML nodes (Yjs may answer them).
 - `XmlHook` and nested fragments have `next_sibling` and `prev_sibling` through `XmlNode` (Yjs has none).
 - A walker whose current node has been collected with its deleted parent ends (Yjs walks on from the old links).
+- A walker step or `next_sibling` from a deleted node follows the list as it is now (once the node is merged into a deleted neighbour, Yjs keeps following the links it had, and passes over what a peer has since put between).
 - `apply_delta` with a delete on a text with no items does nothing (Yjs throws a `TypeError`).
 - An empty string embed writes nothing (Yjs `insertEmbed` writes a zero-length struct).
 - A `null` embed is refused before writing (Yjs throws partway through).

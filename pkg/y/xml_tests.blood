@@ -430,8 +430,81 @@ test "children a peer put there that are no XML nodes are read, and skipped wher
     let .Element(e) = node else { assert false }
     assert e.node_name(doc) == "p" && node.prev_sibling(doc).is_none()
     assert e.children(doc).len() == 2
+    // The object before the element's own child, and the four before the element itself.
+    let .Some(inner) = e.first_child(doc) else { assert false }
+    assert inner.prev_sibling(doc).is_none() && node.next_sibling(doc).is_none()
+    assert walked(doc, f.walk(doc)) == ["p", "\u{130}"]
     assert f.query_selector(doc, "nothing").is_none()
     assert f.query_selector_all(doc, "P").len() == 1
     assert f.to_string(doc) == "[object Object]s3<p toString=\"x\">[object Object]<i̇></i̇></p>"
+    check_store(doc.store)
+}
+
+// Where a locale such as Turkish or Lithuanian would say otherwise, names are cased as JavaScript's
+// `toLowerCase` and `toUpperCase` case them.
+test "node names are cased without locale rules" {
+    let doc = Doc.new(7, 0)
+    let f = doc.xml_fragment("x")?
+    doc.transact(.{}, { mut tx =>
+        for name in ["I", "i", "\u{131}", "\u{130}", "\u{cc}"] {
+            let _e = f.push_element(mut tx, name)
+        }
+    }, { _, _ => })
+    assert f.to_string(doc) == "<i></i><i></i><\u{131}></\u{131}><i\u{307}></i\u{307}><\u{ec}></\u{ec}>"
+    assert names(doc, f.query_selector_all(doc, "i")) == ["I", "i", "\u{131}"]
+    assert names(doc, f.query_selector_all(doc, "\u{130}")) == ["\u{130}"]
+}
+
+// Yjs walks on from the links the collected node had and answers `after`.
+test "a walker whose current node has been collected with its deleted parent ends" {
+    let doc = Doc.new(7, 0)
+    let f = doc.xml_fragment("x")?
+    let elements: Vec<y.XmlElement> = []
+    doc.transact(.{}, { mut tx =>
+        let ul = f.push_element(mut tx, "ul")
+        let _a = ul.push_element(mut tx, "a")
+        let _b = ul.push_element(mut tx, "b")
+        let _after = f.push_element(mut tx, "after")
+        elements.push(ul)
+    }, { _, _ => })
+    let ul = elements[0]
+    let inside = f.walk(doc)
+    assert inside.next(doc).is_some()
+    let .Some(a) = inside.next(doc) else { assert false }
+    assert label(doc, a) == "a"
+    let on_it = f.walk(doc)
+    assert on_it.next(doc).is_some()
+    doc.transact(.{}, { mut tx => f.delete(mut tx, 0, 1)? }, { _, _ => })?
+    assert inside.next(doc).is_none()
+    assert a.next_sibling(doc).is_none() && a.prev_sibling(doc).is_none()
+    // The deleted parent itself is not collected, and is walked on from, as in Yjs.
+    assert walked(doc, on_it) == ["after"]
+    let .Some(after) = ul.next_sibling(doc) else { assert false }
+    assert label(doc, after) == "after"
+    check_store(doc.store)
+}
+
+// The current node and the one before it are deleted and merged into one, and a peer that had seen
+// neither deletion puts `x` after it. Yjs follows the links the node had and passes `x` over, in the
+// walk and in `nextSibling`.
+test "a walker and a sibling step from a node merged away follow the list as it is now" {
+    let doc = Doc.new(7, 0)
+    let f = doc.xml_fragment("x")?
+    doc.transact(.{}, { mut tx =>
+        for name in ["a", "b", "c"] {
+            let _e = f.push_element(mut tx, name)
+        }
+    }, { _, _ => })
+    let w = f.walk(doc)
+    assert w.next(doc).is_some()
+    let .Some(b) = w.next(doc) else { assert false }
+    doc.transact(.{}, { mut tx => f.delete(mut tx, 0, 1)? }, { _, _ => })?
+    doc.transact(.{}, { mut tx => f.delete(mut tx, 0, 1)? }, { _, _ => })?
+    // Client 9's `x` between `b` and 'c'.
+    doc.apply_update([1, 1, 9, 0, 199, 7, 1, 7, 2, 3, 1, 120, 0], .{}, { _, _ => })?
+    assert f.to_string(doc) == "<x></x><c></c>"
+    let .Some(next) = b.next_sibling(doc) else { assert false }
+    assert label(doc, next) == "x"
+    assert walked(doc, w) == ["x", "c"]
     check_store(doc.store)
 }
