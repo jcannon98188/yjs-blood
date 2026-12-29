@@ -1,0 +1,213 @@
+namespace y
+
+// Updates the port refuses, and that no bytes at all can trap it.
+
+/// Applies `update`, checks the store whatever happened, and names the outcome.
+priv fn outcome(mut doc: y.Doc, update: [u8]) -> u64 {
+    let result: u64 = APPLIED
+    try {
+        doc.apply_update(update, .{}, { _, _ => })?
+    } catch {
+        y.Malformed { .. } => result = REFUSED,
+        y.Missing { .. } => result = MISSING,
+    }
+    check_store(doc.store)
+    result
+}
+
+const APPLIED: u64 = 0
+const REFUSED: u64 = 1
+const MISSING: u64 = 2
+
+priv fn fresh(update: [u8]) -> u64 {
+    let doc = Doc.new(9, 0)
+    outcome(mut doc, update)
+}
+
+test "an update that arrives before what it builds on is refused as missing" {
+    // Client 1's second push, without its first.
+    let late: [u8; 14] = [1, 1, 1, 2, 136, 1, 1, 2, 125, 3, 125, 4, 0, 0]
+    assert fresh(late[0..13]) == MISSING
+    // A delete of units that are not here.
+    let delete: [u8; 6] = [0, 1, 1, 1, 0, 2]
+    assert fresh(delete) == MISSING
+}
+
+// Yjs takes a struct of no units.
+test "a struct of no units is refused" {
+    let update: [u8; 10] = [1, 1, 5, 0, 1, 1, 1, 97, 0, 0]
+    assert fresh(update) == REFUSED
+}
+
+// Yjs counts past 2^53 - 1 and loses precision.
+test "a struct that ends past the largest clock is refused" {
+    // Client 5, clock 2^53 - 1, one deleted unit.
+    let update: [u8; 17] = [1, 1, 5, 255, 255, 255, 255, 255, 255, 255, 15, 1, 1, 1, 97, 1, 0]
+    assert fresh(update) == REFUSED
+}
+
+// Yjs links the struct into one list and files it under another.
+test "a struct whose neighbours are in two different types is refused" {
+    let doc = Doc.new(9, 0)
+    // One null in `a` and one in `b`.
+    assert outcome(mut doc, [1, 2, 1, 0, 8, 1, 1, 97, 1, 126, 8, 1, 1, 98, 1, 126, 0]) == APPLIED
+    // Client 5 writes between them.
+    assert outcome(mut doc, [1, 1, 5, 0, 200, 1, 0, 1, 1, 1, 126, 0]) == REFUSED
+}
+
+test "a struct that names a later struct of its own client as a neighbour is refused" {
+    // Client 5's first struct, with itself as its origin.
+    assert fresh([1, 1, 5, 0, 136, 5, 0, 1, 126, 0]) == REFUSED
+}
+
+// Later tickets add these.
+test "collected structs, gaps, strings and nested parents are refused" {
+    // A GC struct.
+    assert fresh([1, 1, 5, 0, 0, 1, 0]) == REFUSED
+    // A Skip struct.
+    assert fresh([1, 1, 5, 0, 10, 1, 0]) == REFUSED
+    // Text content.
+    assert fresh([1, 1, 5, 0, 4, 1, 1, 97, 1, 120, 0]) == REFUSED
+    // A parent named by ID.
+    assert fresh([1, 1, 5, 0, 8, 0, 1, 0, 1, 126, 0]) == REFUSED
+}
+
+/// An update that sets `k` in `m` to `null` inside `depth` arrays.
+priv fn nested_update(depth: u64) -> Vec<u8> {
+    let update: Vec<u8> = []
+    let head: [u8; 11] = [1, 1, 5, 0, 40, 1, 1, 109, 1, 107, 1]
+    for byte in head {
+        update.push(byte)
+    }
+    for _ in 0..depth {
+        update.push(117)
+        update.push(1)
+    }
+    update.push(126)
+    update.push(0)
+    update
+}
+
+// Yjs recurses until the stack ends.
+test "a received value may nest as deep as a written one and no deeper" {
+    assert fresh(nested_update(512).view_of()) == APPLIED
+    assert fresh(nested_update(513).view_of()) == REFUSED
+    assert fresh(nested_update(200000).view_of()) == REFUSED
+}
+
+test "a __proto__ key in a received object is dropped, as Yjs never sets it" {
+    let doc = Doc.new(9, 0)
+    // `k` set to `{__proto__: null}`.
+    assert outcome(mut doc, [1, 1, 5, 0, 40, 1, 1, 109, 1, 107, 1, 118, 1, 9, 95, 95, 112, 114, 111, 116, 111, 95, 95, 126, 0]) == APPLIED
+    assert doc.map("m")?.get(doc, "k") == Option.Some(y.Value.Object(y.Object.new()))
+}
+
+test "a root a peer wrote takes its type from the first fetch" {
+    let doc = Doc.new(9, 0)
+    assert outcome(mut doc, [1, 1, 5, 0, 8, 1, 1, 97, 1, 126, 0]) == APPLIED
+    let a = doc.array("a")?
+    assert a.to_vec(doc) == [.Null]
+    assert (try doc.map("a")) is .Err(_)
+}
+
+/// Valid updates that together use every part of the format the port reads.
+priv fn samples() -> Vec<Vec<u8>> fails { y.TypeMismatch, y.ValueError, y.Malformed, y.LengthExceeded } {
+    let x = Doc.new(1, 0)
+    let other = Doc.new(2, 0)
+    let samples: Vec<Vec<u8>> = []
+    x.transact(.{}, { mut tx =>
+        let a = tx.array("a")?
+        let m = tx.map("m")?
+        a.push(mut tx, [.Str("é"), .Number(1.5), .Number(-70000.0), .Bool(true)])?
+        a.push(mut tx, [.Binary([1, 2])])?
+        m.set(mut tx, "k", .Array([.Null, .Undefined, .Number(0.1), .Bigint(-3)]))?
+        m.set(mut tx, "o", object([field("x", .Str("y"))]))?
+    }, { _, _ => })?
+    samples.push(x.encode_state_as_update([0])?)
+    let sv = x.encode_state_vector()
+    x.transact(.{}, { mut tx =>
+        let a = tx.array("a")?
+        let m = tx.map("m")?
+        a.insert(mut tx, 2, [.Number(7.0), .Number(8.0)])?
+        a.delete(mut tx, 0, 2)?
+        m.set(mut tx, "k", .Str("v"))?
+    }, { _, _ => })?
+    samples.push(x.encode_state_as_update(sv.view_of())?)
+    samples.push(x.encode_state_as_update([0])?)
+    let _ = outcome(mut other, samples[0].view_of())
+    other.transact(.{}, { mut tx =>
+        let a = tx.array("a")?
+        a.insert(mut tx, 2, [.Str("z")])?
+    }, { _, _ => })?
+    samples.push(other.encode_state_as_update([0])?)
+    samples
+}
+
+/// Applies `update` to an empty document and to one holding `base`, then edits each.
+priv fn survive(update: [u8], base: [u8]) {
+    for held in [false, true] {
+        let doc = Doc.new(9, 0)
+        if held {
+            assert outcome(mut doc, base) == APPLIED
+        }
+        let _ = outcome(mut doc, update)
+        // Editing what a bad update left behind works too. A received root takes its type from the
+        // first fetch, so neither fetch can mismatch.
+        try {
+            doc.transact(.{}, { mut tx =>
+                let a = tx.array("a")?
+                let m = tx.map("m")?
+                let len = a.len(tx.doc())
+                a.insert(mut tx, len / 2, [.Null])?
+                a.delete(mut tx, 0, 1)?
+                m.set(mut tx, "k", .Null)?
+                m.delete(mut tx, "o")
+            }, { mut d, event =>
+                if event == .Update { let _ = d.update_v1() }
+            })?
+        } catch {
+            y.TypeMismatch { .. } => assert false,
+            y.ValueError.TooDeep | y.ValueError.ConstructorKey | y.ValueError.NotInArray | y.ValueError.UnsafeInteger => assert false,
+            y.LengthExceeded { .. } => assert false,
+        }
+        check_store(doc.store)
+        let _ = try doc.encode_state_as_update([0])
+    }
+}
+
+test "every truncation of a valid update is refused or missing, never a trap" {
+    let all = samples()?
+    for sample in all {
+        for len in 0..sample.len() {
+            let cut = sample.view_of()[0..len]
+            assert fresh(cut) != APPLIED
+            survive(cut, all[0].view_of())
+        }
+    }
+}
+
+test "no single changed byte of a valid update traps" {
+    let all = samples()?
+    for sample in all {
+        for at in 0..sample.len() {
+            let was = sample[at]
+            for byte in [0u8, 1, 2, 5, 127, 128, 255, was ^ 1, was ^ 32, was ^ 64, was ^ 128] {
+                let changed = sample.clone()
+                changed[at] = byte
+                survive(changed.view_of(), all[0].view_of())
+            }
+        }
+    }
+}
+
+// The same bytes read as a state vector.
+test "a malformed state vector is refused, never a trap" {
+    let doc = Doc.new(9, 0)
+    for sample in samples()? {
+        for len in 0..sample.len() {
+            let _ = try doc.encode_state_as_update(sample.view_of()[0..len])
+        }
+    }
+    assert (try doc.encode_state_as_update([])) is .Err(_)
+    assert (try doc.encode_state_as_update([1, 1])) is .Err(_)
+}

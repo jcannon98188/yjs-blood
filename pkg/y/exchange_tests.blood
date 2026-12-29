@@ -1,0 +1,115 @@
+namespace y
+
+// Updates between documents. Expected bytes come from Yjs 13.6.33 with the `clientID` each
+// document is given here.
+
+/// Applies `update` and answers the updates the document reported.
+priv fn applied(mut doc: y.Doc, update: [u8]) -> Vec<Vec<u8>> fails { y.Malformed, y.Missing } {
+    let updates: Vec<Vec<u8>> = []
+    doc.apply_update(update, .{}, { mut d, event =>
+        if event == .Update { updates.push(d.update_v1()) }
+    })?
+    check_store(doc.store)
+    updates
+}
+
+priv fn full(doc: y.Doc) -> Vec<u8> fails { y.Malformed } {
+    doc.encode_state_as_update([0])?
+}
+
+test "an update from another peer fills an empty document" {
+    // push ['a', 'b', Uint8Array [9]] on the array `a`, set `k` to 1 on the map `m`.
+    let update: [u8; 30] = [1, 3, 1, 0, 8, 1, 1, 97, 2, 119, 1, 97, 119, 1, 98, 131, 1, 1, 1, 9, 40, 1, 1, 109, 1, 107, 1, 125, 1, 0]
+    let doc = Doc.new(2, 0)
+    let updates = applied(mut doc, update)?
+    assert updates.len() == 1
+    assert updates[0].view_of() == update
+    assert full(doc)?.view_of() == update
+    let a = doc.array("a")?
+    let m = doc.map("m")?
+    assert a.to_vec(doc) == [.Str("a"), .Str("b"), .Binary([9])]
+    assert m.get(doc, "k") == Option.Some(y.Value.Number(1.0))
+    assert doc.encode_state_vector().view_of() == [1, 1, 4]
+}
+
+test "concurrent inserts and a delete converge on Yjs's bytes in either delivery order" {
+    let p = Doc.new(1, 0)
+    let q = Doc.new(2, 0)
+    let r = Doc.new(3, 0)
+    let a = p.array("a")?
+    let b = q.array("a")?
+    let c = r.array("a")?
+    let sent: Vec<Vec<u8>> = []
+    run_on(mut p, mut sent, { mut tx => a.push(mut tx, numbers(1, 4))? })?
+    let _ = applied(mut q, sent[0].view_of())?
+    let _ = applied(mut r, sent[0].view_of())?
+    run_on(mut q, mut sent, { mut tx => b.insert(mut tx, 1, numbers(10, 12))? })?
+    run_on(mut r, mut sent, { mut tx => c.insert(mut tx, 1, numbers(20, 21))? })?
+    run_on(mut p, mut sent, { mut tx => a.delete(mut tx, 0, 2)? })?
+    assert sent[1].view_of() == [1, 1, 2, 0, 200, 1, 0, 1, 1, 2, 125, 10, 125, 11, 0]
+    assert sent[2].view_of() == [1, 1, 3, 0, 200, 1, 0, 1, 1, 1, 125, 20, 0]
+    assert sent[3].view_of() == [0, 1, 1, 1, 0, 2]
+
+    let at_p = applied(mut p, sent[2].view_of())?
+    let then_p = applied(mut p, sent[1].view_of())?
+    assert at_p[0].view_of() == [1, 1, 3, 0, 200, 1, 0, 1, 1, 1, 125, 20, 0]
+    assert then_p[0].view_of() == [1, 1, 2, 0, 200, 1, 0, 1, 1, 2, 125, 10, 125, 11, 0]
+    let at_q = applied(mut q, sent[3].view_of())?
+    let then_q = applied(mut q, sent[2].view_of())?
+    assert at_q[0].view_of() == [0, 1, 1, 1, 0, 2]
+    assert then_q[0].view_of() == [1, 1, 3, 0, 200, 1, 0, 1, 1, 1, 125, 20, 0]
+
+    let converged: [u8; 48] = [3, 1, 3, 0, 200, 1, 0, 1, 1, 1, 125, 20, 1, 2, 0, 200, 1, 0, 1, 1, 2, 125, 10, 125, 11, 3, 1, 0, 1, 1, 1, 97, 1, 129, 1, 0, 1, 136, 1, 1, 1, 125, 3, 1, 1, 1, 0, 2]
+    assert full(p)?.view_of() == converged
+    assert full(q)?.view_of() == converged
+    // The bytes hold origins, not positions, so the order is asserted on both.
+    let order: [y.Value; 4] = [.Number(10.0), .Number(11.0), .Number(20.0), .Number(3.0)]
+    assert a.to_vec(p) == order
+    assert b.to_vec(q) == order
+
+    // Only what `r` lacks.
+    let state = r.encode_state_vector()
+    assert state.view_of() == [2, 3, 1, 1, 3]
+    let diff = p.encode_state_as_update(state.view_of())?
+    assert diff.view_of() == [1, 1, 2, 0, 200, 1, 0, 1, 1, 2, 125, 10, 125, 11, 1, 1, 1, 0, 2]
+}
+
+test "concurrent sets of one key leave the higher client's value, as in Yjs" {
+    let s = Doc.new(1, 0)
+    let t = Doc.new(2, 0)
+    let w = Doc.new(3, 0)
+    let m = s.map("m")?
+    let n = t.map("m")?
+    let sent: Vec<Vec<u8>> = []
+    collect_into(mut s, mut sent, { mut tx => m.set(mut tx, "k", .Str("one"))? })?
+    collect_into(mut t, mut sent, { mut tx => n.set(mut tx, "k", .Str("two"))? })?
+    let first = applied(mut w, sent[1].view_of())?
+    let second = applied(mut w, sent[0].view_of())?
+    assert first[0].view_of() == sent[1].view_of()
+    // The loser arrives already deleted and is collected.
+    assert second[0].view_of() == [1, 1, 1, 0, 33, 1, 1, 109, 1, 107, 1, 1, 1, 1, 0, 1]
+    let converged: [u8; 31] = [2, 1, 2, 0, 40, 1, 1, 109, 1, 107, 1, 119, 3, 116, 119, 111, 1, 1, 0, 33, 1, 1, 109, 1, 107, 1, 1, 1, 1, 0, 1]
+    assert full(w)?.view_of() == converged
+    assert w.map("m")?.get(w, "k") == Option.Some(y.Value.Str("two"))
+    let at_s = applied(mut s, sent[1].view_of())?
+    assert at_s[0].view_of() == [1, 1, 2, 0, 40, 1, 1, 109, 1, 107, 1, 119, 3, 116, 119, 111, 1, 1, 1, 0, 1]
+    assert full(s)?.view_of() == converged
+}
+
+test "a whole state applied over part of it takes the struct from the part that is missing" {
+    let x = Doc.new(1, 0)
+    let z = Doc.new(2, 0)
+    let a = x.array("a")?
+    let sent: Vec<Vec<u8>> = []
+    run_on(mut x, mut sent, { mut tx => a.push(mut tx, numbers(1, 3))? })?
+    let early = full(x)?
+    run_on(mut x, mut sent, { mut tx => a.push(mut tx, numbers(3, 5))? })?
+    let late = full(x)?
+    let _ = applied(mut z, early.view_of())?
+    let events = applied(mut z, late.view_of())?
+    assert events.len() == 1
+    assert events[0].view_of() == [1, 1, 1, 2, 136, 1, 1, 2, 125, 3, 125, 4, 0]
+    assert full(z)?.view_of() == late.view_of()
+    // Nothing is new the second time.
+    assert applied(mut z, late.view_of())?.len() == 0
+}

@@ -24,6 +24,7 @@ pub fn Map.set(m: y.Map, mut tx: y.Txn, key: str, move value: y.Value) fails { y
     let id = Id { client, clock: state(tx.doc.store, client) }
     integrate(mut tx.doc.store, mut tx.doc.current.deleted, NewItem {
         id,
+        len: 1,
         origin,
         right_origin: .None,
         left,

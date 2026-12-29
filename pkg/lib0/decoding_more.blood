@@ -1,0 +1,53 @@
+// The reads that updates need besides those in `decoding.blood`, from lib0 0.2.121 `decoding.js`
+// (MIT, (c) Kevin Jahns). Each fails rather than read past the end.
+namespace lib0
+
+pub fn read_u8(mut r: std.bytes.Reader) -> u8 fails { lib0.Malformed } {
+    let .Some(byte) = r.u8() else { fail lib0.Malformed {} }
+    byte
+}
+
+/// A signed integer as its sign and magnitude, so that -0 stays apart from 0. A magnitude above
+/// 2^53 - 1 fails.
+pub fn read_var_int(mut r: std.bytes.Reader) -> (bool, u64) fails { lib0.Malformed } {
+    let first = read_u8(mut r)?
+    let negative = first & 0x40 != 0
+    let magnitude = (first & 0x3f).to_u64()
+    if first < 0x80 {
+        return (negative, magnitude)
+    }
+    let above = read_var_uint(mut r)?
+    if above > (MAX_SAFE_INTEGER >> 6) {
+        fail lib0.Malformed {}
+    }
+    (negative, magnitude | (above << 6))
+}
+
+/// A length, then that many bytes.
+pub fn read_var_bytes(mut r: std.bytes.Reader) -> Vec<u8> fails { lib0.Malformed } {
+    let len = read_var_uint(mut r)?
+    let .Some(bytes) = r.take(len) else { fail lib0.Malformed {} }
+    let out: Vec<u8> = []
+    for byte in bytes {
+        out.push(byte)
+    }
+    out
+}
+
+/// Big-endian.
+pub fn read_f32(mut r: std.bytes.Reader) -> f32 fails { lib0.Malformed } {
+    let .Some(bits) = r.u32_be() else { fail lib0.Malformed {} }
+    std.f32.from_bits(bits)
+}
+
+/// Big-endian.
+pub fn read_f64(mut r: std.bytes.Reader) -> f64 fails { lib0.Malformed } {
+    let .Some(bits) = r.u64_be() else { fail lib0.Malformed {} }
+    std.f64.from_bits(bits)
+}
+
+/// Big-endian, two's complement.
+pub fn read_i64(mut r: std.bytes.Reader) -> i64 fails { lib0.Malformed } {
+    let .Some(n) = r.i64_be() else { fail lib0.Malformed {} }
+    n
+}

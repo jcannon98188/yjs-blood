@@ -5,6 +5,7 @@ namespace y
 /// A struct as its writer made it, with the neighbours it goes between here.
 struct NewItem {
     id: Id
+    len: u64
     origin: Option<Id>
     right_origin: Option<Id>
     left: Option<std.SlotMap.Key<Item>>
@@ -14,15 +15,34 @@ struct NewItem {
     content: Content
 }
 
-/// Takes one item of any length. Its left and right are taken as given: nothing yet resolves
-/// inserts that raced for one place.
+/// Takes one item of any length, between the neighbours its writer saw or, where others have written
+/// there since, wherever Yjs's conflict loop puts it.
 priv fn integrate(mut store: Store, mut deleted: Vec<Range>, move new: NewItem) {
     let id = new.id
     let parent = new.parent
-    let left = new.left
-    let right = new.right
-    let len = content_len(new.content)
+    let len = new.len
     let sub = new.sub.clone()
+    let left = new.left
+    // Neighbours that are still adjacent leave nothing to resolve.
+    let raced = match left {
+        .Some(l) => item(store, l).right != new.right,
+        .None => match new.right {
+            .Some(r) => item(store, r).left.is_some(),
+            .None => true,
+        },
+    }
+    if raced {
+        left = resolve_left(store, new)
+    }
+    let right = match left {
+        .Some(l) => item(store, l).right,
+        .None => first_of(store, parent, new.sub),
+    }
+    // Deleted content arrives deleted.
+    let deleted_content = new.content is .Deleted
+    if deleted_content {
+        deleted.push(Range { client: id.client, clock: id.clock, len })
+    }
     let key = store.items.insert(Item {
         id,
         len,
@@ -32,7 +52,7 @@ priv fn integrate(mut store: Store, mut deleted: Vec<Range>, move new: NewItem) 
         right,
         parent,
         sub: new.sub,
-        deleted: false,
+        deleted: deleted_content,
         content: new.content,
         node: loose_node(),
     })
@@ -56,6 +76,69 @@ priv fn integrate(mut store: Store, mut deleted: Vec<Range>, move new: NewItem) 
     let client = client_slot(mut store, id.client)
     assert client_state(store, client) == id.clock
     store.clients[client].structs.push(key)
+    // A set that lost to a later one.
+    if sub.is_some() && right.is_some() {
+        delete_item(mut store, mut deleted, key)
+    }
+}
+
+/// The first item of a sequence, or of the history of a map entry.
+priv fn first_of(store: Store, parent: u64, sub: Option<str>) -> Option<std.SlotMap.Key<Item>> {
+    let .Some(name) = sub else { return store.types[parent].start }
+    let .Some(last) = store.types[parent].map.get_cloned(name) else { return .None }
+    loop (key: std.SlotMap.Key<Item> = last) {
+        let .Some(before) = item(store, key).left else { return .Some(key) }
+        continue(before)
+    }
+}
+
+/// The item to go after, among those written concurrently between the new item's neighbours.
+/// Ported from the conflict loop of `Item.integrate`.
+priv fn resolve_left(store: Store, new: NewItem) -> Option<std.SlotMap.Key<Item>> {
+    let left = new.left
+    // Both sets hold slots of the store.
+    let conflicting: std.BTreeMap<u64, bool> = std.BTreeMap.new()
+    let before_origin: std.BTreeMap<u64, bool> = std.BTreeMap.new()
+    let next = match left {
+        .Some(l) => item(store, l).right,
+        .None => first_of(store, new.parent, new.sub),
+    }
+    while next is .Some(other) {
+        if next == new.right {
+            break
+        }
+        before_origin.insert(slot(store, other), true)
+        conflicting.insert(slot(store, other), true)
+        let it = item(store, other)
+        next = it.right
+        if new.origin == it.origin {
+            // The same origin, so the client IDs decide.
+            if it.id.client < new.id.client {
+                left = .Some(other)
+                conflicting = std.BTreeMap.new()
+            } else if new.right_origin == it.right_origin {
+                break
+            }
+            continue
+        }
+        // Written after an item between our origin and us, or after one that ends the search.
+        let .Some(theirs) = it.origin else { break }
+        let at = slot(store, struct_at(store, theirs))
+        if !before_origin.contains(at) {
+            break
+        }
+        if !conflicting.contains(at) {
+            left = .Some(other)
+            conflicting = std.BTreeMap.new()
+        }
+    }
+    left
+}
+
+/// The struct that holds `id`, which must be written.
+priv fn struct_at(store: Store, id: Id) -> std.SlotMap.Key<Item> {
+    let .Some(client) = store.client_index.get_cloned(id.client) else { assert false }
+    store.clients[client].structs[find_index(store, client, id.clock)]
 }
 
 /// Marks an item deleted and notes it for the transaction. Its content goes at cleanup.

@@ -91,6 +91,13 @@ export type Step =
   | { op: 'arraySlice'; doc: number; array: string; start: number; end: number }
   | { op: 'arrayToVec'; doc: number; array: string }
   | { op: 'arrayToValue'; doc: number; array: string }
+  /**
+   * Applies to `to` up to `count` more of the updates the script's transactions reported, oldest
+   * first, so that each comes after what it builds on. Answers the updates `to` reported.
+   */
+  | { op: 'deliver'; to: number; count: number }
+  /** Applies to `to` what `from` says its state vector lacks. Answers that update, then the reports. */
+  | { op: 'sync'; from: number; to: number }
   | AwarenessStep
   /** Only the port: it traps, which tests the driver. */
   | { op: 'trap' }

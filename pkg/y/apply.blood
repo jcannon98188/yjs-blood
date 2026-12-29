@@ -1,0 +1,282 @@
+// Applying a peer's update. Ported from yjs 13.6.33, `readUpdateV2` and `integrateStructs` in
+// `utils/encoding.js`, `getMissing` and the offset case of `integrate` in `structs/Item.js`, and
+// `readAndApplyDeleteSet` in `utils/DeleteSet.js` (MIT, (c) Kevin Jahns and contributors).
+//
+// The update is peer data: everything that names a clock, a neighbour or a length is checked before
+// the store sees it.
+namespace y
+
+/// The update builds on structs this document does not have.
+@derive(Copy, Eq)
+pub struct Missing {}
+
+priv fn apply(mut doc: y.Doc, update: [u8]) fails { y.Malformed, y.Missing } {
+    let r = std.bytes.Reader.new(update)
+    let decoded = try read_structs(mut r)
+    let .Ok(structs) = move decoded else { fail y.Malformed {} }
+    let waiting = integrate_structs(mut doc, move structs)?
+    let applied = try apply_delete_set(mut doc, mut r)
+    let .Ok(unapplied) = move applied else { fail y.Malformed {} }
+    if waiting || unapplied {
+        fail y.Missing {}
+    }
+}
+
+/// Takes the last of `values`, if there is one.
+priv fn pop_last<T>(mut values: Vec<T>) -> Option<T> {
+    let popped = try values.pop()
+    match move popped {
+        .Ok(value) => .Some(value),
+        .Err(_) => .None,
+    }
+}
+
+/// The client whose queue holds `client`'s structs.
+priv fn queue_of(queues: Vec<Refs>, client: u64) -> Option<u64> {
+    loop (low: u64 = 0, high: u64 = queues.len()) {
+        if low >= high {
+            return .None
+        }
+        let mid = low + (high - low) / 2
+        let found = queues[mid].client
+        if client < found {
+            continue(low, mid)
+        } else if client > found {
+            continue(mid + 1, high)
+        } else {
+            return .Some(mid)
+        }
+    }
+}
+
+priv fn take_from(mut queues: Vec<Refs>, at: u64) -> Option<StructRef> {
+    let all = queues.items.slice_mut(0, queues.len())
+    pop_last(mut all[at].refs)
+}
+
+/// The next struct of the highest client that has one.
+priv fn take_next(mut queues: Vec<Refs>) -> Option<StructRef> {
+    loop () {
+        let n = queues.len()
+        if n == 0 {
+            return .None
+        }
+        if take_from(mut queues, n - 1) is .Some(next) {
+            return .Some(next)
+        }
+        queues.truncate(n - 1)
+    }
+}
+
+/// Integrates each struct after what it depends on, in Yjs's order, which decides the order a map's
+/// keys are first set in. Answers whether some struct was left out for want of another.
+priv fn integrate_structs(
+    mut doc: y.Doc,
+    move structs: std.BTreeMap<u64, Vec<StructRef>>,
+) -> bool fails { y.Malformed } {
+    // Lowest client first, so that the highest is taken first.
+    let queues: Vec<Refs> = []
+    structs.for_each({ client, refs => queues.push(Refs { client, refs: refs.clone() }) })
+    let waiting = false
+    // Structs that wait for another, the last on top.
+    let stack: Vec<StructRef> = []
+    let held = take_next(mut queues)
+    loop () {
+        let .Some(head) = std.mem.replace(mut held, .None) else { break }
+        let own = state(doc.store, head.id.client)
+        let blocked = own < head.id.clock
+        if !blocked && missing_client(doc.store, head) is .Some(client) {
+            stack.push(head)
+            let next: Option<StructRef> = match queue_of(queues, client) {
+                .Some(at) => take_from(mut queues, at),
+                .None => .None,
+            }
+            if next.is_some() {
+                held = next
+                continue
+            }
+            waiting = true
+            give_up(mut queues, mut stack)
+        } else if blocked {
+            // An earlier struct of the same client is missing.
+            stack.push(head)
+            waiting = true
+            give_up(mut queues, mut stack)
+        } else {
+            integrate_ref(mut doc, move head)?
+        }
+        held = pop_last(mut stack)
+        if held.is_none() {
+            held = take_next(mut queues)
+        }
+    }
+    waiting
+}
+
+/// Drops every client with a struct on the stack: nothing later of theirs can go in either.
+priv fn give_up(mut queues: Vec<Refs>, mut stack: Vec<StructRef>) {
+    for waiting in stack {
+        if queue_of(queues, waiting.id.client) is .Some(at) {
+            let all = queues.items.slice_mut(0, queues.len())
+            all[at].refs.clear()
+        }
+    }
+    stack.clear()
+}
+
+/// Another client whose structs `ref` needs and the store lacks.
+priv fn missing_client(store: Store, ref: StructRef) -> Option<u64> {
+    if ref.origin is .Some(id) && id.client != ref.id.client && id.clock >= state(store, id.client) {
+        return .Some(id.client)
+    }
+    if ref.right_origin is .Some(id) && id.client != ref.id.client && id.clock >= state(store, id.client) {
+        return .Some(id.client)
+    }
+    .None
+}
+
+/// Finds the neighbours of a struct whose dependencies are all here, and integrates what the store
+/// does not already hold of it.
+priv fn integrate_ref(mut doc: y.Doc, move ref: StructRef) fails { y.Malformed } {
+    let client = ref.id.client
+    // A struct cannot be written next to its own client's later ones.
+    if ref.origin is .Some(id) && id.clock >= state(doc.store, id.client) {
+        fail y.Malformed {}
+    }
+    if ref.right_origin is .Some(id) && id.clock >= state(doc.store, id.client) {
+        fail y.Malformed {}
+    }
+    let left: Option<std.SlotMap.Key<Item>> = .None
+    let origin: Option<Id> = .None
+    if ref.origin is .Some(id) {
+        let key = clean_end(mut doc, id)
+        left = .Some(key)
+        origin = .Some(last_id(item(doc.store, key)))
+    }
+    let right: Option<std.SlotMap.Key<Item>> = .None
+    if ref.right_origin is .Some(id) {
+        right = .Some(clean_start(mut doc, id))
+    }
+    // Before the part already held moves `left` along.
+    let neighbour = if left.is_some() { left } else { right }
+    let offset = state(doc.store, client) - ref.id.clock
+    if offset >= ref.len && offset > 0 {
+        return
+    }
+    let clock = ref.id.clock + offset
+    if offset > 0 {
+        let key = clean_end(mut doc, Id { client, clock: clock - 1 })
+        left = .Some(key)
+        origin = .Some(last_id(item(doc.store, key)))
+    }
+    let parent: u64 = 0
+    let sub: Option<str> = .None
+    if neighbour is .Some(key) {
+        parent = item(doc.store, key).parent
+        sub = item(doc.store, key).sub.clone()
+        // Yjs would link a struct into one list while filing it under another.
+        for other in [left, right] {
+            if other is .Some(o) && (item(doc.store, o).parent != parent || item(doc.store, o).sub != sub) {
+                fail y.Malformed {}
+            }
+        }
+    } else {
+        let .Some(name) = ref.parent else { fail y.Malformed {} }
+        parent = root_index(mut doc.store, name)
+        sub = ref.sub.clone()
+        if left is .Some(o) && (item(doc.store, o).parent != parent || item(doc.store, o).sub != sub) {
+            fail y.Malformed {}
+        }
+    }
+    let content = std.mem.replace(mut ref.content, .Deleted)
+    if offset > 0 {
+        match move content {
+            .Any(values) => content = .Any(values.slice(offset, values.len())),
+            other => content = move other,
+        }
+    }
+    integrate(mut doc.store, mut doc.current.deleted, NewItem {
+        id: Id { client, clock },
+        len: ref.len - offset,
+        origin,
+        right_origin: ref.right_origin,
+        left,
+        right,
+        parent,
+        sub,
+        content: move content,
+    })
+}
+
+/// The struct that starts at `id`, cutting one in two if need be.
+priv fn clean_start(mut doc: y.Doc, id: Id) -> std.SlotMap.Key<Item> {
+    let key = struct_at(doc.store, id)
+    let start = item(doc.store, key).id.clock
+    if start < id.clock {
+        return split(mut doc, key, id.clock - start)
+    }
+    key
+}
+
+/// The struct that ends at `id`, cutting one in two if need be.
+priv fn clean_end(mut doc: y.Doc, id: Id) -> std.SlotMap.Key<Item> {
+    let key = struct_at(doc.store, id)
+    let found = item(doc.store, key)
+    let start = found.id.clock
+    if id.clock != start + found.len - 1 {
+        let _right = split(mut doc, key, id.clock - start + 1)
+    }
+    key
+}
+
+/// Deletes what the set names, and answers whether it names units the document does not have.
+priv fn apply_delete_set(mut doc: y.Doc, mut r: std.bytes.Reader) -> bool fails { lib0.Malformed } {
+    let unapplied = false
+    let clients = lib0.read_var_uint(mut r)?
+    for _ in 0..clients {
+        let client = lib0.read_var_uint(mut r)?
+        let ranges = lib0.read_var_uint(mut r)?
+        for _ in 0..ranges {
+            let clock = lib0.read_var_uint(mut r)?
+            let len = lib0.read_var_uint(mut r)?
+            // Both are at most 2^53 - 1, so the sum cannot overflow.
+            let end = clock + len
+            let state = state(doc.store, client)
+            if clock >= state {
+                unapplied = true
+                continue
+            }
+            if state < end {
+                unapplied = true
+            }
+            delete_range(mut doc, Id { client, clock }, end)
+        }
+    }
+    unapplied
+}
+
+/// Deletes the units from `from`, which the document has, up to the clock `end`.
+priv fn delete_range(mut doc: y.Doc, from: Id, end: u64) {
+    let .Some(client) = doc.store.client_index.get_cloned(from.client) else { assert false }
+    let at = find_index(doc.store, client, from.clock)
+    let first = doc.store.clients[client].structs[at]
+    let found = item(doc.store, first)
+    if !found.deleted && found.id.clock < from.clock {
+        let _right = split(mut doc, first, from.clock - found.id.clock)
+        at += 1
+    }
+    while at < doc.store.clients[client].structs.len() {
+        let key = doc.store.clients[client].structs[at]
+        at += 1
+        let it = item(doc.store, key)
+        if it.id.clock >= end {
+            break
+        }
+        if !it.deleted {
+            if end < it.id.clock + it.len {
+                let _right = split(mut doc, key, end - it.id.clock)
+            }
+            delete_item(mut doc.store, mut doc.current.deleted, key)
+        }
+    }
+}

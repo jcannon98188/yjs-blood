@@ -165,7 +165,7 @@ const options = fc.oneof(
 )
 
 /** One peer: transactions and reads, then everything it holds. */
-export const scripts: fc.Arbitrary<Script> = fc
+const onePeer: fc.Arbitrary<Script> = fc
   .tuple(fc.maxSafeNat(), options, fc.array(step, { minLength: 1, maxLength: 12, size: 'max' }))
   .map(([clientID, options, steps]) => [
     { op: 'newDoc', clientID, ...options },
@@ -174,3 +174,59 @@ export const scripts: fc.Arbitrary<Script> = fc
     { op: 'stateVector', doc: 0 },
     { op: 'updateV1', doc: 0 },
   ])
+
+/**
+ * Takes the `__proto__` keys out of every value. Yjs reads such a key into an object's prototype, so a
+ * peer that received one holds no plain data, and cannot write it again if it was bytes. The port
+ * drops the key, which a Blood test covers.
+ */
+function withoutProto<T>(value: T): T {
+  if (typeof value !== 'object' || value === null || value instanceof Uint8Array) return value
+  if (Array.isArray(value)) return value.map(withoutProto) as T
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([key]) => key !== '__proto__')
+      .map(([key, item]) => [key, withoutProto(item)]),
+  ) as T
+}
+
+/** A step of one of several peers: what a peer does alone, or updates on their way to another. */
+function peerStep(peers: number): fc.Arbitrary<Step> {
+  const peer = fc.nat(peers - 1)
+  return fc.oneof(
+    {
+      weight: 8,
+      arbitrary: fc.tuple(step, peer).map(([step, doc]): Step => ('doc' in step ? { ...step, doc } : step)),
+    },
+    { weight: 3, arbitrary: fc.record({ op: fc.constant('deliver' as const), to: peer, count: fc.integer({ min: 1, max: 5 }) }) },
+    // Of a document to itself too, which changes nothing.
+    { weight: 2, arbitrary: fc.record({ op: fc.constant('sync' as const), from: peer, to: peer }) },
+  )
+}
+
+/**
+ * Two to five peers that edit, and exchange updates each after what it depends on. Each is read as it
+ * is, then given everything and read again.
+ */
+const manyPeers: fc.Arbitrary<Script> = fc
+  .uniqueArray(fc.tuple(fc.maxSafeNat(), options), { minLength: 2, maxLength: 5, selector: ([clientID]) => clientID })
+  .chain((peers) =>
+    fc.array(peerStep(peers.length), { minLength: 1, maxLength: 24, size: 'max' }).map((steps) => {
+      const docs = peers.map((_, doc) => doc)
+      const state = (doc: number): Step[] => [
+        ...families.flatMap((family) => family.finalReads).map((read) => ({ ...read, doc }) as Step),
+        { op: 'stateVector', doc },
+        { op: 'updateV1', doc },
+      ]
+      return [
+        ...peers.map(([clientID, options]): Step => ({ op: 'newDoc', clientID, ...options })),
+        ...withoutProto(steps),
+        ...docs.flatMap(state),
+        // More than any script's transactions report.
+        ...docs.map((to): Step => ({ op: 'deliver', to, count: 1000 })),
+        ...docs.flatMap(state),
+      ]
+    }),
+  )
+
+export const scripts: fc.Arbitrary<Script> = fc.oneof(onePeer, manyPeers)

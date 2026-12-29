@@ -19,6 +19,10 @@ function name(step: Step): string {
       return `parseJson ${inspect(step.text)}`
     case 'trap':
       return 'trap'
+    case 'deliver':
+      return `delivery of ${step.count} updates to doc ${step.to}`
+    case 'sync':
+      return `sync from doc ${step.from} to doc ${step.to}`
     case 'transact':
       return `updates of a transaction on doc ${step.doc}`
     case 'mapGet':

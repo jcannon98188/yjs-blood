@@ -1,0 +1,83 @@
+// The steps that carry updates between documents.
+//
+// Every update a transaction reports goes on one log. A delivery applies the next of them to a
+// document, in the order they were written, so that each comes after what it builds on.
+namespace y.harness
+
+struct Peers {
+    /// The updates the script's transactions reported, oldest first.
+    log: Vec<Vec<u8>>
+    /// How much of the log each document has been given.
+    delivered: Vec<u64>
+}
+
+/// Puts the updates of one transaction on the log.
+priv fn record(mut peers: Peers, outcome: Wire) {
+    if outcome is .Array(results) {
+        for result in results {
+            if result is .Binary(update) {
+                peers.log.push(update.clone())
+            }
+        }
+    }
+}
+
+/// Applies `update` and answers the updates the document reported, then null if it was refused.
+priv fn apply_step(mut doc: y.Doc, filter: u8, update: [u8], mut results: Vec<Wire>) {
+    let failed = false
+    try {
+        doc.apply_update_filtered(update, .{}, { item => collects(filter, item) }, { mut d, event =>
+            if event == .Update { results.push(.Binary(d.update_v1())) }
+        })?
+    } catch {
+        y.Malformed { .. } => failed = true,
+        y.Missing { .. } => failed = true,
+    }
+    if failed {
+        results.push(.Null)
+    }
+}
+
+/// `to:u32, count:u32`: applies up to `count` more updates of the log.
+priv fn deliver_step(
+    mut r: std.bytes.Reader,
+    mut docs: Vec<y.Doc>,
+    filters: Vec<u8>,
+    mut peers: Peers,
+) -> Wire fails { BadRequest } {
+    let to = read_doc(mut r, docs)?
+    let count = read_u32(mut r)?.to_u64()
+    if peers.delivered.len() <= to {
+        peers.delivered.reserve(to + 1 - peers.delivered.len())
+        while peers.delivered.len() <= to {
+            peers.delivered.push(0)
+        }
+    }
+    let results: Vec<Wire> = []
+    let next = peers.delivered[to]
+    let end = std.num.min(peers.log.len(), next + count)
+    for i in next..end {
+        let update = peers.log[i].clone()
+        apply_step(mut docs[to], filters[to], update.view_of(), mut results)
+    }
+    peers.delivered[to] = end
+    .Array(results)
+}
+
+/// `from:u32, to:u32`: applies to `to` what `from` says its state vector lacks. Answers that update,
+/// then what `to` reported.
+priv fn sync_step(
+    mut r: std.bytes.Reader,
+    mut docs: Vec<y.Doc>,
+    filters: Vec<u8>,
+) -> Wire fails { BadRequest } {
+    let from = read_doc(mut r, docs)?
+    let to = read_doc(mut r, docs)?
+    let state = docs[to].encode_state_vector()
+    let encoded = try docs[from].encode_state_as_update(state.view_of())
+    // The port wrote the state vector.
+    let .Ok(update) = move encoded else { assert false }
+    let results: Vec<Wire> = [.Binary(update.clone())]
+    apply_step(mut docs[to], filters[to], update.view_of(), mut results)
+    .Array(results)
+}

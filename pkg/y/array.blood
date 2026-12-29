@@ -242,8 +242,10 @@ priv fn place_item(
         .None => .None,
     }
     let id = Id { client: doc.client_id, clock: state(doc.store, doc.client_id) }
+    let len = content_len(content)
     integrate(mut doc.store, mut doc.current.deleted, NewItem {
         id,
+        len,
         origin,
         right_origin,
         left,
