@@ -1,12 +1,11 @@
 ---
 kind: ticket
 title: Plain text
-status: claimed
-claimed_by: impl-36
+status: resolved
 blocked_by: [33]
 tags: [ready-for-agent, enhancement]
 created: 2026-12-29
-updated: 2026-12-29T09:20:02Z
+updated: 2026-12-29T09:52:03Z
 ---
 
 ## Question
@@ -19,7 +18,11 @@ Milestone 4. Read the spec (`yjs-port/spec`): "Shared types".
 
 ## Acceptance criteria
 
-- [ ] #1 Text edits, emoji splits included, agree byte for byte across peers on all three targets.
-- [ ] #2 Inserts pick the same neighbours around tombstones as Yjs.
-- [ ] #3 `blood test` cases cover that writes past the end fail.
-- [ ] #4 The new operations are in the script generator; `blood check` and `blood lint` are clean.
+- [x] #1 Text edits, emoji splits included, agree byte for byte across peers on all three targets.
+- [x] #2 Inserts pick the same neighbours around tombstones as Yjs.
+- [x] #3 `blood test` cases cover that writes past the end fail.
+- [x] #4 The new operations are in the script generator; `blood check` and `blood lint` are clean.
+
+## Answer
+
+Verified on the merge of `yjs-port-36` into `yjs-port` (ba14fba): `blood test --skip-tag slow` (116 passed, 0 failed), `blood check` and `blood lint` clean; in `oracle/`, `npm ci`, the npm tests (34 passed), typecheck and the oracle run (4008 of 4008 scripts match on native, wasm32-wasip1 and wasm32-unknown-unknown, including `text-insert-delete` and generated text operations). `pkg/y/text_tests.blood` covers surrogate splits, insert neighbours around tombstones and writes past the end.
