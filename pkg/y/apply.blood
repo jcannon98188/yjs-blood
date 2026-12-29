@@ -15,19 +15,33 @@ priv fn apply(mut doc: y.Doc, update: [u8], v2: bool) fails { y.Malformed } {
 
 priv fn apply_bytes(mut doc: y.Doc, update: [u8], v2: bool) fails { lib0.Malformed } {
     // Once: nothing is pending while the pending structs are applied, so they cannot ask again.
-    if apply_once(mut doc, update, v2)? {
+    let cap = doc.decode_cap
+    if apply_once(mut doc, update, v2, cap)? {
         let .Some(pending) = std.mem.replace(mut doc.store.pending_structs, .None) else { return }
-        let _retry = apply_once(mut doc, pending.update.view_of(), true)?
+        // The document wrote it, so it is not capped.
+        let _retry = apply_once(mut doc, pending.update.view_of(), true, std.u64.MAX)?
     }
 }
 
-/// Answers whether what was pending before is now worth another try.
-priv fn apply_once(mut doc: y.Doc, update: [u8], v2: bool) -> bool fails { lib0.Malformed } {
+/// Applies an update that may decode to `cap` structs, values and delete ranges. Answers whether
+/// what was pending before is now worth another try.
+priv fn apply_once(mut doc: y.Doc, update: [u8], v2: bool, cap: u64) -> bool fails { lib0.Malformed } {
     let r = std.bytes.Reader.new(update)
     let d = if v2 { decoder_v2(mut r)? } else { decoder_v1()? }
-    let structs = read_structs(mut d, mut r)?
+    let budget = new_budget(cap)
+    let structs = read_structs(mut d, mut r, mut budget)?
+    // The delete set is read before anything is written, so that the cap leaves the document
+    // unchanged. Bytes that are otherwise wrong are applied as far as they go.
+    let ranges: Vec<Range> = []
+    let read = try read_delete_set(mut d, mut r, mut budget, mut ranges)
+    if budget.over {
+        fail lib0.Malformed {}
+    }
     let retry = take_structs(mut doc, move structs)?
-    let rest = apply_delete_set(mut doc, mut d, mut r)?
+    let rest = apply_delete_set(mut doc, move ranges)?
+    if read is .Err(_) {
+        fail lib0.Malformed {}
+    }
     retry_deletes(mut doc, move rest)?
     retry
 }
@@ -86,7 +100,10 @@ priv fn retry_deletes(mut doc: y.Doc, move rest: Option<Vec<u8>>) fails { lib0.M
             let d = decoder_v2(mut r)?
             // It holds no structs.
             let _blocks = lib0.read_var_uint(mut r)?
-            let again = apply_delete_set(mut doc, mut d, mut r)?
+            let ranges: Vec<Range> = []
+            let uncapped = new_budget(std.u64.MAX)
+            read_delete_set(mut d, mut r, mut uncapped, mut ranges)?
+            let again = apply_delete_set(mut doc, move ranges)?
             doc.store.pending_deletes = match move rest {
                 .None => again,
                 .Some(first) => match move again {
@@ -391,31 +408,21 @@ priv fn clean_end(mut doc: y.Doc, id: Id) -> std.SlotMap.Key<Item> {
 
 /// Deletes what the set names. Returns the ranges of units the document does not have, as a v2
 /// update, if there are any.
-priv fn apply_delete_set(
-    mut doc: y.Doc,
-    mut d: UpdateDecoder,
-    mut r: std.bytes.Reader,
-) -> Option<Vec<u8>> fails { lib0.Malformed } {
+priv fn apply_delete_set(mut doc: y.Doc, move ranges: Vec<Range>) -> Option<Vec<u8>> fails { lib0.Malformed } {
     let unapplied: Vec<Range> = []
-    let clients = lib0.read_var_uint(mut r)?
-    for _ in 0..clients {
-        let client = d.read_ds_client(mut r)?
-        let ranges = lib0.read_var_uint(mut r)?
-        for _ in 0..ranges {
-            let clock = d.read_ds_clock(mut r)?
-            let len = d.read_ds_len(mut r)?
-            // Both are at most 2^53 - 1, so the sum cannot overflow.
-            let end = clock + len
-            let state = state(doc.store, client)
-            if clock >= state {
-                unapplied.push(Range { client, clock, len })
-                continue
-            }
-            if state < end {
-                unapplied.push(Range { client, clock: state, len: end - state })
-            }
-            delete_range(mut doc, Id { client, clock }, end)
+    for range in ranges {
+        let Range { client, clock, len } = range
+        // Both are at most 2^53 - 1, so the sum cannot overflow.
+        let end = clock + len
+        let state = state(doc.store, client)
+        if clock >= state {
+            unapplied.push(Range { client, clock, len })
+            continue
         }
+        if state < end {
+            unapplied.push(Range { client, clock: state, len: end - state })
+        }
+        delete_range(mut doc, Id { client, clock }, end)
     }
     if unapplied.is_empty() {
         return .None

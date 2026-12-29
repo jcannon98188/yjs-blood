@@ -242,3 +242,76 @@ test "only a peer's update that adds to the document's own client changes the ID
     doc.apply_update(sent[1].view_of(), .{}, { _, _ => })?
     assert doc.client_id != 1
 }
+
+// A v2 struct can cost no bytes: these few name 2^32 GC structs.
+test "the decode cap holds for v2" {
+    let update: [u8; 27] = [0, 0, 1, 5, 0, 0, 1, 0, 1, 0, 0, 0, 6, 65, 254, 255, 255, 255, 15, 1, 128, 128, 128, 128, 16, 0, 0]
+    let doc = Doc.new(9, 0)
+    doc.decode_cap = 1000
+    let applied = try doc.apply_update_v2(update[0..update.len()], .{}, { _, _ => })
+    assert applied is .Err(_)
+    assert doc.encode_state_vector().view_of() == [0]
+    check_store(doc.store)
+}
+
+/// Applies `update` as v2 to an empty document, to one that holds `base`, and to one that holds
+/// `later` as pending and is given `base` afterwards. Checks each store and writes it in both formats.
+priv fn survive_v2(update: [u8], base: [u8], later: [u8]) {
+    for held in [0u8, 1, 2] {
+        let doc = Doc.new(9, 0)
+        doc.decode_cap = 1000
+        if held != 0 {
+            let first = if held == 1 { base } else { later }
+            let _ = try doc.apply_update_v2(first, .{}, { _, _ => })
+        }
+        let _ = try doc.apply_update_v2(update, .{}, { mut d, event =>
+            if event == .UpdateV2 { let _ = d.update_v2() }
+        })
+        if held == 2 {
+            let _ = try doc.apply_update_v2(base, .{}, { _, _ => })
+        }
+        check_store(doc.store)
+        let _ = try doc.encode_state_as_update([0])
+        let _ = try doc.encode_state_as_update_v2([0])
+    }
+}
+
+/// The samples of `malformed_tests`, rewritten in v2.
+priv fn samples_v2() -> Vec<Vec<u8>> fails { lib0.Malformed, y.TypeMismatch, y.ValueError, y.LengthExceeded, y.Malformed } {
+    let out: Vec<Vec<u8>> = []
+    for sample in samples()? {
+        out.push(encode_merged(decode_update(sample.view_of(), false)?, true))
+    }
+    out.push(copy_of(RICH_V2[0..RICH_V2.len()]))
+    out.push(copy_of(HALVES[0..HALVES.len()]))
+    out
+}
+
+test "no truncation or changed byte of a v2 update traps" {
+    let all = samples_v2()?
+    for sample in all {
+        for len in 0..sample.len() {
+            survive_v2(sample.view_of()[0..len], all[0].view_of(), all[1].view_of())
+        }
+        for at in 0..sample.len() {
+            let was = sample[at]
+            for byte in [0u8, 1, 2, 5, 63, 64, 65, 127, 128, 255, was ^ 1, was ^ 32, was ^ 64, was ^ 128] {
+                let changed = sample.clone()
+                changed[at] = byte
+                survive_v2(changed.view_of(), all[0].view_of(), all[1].view_of())
+            }
+        }
+    }
+}
+
+// Each format read as the other.
+test "bytes of the wrong format never trap" {
+    let v1 = samples()?
+    let v2 = samples_v2()?
+    for sample in v1 {
+        survive_v2(sample.view_of(), v2[0].view_of(), v2[1].view_of())
+    }
+    for sample in v2 {
+        survive(sample.view_of(), v1[0].view_of(), v1[1].view_of())
+    }
+}

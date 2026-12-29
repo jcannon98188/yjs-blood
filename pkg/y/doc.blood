@@ -1,10 +1,16 @@
 namespace y
 
+/// The structs and elements one update may decode to, unless the app says otherwise.
+pub const DEFAULT_DECODE_CAP: u64 = 10000000
+
 /// A shared document.
 pub struct Doc {
     pub client_id: u64
     /// Whether cleanup drops the content of what was deleted. Snapshots need it off.
     pub gc: bool
+    /// The structs, values and delete ranges one update may decode to. An update that holds more
+    /// is refused and changes nothing.
+    pub decode_cap: u64
     /// Supplies what Yjs would draw at random later.
     priv seed: u64
     priv store: Store
@@ -25,6 +31,7 @@ pub fn Doc.new(client_id: u64, seed: u64) -> Doc {
     Doc {
         client_id,
         gc: true,
+        decode_cap: DEFAULT_DECODE_CAP,
         seed,
         store: new_store(),
         current: empty_pending(),
