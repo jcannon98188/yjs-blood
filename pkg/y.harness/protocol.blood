@@ -47,8 +47,9 @@ pub fn run(request: [u8]) -> Vec<u8> fails { BadRequest } {
     response.push_byte(VERSION)
     response.push_u32_le(count)
     let docs: Vec<y.Doc> = []
+    let awareness: Vec<y.protocols.Awareness> = []
     for _ in 0..count {
-        step(mut r, mut docs, mut response)?
+        step(mut r, mut docs, mut awareness, mut response)?
     }
     if !r.is_empty() {
         fail BadRequest {}
@@ -59,6 +60,7 @@ pub fn run(request: [u8]) -> Vec<u8> fails { BadRequest } {
 priv fn step(
     mut r: std.bytes.Reader,
     mut docs: Vec<y.Doc>,
+    mut awareness: Vec<y.protocols.Awareness>,
     mut response: std.bytes.Bytes,
 ) fails { BadRequest } {
     let op = read_u8(mut r)?
@@ -112,7 +114,7 @@ priv fn step(
         let doc = read_doc(mut r, docs)?
         array_to_vec_step(mut r, mut docs[doc], mut response)?
     } else {
-        fail BadRequest {}
+        awareness_step(op, mut r, mut awareness, mut response)?
     }
 }
 

@@ -1,4 +1,6 @@
 // The oracle: the same script on Yjs.
+// First, as it sets the clock before lib0 loads.
+import { awarenessOracle } from './awareness.ts'
 import * as Y from 'yjs'
 import type { ArrayOperation, Operation, Pick, Result, Script, Step, Value } from './script.ts'
 
@@ -147,6 +149,7 @@ function transact(doc: Y.Doc, operations: Operation[]): (Uint8Array | null)[] {
 
 export function runOnYjs(script: Script): Result[] {
   const docs: Y.Doc[] = []
+  const awareness = awarenessOracle()
   return script.map((step): Result => {
     switch (step.op) {
       case 'newDoc': {
@@ -182,6 +185,8 @@ export function runOnYjs(script: Script): Result[] {
       case 'arraySlice':
       case 'arrayToVec':
         return read(() => readArray(docs[step.doc].getArray(step.array), step))
+      default:
+        return awareness(step)
     }
   })
 }

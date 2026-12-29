@@ -36,6 +36,32 @@ export type Operation =
   /** The body fails here. */
   | { op: 'fail' }
 
+/** What `modifyAwarenessUpdate` does to each state. */
+export type Modification = 'keep' | 'wrap' | 'null' | 'zero' | 'forget'
+
+/**
+ * An update the generator leaves open: one an earlier step made, perhaps damaged. Running the script
+ * on Yjs turns it into the bytes.
+ */
+export type UpdatePick = { from: number; damage: 'none' | 'cut' | 'flip' | 'append'; at: number; byte: number }
+
+/** `awareness` is the index of an instance in creation order. */
+export type AwarenessStep =
+  | { op: 'newAwareness'; clientID: number }
+  | { op: 'awarenessSetTime'; awareness: number; ms: number }
+  | { op: 'awarenessTick'; awareness: number }
+  /** A `null` state takes the client offline. */
+  | { op: 'awarenessSetState'; awareness: number; state: Value }
+  | { op: 'awarenessSetField'; awareness: number; field: string; value: Value }
+  | { op: 'awarenessRemove'; awareness: number; clients: number[] }
+  | { op: 'awarenessApply'; awareness: number; update?: Uint8Array; pick?: UpdatePick }
+  /** `others` stands in for the states held. */
+  /** A `pick` left open turns into `clients` the instance has heard of. */
+  | { op: 'awarenessEncode'; awareness: number; clients: number[]; pick?: number[]; others?: [number, Value][] }
+  | { op: 'awarenessModify'; how: Modification; update?: Uint8Array; pick?: UpdatePick }
+  /** Answers the local state, the states, and the clock of each of `clients`. */
+  | { op: 'awarenessStates'; awareness: number; clients: number[] }
+
 /** `doc` is the index of a document in creation order. */
 export type Step =
   | { op: 'newDoc'; clientID: number; seed?: number }
@@ -56,6 +82,7 @@ export type Step =
   | { op: 'arrayLen'; doc: number; array: string }
   | { op: 'arraySlice'; doc: number; array: string; start: number; end: number }
   | { op: 'arrayToVec'; doc: number; array: string }
+  | AwarenessStep
   /** Only the port: it traps, which tests the driver. */
   | { op: 'trap' }
 
