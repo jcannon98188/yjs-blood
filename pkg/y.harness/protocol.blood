@@ -36,6 +36,11 @@ const TEXT_TO_STRING: u8 = 33 // doc:u32, text:string
 const TEXT_BYTE_OFFSET: u8 = 34 // doc:u32, text:string, index:u64
 const TEXT_UTF16_INDEX: u8 = 35 // doc:u32, text:string, byte:u64
 const NESTED_READ: u8 = 36 // doc:u32, place (see nested_steps.blood)
+const REPORT_V2: u8 = 37 // nothing: transactions answer their v2 updates too (see peer_steps.blood)
+const UPDATE_V2: u8 = 38 // doc:u32
+const DELIVER_V2: u8 = 39 // to:u32, count:u32
+const REDELIVER_V2: u8 = 40 // to:u32, at:u32
+const SYNC_V2: u8 = 41 // from:u32, to:u32
 
 // A result is a kind and its payload.
 const NOTHING: u8 = 0
@@ -60,7 +65,7 @@ pub fn run(request: [u8]) -> Vec<u8> fails { BadRequest } {
     let docs: Vec<y.Doc> = []
     // The gc filter of each document.
     let filters: Vec<u8> = []
-    let peers = Peers { log: [], delivered: [] }
+    let peers = Peers { log: [], log_v2: [], delivered: [], report_v2: false }
     let awareness: Vec<y.protocols.Awareness> = []
     for _ in 0..count {
         step(mut r, mut docs, mut filters, mut peers, mut awareness, mut response)?
@@ -99,6 +104,14 @@ priv fn step(
         // The state vector of an empty document.
         let .Ok(bytes) = move encoded else { assert false }
         push_bytes_result(mut response, bytes)
+    } else if op == UPDATE_V2 {
+        let doc = read_doc(mut r, docs)?
+        let encoded = try docs[doc].encode_state_as_update_v2([0])
+        let .Ok(bytes) = move encoded else { assert false }
+        push_bytes_result(mut response, bytes)
+    } else if op == REPORT_V2 {
+        peers.report_v2 = true
+        response.push_byte(NOTHING)
     } else if op == ECHO {
         let value = read_value(mut r)?
         push_value_result(mut response, value)
@@ -106,17 +119,20 @@ priv fn step(
         assert false
     } else if op == TRANSACT {
         let doc = read_doc(mut r, docs)?
-        let outcome = transact_step(mut r, mut docs, doc, filters[doc])?
+        let outcome = transact_step(mut r, mut docs, doc, filters[doc], peers.report_v2)?
         record(mut peers, outcome)
         push_value_result(mut response, outcome)
-    } else if op == DELIVER {
-        push_value_result(mut response, deliver_step(mut r, mut docs, filters, mut peers)?)
+    } else if op == DELIVER || op == DELIVER_V2 {
+        let v2 = op == DELIVER_V2
+        push_value_result(mut response, deliver_step(mut r, mut docs, filters, mut peers, v2)?)
     } else if op == APPLY {
-        push_value_result(mut response, bytes_step(mut r, mut docs, filters)?)
-    } else if op == REDELIVER {
-        push_value_result(mut response, redeliver_step(mut r, mut docs, filters, peers)?)
-    } else if op == SYNC {
-        push_value_result(mut response, sync_step(mut r, mut docs, filters)?)
+        push_value_result(mut response, bytes_step(mut r, mut docs, filters, peers.report_v2)?)
+    } else if op == REDELIVER || op == REDELIVER_V2 {
+        let v2 = op == REDELIVER_V2
+        push_value_result(mut response, redeliver_step(mut r, mut docs, filters, peers, v2)?)
+    } else if op == SYNC || op == SYNC_V2 {
+        let v2 = op == SYNC_V2
+        push_value_result(mut response, sync_step(mut r, mut docs, filters, v2, peers.report_v2)?)
     } else if op == MAP_GET {
         let doc = read_doc(mut r, docs)?
         map_get_step(mut r, mut docs[doc], mut response)?

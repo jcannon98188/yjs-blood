@@ -366,32 +366,82 @@ function parseJson(text: string): Value {
   }
 }
 
-/** The updates the document reports for one transaction. A body that fails keeps what it wrote. */
-function transact(docs: Docs, operations: Operation[]): (Uint8Array | null)[] {
-  const doc = docs.all[docs.current]
-  const updates: (Uint8Array | null)[] = []
-  let failed = false
-  const collect = (update: Uint8Array) => updates.push(update)
+/** A report: the v1 update, or the v2 one in an array of its own. */
+type Report = Uint8Array | [Uint8Array]
+
+/** Calls `use` while `doc` adds what it reports to `reports`. */
+function collecting(doc: Y.Doc, v2: boolean, reports: (Report | null)[], use: () => void) {
+  const collect = (update: Uint8Array) => reports.push(update)
+  const collectV2 = (update: Uint8Array) => reports.push([update])
   doc.on('update', collect)
+  if (v2) doc.on('updateV2', collectV2)
+  try {
+    use()
+  } finally {
+    doc.off('update', collect)
+    doc.off('updateV2', collectV2)
+  }
+}
+
+/** The updates the document reports for one transaction. A body that fails keeps what it wrote. */
+function transact(docs: Docs, operations: Operation[], v2: boolean): (Report | null)[] {
+  const doc = docs.all[docs.current]
+  const updates: (Report | null)[] = []
+  let failed = false
+  collecting(doc, v2, updates, () => {
   try {
     doc.transact(() => apply(docs, operations))
   } catch (error) {
     if (!expected(error)) throw error
     failed = true
   }
-  doc.off('update', collect)
+  })
   if (failed) updates.push(null)
   return updates
 }
 
 /** Applies `update` and answers the updates the document reported. */
-function deliver(doc: Y.Doc, update: Uint8Array): Uint8Array[] {
-  const updates: Uint8Array[] = []
-  const collect = (reported: Uint8Array) => updates.push(reported)
-  doc.on('update', collect)
-  Y.applyUpdate(doc, update)
-  doc.off('update', collect)
+function deliver(doc: Y.Doc, update: Uint8Array, v2: boolean, report: boolean): Report[] {
+  const updates: Report[] = []
+  collecting(doc, report, updates, () => (v2 ? Y.applyUpdateV2 : Y.applyUpdate)(doc, update))
   return updates
+}
+
+/** The port's new client IDs: the high half of each SplitMix64 output from the document's seed. */
+function clientIds(seed: bigint): () => number {
+  let state = seed
+  return () => {
+    state = BigInt.asUintN(64, state + 0x9e3779b97f4a7c15n)
+    let z = state
+    z = BigInt.asUintN(64, (z ^ (z >> 30n)) * 0xbf58476d1ce4e5b9n)
+    z = BigInt.asUintN(64, (z ^ (z >> 27n)) * 0x94d049bb133111ebn)
+    return Number((z ^ (z >> 31n)) >> 32n)
+  }
+}
+
+/**
+ * Has a clash of client IDs give `doc` the ID the port would, where Yjs draws a random one. Nothing
+ * else changes the ID of a script's document.
+ */
+function drawFromSeed(doc: Y.Doc, seed: number) {
+  const next = clientIds(BigInt(seed))
+  let id = doc.clientID
+  doc.on('afterTransactionCleanup', () => {
+    if (doc.clientID !== id) id = doc.clientID = next()
+  })
+}
+
+/** Runs `run` without the line Yjs prints for each change of a client ID. */
+function quietly<T>(run: () => T): T {
+  const log = console.log
+  console.log = (...args) => {
+    if (!args.some((arg) => String(arg).includes('Changed the client-id'))) log(...args)
+  }
+  try {
+    return run()
+  } finally {
+    console.log = log
+  }
 }
 
 function rootName(item: Y.Item): string | undefined {
@@ -416,18 +466,36 @@ export function runOnYjs(script: Script): Result[] {
 /** `docs` collects the documents the script makes, for a caller that wants them afterwards. */
 export function runKeeping(script: Script, docs: Y.Doc[]): Result[] {
   const awareness = awarenessOracle()
-  // What the transactions reported, and how much of it each document has been given.
+  // What the transactions reported, and how much of it each document has been given. `logV2` has the
+  // v2 form of each update, if it was asked for.
+  const logV2: (Uint8Array | undefined)[] = []
+  let reportV2 = false
   const log: Uint8Array[] = []
   const delivered: number[] = []
+  // The client ID each twin started with, by its index.
+  const twins = new Map<number, number>()
   const sync = syncOracle(docs, log)
-  return script.map((step): Result => {
+  /** Applies the logged updates at `indexes`, in v1 or v2. */
+  const give = (to: number, indexes: number[], v2 = false): Report[] =>
+    indexes.flatMap((i) => {
+      const update = v2 ? logV2[i] : log[i]
+      return update === undefined ? [] : deliver(docs[to], update, v2, reportV2)
+    })
+  const run = () => script.map((step): Result => {
     switch (step.op) {
       case 'newDoc': {
         const doc = new Y.Doc({ gc: step.gc ?? true, gcFilter: step.gcFilter ? gcFilters[step.gcFilter] : () => true })
         doc.clientID = step.clientID
+        drawFromSeed(doc, step.seed ?? 0)
+        if (step.twin) twins.set(docs.length, step.clientID)
         docs.push(doc)
         return { kind: 'nothing' }
       }
+      case 'reportV2':
+        reportV2 = true
+        return { kind: 'nothing' }
+      case 'updateV2':
+        return { kind: 'bytes', bytes: Y.encodeStateAsUpdateV2(docs[step.doc]) }
       case 'stateVector':
         return { kind: 'bytes', bytes: Y.encodeStateVector(docs[step.doc]) }
       case 'updateV1':
@@ -441,25 +509,31 @@ export function runKeeping(script: Script, docs: Y.Doc[]): Result[] {
       case 'trap':
         throw new Error('Yjs has no trap step')
       case 'transact': {
-        const updates = transact({ all: docs, current: step.doc }, step.ops)
-        log.push(...updates.filter((update) => update !== null))
+        // Written into the script, so that the port is given the same.
+        if (twins.get(step.doc) === docs[step.doc].clientID) step.ops = []
+        const updates = transact({ all: docs, current: step.doc }, step.ops, reportV2)
+        for (const update of updates) {
+          if (update instanceof Uint8Array) logV2[log.push(update) - 1] = undefined
+          else if (update !== null) logV2[log.length - 1] = update[0]
+        }
         return { kind: 'value', value: updates }
       }
       case 'deliver': {
         const next = delivered[step.to] ?? 0
-        const due = log.slice(next, next + step.count)
+        const due = [...log.keys()].slice(next, next + step.count)
         delivered[step.to] = next + due.length
-        return { kind: 'value', value: due.flatMap((update) => deliver(docs[step.to], update)) }
+        return { kind: 'value', value: give(step.to, due, step.v2) }
       }
       case 'apply':
-        return { kind: 'value', value: deliver(docs[step.doc], step.update) }
+        return { kind: 'value', value: deliver(docs[step.doc], step.update, false, reportV2) }
       case 'redeliver': {
-        const due = log.length === 0 ? [] : [log[step.at % log.length]]
-        return { kind: 'value', value: due.flatMap((update) => deliver(docs[step.to], update)) }
+        const due = log.length === 0 ? [] : [step.at % log.length]
+        return { kind: 'value', value: give(step.to, due, step.v2) }
       }
       case 'sync': {
-        const update = Y.encodeStateAsUpdate(docs[step.from], Y.encodeStateVector(docs[step.to]))
-        return { kind: 'value', value: [update, ...deliver(docs[step.to], update)] }
+        const encode = step.v2 ? Y.encodeStateAsUpdateV2 : Y.encodeStateAsUpdate
+        const update = encode(docs[step.from], Y.encodeStateVector(docs[step.to]))
+        return { kind: 'value', value: [update, ...deliver(docs[step.to], update, step.v2 ?? false, reportV2)] }
       }
       case 'mapGet':
         return read(() => plain(docs[step.doc].getMap(step.map).get(step.key)))
@@ -493,4 +567,5 @@ export function runKeeping(script: Script, docs: Y.Doc[]): Result[] {
         return awareness(step)
     }
   })
+  return quietly(run)
 }

@@ -118,7 +118,14 @@ export type SyncStep =
 
 /** `doc` is the index of a document in creation order. */
 export type Step =
-  | { op: 'newDoc'; clientID: number; seed?: number; gc?: boolean; gcFilter?: GcFilter }
+  /** A twin, which shares another document's client ID, writes nothing until it has changed its own. */
+  | { op: 'newDoc'; clientID: number; seed?: number; gc?: boolean; gcFilter?: GcFilter; twin?: boolean }
+  /**
+   * From here on, each transaction answers its v2 update too, in an array after the v1 one, and
+   * keeps it for the deliveries. Before this, a delivery of a v2 update gives nothing.
+   */
+  | { op: 'reportV2' }
+  | { op: 'updateV2'; doc: number }
   | { op: 'stateVector'; doc: number }
   | { op: 'updateV1'; doc: number }
   | { op: 'echo'; value: Value }
@@ -149,14 +156,14 @@ export type Step =
    * Applies to `to` up to `count` more of the updates the script's transactions reported, oldest
    * first, so that each comes after what it builds on. Answers the updates `to` reported.
    */
-  | { op: 'deliver'; to: number; count: number }
+  | { op: 'deliver'; to: number; count: number; v2?: boolean }
   /**
    * Applies to `to` one of those updates, whichever `at` falls on, however early, late or often it
    * has had it. Leaves what `deliver` gives next as it is. Answers the updates `to` reported.
    */
-  | { op: 'redeliver'; to: number; at: number }
+  | { op: 'redeliver'; to: number; at: number; v2?: boolean }
   /** Applies to `to` what `from` says its state vector lacks. Answers that update, then the reports. */
-  | { op: 'sync'; from: number; to: number }
+  | { op: 'sync'; from: number; to: number; v2?: boolean }
   /**
    * Applies `update` to `doc`, as a benchmark does with updates made beforehand. Answers the updates
    * `doc` reported, then null if the port refused it.
