@@ -23,6 +23,8 @@ pub enum ValueError {
     TooDeep
     /// An object with a `constructor` key, which Yjs refuses to take as content.
     ConstructorKey
+    /// Undefined or a bigint as a value of an array, which Yjs's arrays do not take.
+    NotInArray
     /// An integer that a number cannot hold exactly.
     UnsafeInteger
 }

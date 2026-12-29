@@ -2,8 +2,8 @@ namespace y
 
 // Expected bytes come from Yjs 13.6.33 with `doc.clientID = 7`, on the map `doc.getMap('m')`.
 
-priv fn set_all(mut doc: y.Doc, entries: Vec<y.Field>) -> Vec<u8> fails { y.ValueError } {
-    let m = doc.map("m")
+priv fn set_all(mut doc: y.Doc, entries: Vec<y.Field>) -> Vec<u8> fails { y.TypeMismatch, y.ValueError } {
+    let m = doc.map("m")?
     let updates: Vec<Vec<u8>> = []
     doc.transact(.{}, { mut tx =>
         for entry in entries {
@@ -65,7 +65,7 @@ test "undefined, bigint, arrays and objects are written as lib0's writeAny write
 
 test "a binary entry is its own kind of content, which never merges" {
     let doc = Doc.new(7, 0)
-    let m = doc.map("m")
+    let m = doc.map("m")?
     let updates: Vec<Vec<u8>> = []
     let writes: Vec<y.Value> = [.Binary([0, 255]), .Binary([1])]
     for value in writes {
@@ -122,7 +122,7 @@ test "nesting up to 512 is written, and beyond that setting fails with an ordina
     let doc = Doc.new(7, 0)
     let at_limit = set_all(mut doc, [field("k", nested(512, .Null))])?
     assert at_limit.len() > 1024
-    let m = doc.map("m")
+    let m = doc.map("m")?
     let updates: u64 = 0
     let in_objects = object([field("k", nested(512, .Null))])
     let deep: Vec<y.Value> = [nested(513, .Null), in_objects, nested(100000, .Null)]
@@ -137,15 +137,15 @@ test "nesting up to 512 is written, and beyond that setting fails with an ordina
 
 test "an object with a constructor key cannot be an entry, as Yjs throws, but can be inside one" {
     let doc = Doc.new(7, 0)
-    let m = doc.map("m")
-    let refused = try set_all(mut doc, [field("k", object([field("constructor", .Undefined)]))])
-    assert refused.is_err() && !m.has(doc, "k")
+    let m = doc.map("m")?
+    let refused: Option<Vec<u8>> = try set_all(mut doc, [field("k", object([field("constructor", .Undefined)]))])
+    assert refused.is_none() && !m.has(doc, "k")
     let _update = set_all(mut doc, [field("k", .Array([object([field("constructor", .Null)])]))])?
 }
 
 test "clear deletes every entry in one update" {
     let doc = Doc.new(7, 0)
-    let m = doc.map("m")
+    let m = doc.map("m")?
     let updates: Vec<Vec<u8>> = []
     doc.transact(.{}, { mut tx =>
         m.set(mut tx, "a", .Number(1.0))?

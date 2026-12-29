@@ -34,12 +34,30 @@ struct Item {
     sub: Option<str>
     deleted: bool
     content: Content
+    /// Its place in the position tree. Items of a map entry are in none.
+    node: Node
 }
+
+/// What a shared type was first fetched as.
+@derive(Copy, Eq)
+enum TypeKind {
+    Map
+    Array
+}
+
+/// A root was fetched as another kind of type than it already is.
+@derive(Copy, Eq)
+pub struct TypeMismatch {}
 
 /// A shared type. Its index never changes.
 struct Ty {
     /// The root's name.
     name: str
+    kind: TypeKind
+    /// The first item of the sequence, deleted or not.
+    start: Option<std.SlotMap.Key<Item>>
+    /// The top of the position tree over the sequence.
+    root: Option<std.SlotMap.Key<Item>>
     /// The last item written under each key, deleted or not.
     map: std.BTreeMap<str, std.SlotMap.Key<Item>>
     /// The keys in the order they were first set, which is Yjs's iteration order.
@@ -73,12 +91,22 @@ priv fn new_store() -> Store {
 }
 
 /// The index of the root called `name`, which is created if missing.
-priv fn root_type(mut store: Store, name: str) -> u64 {
+priv fn root_type(mut store: Store, name: str, kind: TypeKind) -> u64 fails { y.TypeMismatch } {
     if store.roots.get_cloned(name) is .Some(index) {
+        if store.types[index].kind != kind {
+            fail y.TypeMismatch {}
+        }
         return index
     }
     let index = store.types.len()
-    store.types.push(Ty { name: name.clone(), map: std.BTreeMap.new(), keys: [] })
+    store.types.push(Ty {
+        name: name.clone(),
+        kind,
+        start: .None,
+        root: .None,
+        map: std.BTreeMap.new(),
+        keys: [],
+    })
     store.roots.insert(name.clone(), index)
     index
 }

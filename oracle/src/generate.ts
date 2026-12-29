@@ -1,6 +1,7 @@
 // Scripts made from a seed. Keys and maps are few, so that writes keep landing on each other.
 import * as fc from 'fast-check'
 import type { Operation, Script, Step, Value } from './script.ts'
+import { runOnYjs } from './yjs.ts'
 
 const map = fc.constantFrom('m', 'n', '')
 const key = fc.constantFrom('a', 'b', 'c', '', 'é😀')
@@ -55,6 +56,28 @@ const json = fc.oneof(
   fc.string({ unit: fc.constantFrom(...'[]{}",:\\ \t\n0123456789.eE+-truefalsn'), maxLength: 16 }),
 )
 
+// What an array refuses is kept rare, so that most calls get to write.
+const element = fc.oneof(
+  { weight: 30, arbitrary: value.filter((v) => v !== undefined && typeof v !== 'bigint') },
+  { weight: 1, arbitrary: value },
+)
+
+// 'm' is also a map's name, so that some calls ask for the wrong kind of type.
+const array = fc.oneof({ weight: 12, arbitrary: fc.constantFrom('x', 'y') }, { weight: 1, arbitrary: fc.constant('m') })
+const values = fc.array(element, { maxLength: 4 })
+const pick = fc.record({
+  at: fc.nat(999),
+  count: fc.integer({ min: 0, max: 4 }),
+  over: fc.integer({ min: 0, max: 19 }).map((n) => n === 19),
+})
+
+const arrayOperation: fc.Arbitrary<Operation> = fc.oneof(
+  { weight: 4, arbitrary: fc.record({ op: fc.constant('insert' as const), array, values, pick }) },
+  { weight: 3, arbitrary: fc.record({ op: fc.constant('push' as const), array, values }) },
+  { weight: 1, arbitrary: fc.record({ op: fc.constant('unshift' as const), array, values }) },
+  { weight: 4, arbitrary: fc.record({ op: fc.constant('remove' as const), array, pick }) },
+)
+
 const set = fc.record({ op: fc.constant('set' as const), map, key, value })
 const remove = fc.record({ op: fc.constant('delete' as const), map, key })
 const clear = fc.record({ op: fc.constant('clear' as const), map })
@@ -65,6 +88,7 @@ const { operations } = fc.letrec<{ operation: Operation; operations: Operation[]
     { weight: 6, arbitrary: set },
     { weight: 3, arbitrary: remove },
     { weight: 1, arbitrary: clear },
+    { weight: 12, arbitrary: arrayOperation },
     { weight: 1, arbitrary: fc.constant({ op: 'fail' as const }) },
     { weight: 1, arbitrary: fc.record({ op: fc.constant('transact' as const), ops: tie('operations') }) },
   ),
@@ -79,6 +103,18 @@ const step: fc.Arbitrary<Step> = fc.oneof(
   { weight: 1, arbitrary: fc.record({ op: fc.constant('mapEntries' as const), doc: fc.constant(0), map }) },
   { weight: 1, arbitrary: fc.record({ op: fc.constant('toJson' as const), value }) },
   { weight: 1, arbitrary: fc.record({ op: fc.constant('parseJson' as const), text: json }) },
+  { weight: 1, arbitrary: fc.record({ op: fc.constant('arrayGet' as const), doc: fc.constant(0), array, index: fc.nat(12) }) },
+  { weight: 1, arbitrary: fc.record({ op: fc.constant('arrayLen' as const), doc: fc.constant(0), array }) },
+  {
+    weight: 1,
+    arbitrary: fc.record({
+      op: fc.constant('arraySlice' as const),
+      doc: fc.constant(0),
+      array,
+      start: fc.integer({ min: -8, max: 8 }),
+      end: fc.integer({ min: -8, max: 12 }),
+    }),
+  },
 )
 
 /** One peer: transactions and reads, then everything it holds. */
@@ -88,10 +124,15 @@ const script: fc.Arbitrary<Script> = fc
     { op: 'newDoc', clientID },
     ...steps,
     ...['m', 'n', ''].map((map): Step => ({ op: 'mapEntries', doc: 0, map })),
+    ...['x', 'y'].map((array): Step => ({ op: 'arrayToVec', doc: 0, array })),
     { op: 'stateVector', doc: 0 },
     { op: 'updateV1', doc: 0 },
   ])
 
-export function generate({ seed, count }: { seed: number; count: number }): Promise<Script[]> {
-  return fc.sample(script, { seed, numRuns: count })
+export async function generate({ seed, count }: { seed: number; count: number }): Promise<Script[]> {
+  // A copy, as fast-check may hand out one object twice.
+  const scripts = (await fc.sample(script, { seed, numRuns: count })).map((s) => structuredClone(s))
+  // Running a script on Yjs fills in the positions it left open.
+  for (const s of scripts) runOnYjs(s)
+  return scripts
 }

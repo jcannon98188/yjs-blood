@@ -33,8 +33,13 @@ pub fn Txn.transact(mut tx: y.Txn, body: (mut y.Txn) -> () fails E) fails E {
 }
 
 /// The root map called `name`, created if missing.
-pub fn Txn.map(mut tx: y.Txn, name: str) -> y.Map {
-    tx.doc.map(name)
+pub fn Txn.map(mut tx: y.Txn, name: str) -> y.Map fails { y.TypeMismatch } {
+    tx.doc.map(name)?
+}
+
+/// The root array called `name`, created if missing.
+pub fn Txn.array(mut tx: y.Txn, name: str) -> y.Array fails { y.TypeMismatch } {
+    tx.doc.array(name)?
 }
 
 /// What one transaction has to say at cleanup.
@@ -43,6 +48,8 @@ struct Pending {
     /// The state of each client in the store when the transaction began, by client index.
     before: Vec<u64>
     deleted: Vec<Range>
+    /// The right halves of what was split.
+    split: Vec<Id>
 }
 
 /// Runs `body` as one transaction and tells `observe` what it did. A body that fails keeps its
@@ -65,7 +72,7 @@ priv fn begin(mut doc: y.Doc, origin: y.Origin) {
     for client in 0..doc.store.clients.len() {
         before.push(client_state(doc.store, client))
     }
-    doc.current = Pending { origin: origin.clone(), before, deleted: [] }
+    doc.current = Pending { origin: origin.clone(), before, deleted: [], split: [] }
 }
 
 priv fn finish(mut doc: y.Doc, mut tx: y.Txn, observe: (mut y.Doc, y.Event) -> ()) {
@@ -77,7 +84,7 @@ priv fn finish(mut doc: y.Doc, mut tx: y.Txn, observe: (mut y.Doc, y.Event) -> (
 }
 
 priv fn empty_pending() -> Pending {
-    Pending { origin: .{}, before: [], deleted: [] }
+    Pending { origin: .{}, before: [], deleted: [], split: [] }
 }
 
 /// Cleans up every queued transaction in turn, unless a caller further out is doing so.
@@ -103,6 +110,7 @@ priv fn clean_up(mut doc: y.Doc, move done: Pending, observe: (mut y.Doc, y.Even
     collect(mut doc.store, done.deleted)
     merge_deleted(mut doc.store, done.deleted)
     merge_new(mut doc.store, done.before)
+    merge_split(mut doc.store, done.split)
     if report {
         doc.origin = done.origin.clone()
         doc.update = encode_transaction(doc.store, done.before, done.deleted)

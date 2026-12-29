@@ -47,6 +47,11 @@
   { "op": "transact", "doc": 0, "ops": [{ "op": "clear", "map": "m" }] },
   { "op": "transact", "doc": 0, "ops": [{ "op": "clear", "map": "m" }] },
   { "op": "mapSize", "doc": 0, "map": "m" },
+  { "op": "transact", "doc": 0, "ops": [{ "op": "push", "array": "x", "values": [1, { "$": "binary", "value": [9] }, { "$": "binary", "value": [] }, [{ "$": "bigint", "value": "1" }, { "$": "undefined" }], { "$": "number", "value": "NaN" }] }] },
+  { "op": "transact", "doc": 0, "ops": [{ "op": "push", "array": "x", "values": [2, { "$": "binary", "value": [3] }, 3, { "$": "undefined" }] }] },
+  { "op": "transact", "doc": 0, "ops": [{ "op": "push", "array": "x", "values": [4, { "$": "bigint", "value": "1" }, 5] }] },
+  { "op": "transact", "doc": 0, "ops": [{ "op": "unshift", "array": "x", "values": [6, { "constructor": 1 }] }] },
+  { "op": "arrayToVec", "doc": 0, "array": "x" },
   { "op": "stateVector", "doc": 0 },
   { "op": "updateV1", "doc": 0 }
 ]

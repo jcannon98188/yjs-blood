@@ -21,11 +21,16 @@ const MAP_SIZE: u8 = 9 // doc:u32, map:string
 const MAP_ENTRIES: u8 = 10 // doc:u32, map:string
 const TO_JSON: u8 = 11 // value
 const PARSE_JSON: u8 = 12 // text:string
+const ARRAY_GET: u8 = 16 // doc:u32, array:string, index:u64
+const ARRAY_LEN: u8 = 17 // doc:u32, array:string
+const ARRAY_SLICE: u8 = 18 // doc:u32, array:string, start:u64, end:u64 (the bits of an i64)
+const ARRAY_TO_VEC: u8 = 19 // doc:u32, array:string
 
 // A result is a kind and its payload.
 const NOTHING: u8 = 0
 const BYTES: u8 = 1 // len:u32, u8*
 const VALUE: u8 = 2 // value
+const ERROR: u8 = 3 // nothing: the read failed
 
 /// The request is not the protocol: a fault in the driver, not an answer.
 @derive(Copy)
@@ -80,20 +85,32 @@ priv fn step(
         push_value_result(mut response, transact_step(mut r, mut docs[doc])?)
     } else if op == MAP_GET {
         let doc = read_doc(mut r, docs)?
-        push_value_result(mut response, map_get_step(mut r, mut docs[doc])?)
+        map_get_step(mut r, mut docs[doc], mut response)?
     } else if op == MAP_HAS {
         let doc = read_doc(mut r, docs)?
-        push_value_result(mut response, map_has_step(mut r, mut docs[doc])?)
+        map_has_step(mut r, mut docs[doc], mut response)?
     } else if op == MAP_SIZE {
         let doc = read_doc(mut r, docs)?
-        push_value_result(mut response, map_size_step(mut r, mut docs[doc])?)
+        map_size_step(mut r, mut docs[doc], mut response)?
     } else if op == MAP_ENTRIES {
         let doc = read_doc(mut r, docs)?
-        push_value_result(mut response, map_entries_step(mut r, mut docs[doc])?)
+        map_entries_step(mut r, mut docs[doc], mut response)?
     } else if op == TO_JSON {
         push_value_result(mut response, to_json_step(mut r)?)
     } else if op == PARSE_JSON {
         push_value_result(mut response, parse_json_step(mut r)?)
+    } else if op == ARRAY_GET {
+        let doc = read_doc(mut r, docs)?
+        array_get_step(mut r, mut docs[doc], mut response)?
+    } else if op == ARRAY_LEN {
+        let doc = read_doc(mut r, docs)?
+        array_len_step(mut r, mut docs[doc], mut response)?
+    } else if op == ARRAY_SLICE {
+        let doc = read_doc(mut r, docs)?
+        array_slice_step(mut r, mut docs[doc], mut response)?
+    } else if op == ARRAY_TO_VEC {
+        let doc = read_doc(mut r, docs)?
+        array_to_vec_step(mut r, mut docs[doc], mut response)?
     } else {
         fail BadRequest {}
     }

@@ -41,6 +41,14 @@ test('every kind of value, the JSON steps and clear match Yjs on every target', 
   }
 })
 
+test('array operations match Yjs on every target', () => {
+  const run = spawnSync(process.execPath, [driver], { encoding: 'utf8' })
+  assert.equal(run.status, 0, run.stdout + run.stderr)
+  for (const target of ['native', 'wasm32-wasip1', 'wasm32-unknown-unknown']) {
+    assert.match(run.stdout, new RegExp(`^array-insert-delete on ${target}: match$`, 'm'))
+  }
+})
+
 test('a script the port cannot run fails the command and names each target', () => {
   const script = join(mkdtempSync(join(tmpdir(), 'driver-')), 'no-such-document.json')
   writeFileSync(script, '[{ "op": "stateVector", "doc": 0 }]')

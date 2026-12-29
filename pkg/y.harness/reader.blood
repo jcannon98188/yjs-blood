@@ -16,3 +16,8 @@ priv fn read_u64(mut r: std.bytes.Reader) -> u64 fails { BadRequest } {
     let .Some(n) = r.u64_le() else { fail BadRequest {} }
     n
 }
+
+priv fn read_i64(mut r: std.bytes.Reader) -> i64 fails { BadRequest } {
+    let .Some(n) = r.i64_le() else { fail BadRequest {} }
+    n
+}

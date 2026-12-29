@@ -86,7 +86,7 @@ test "a value the document cannot hold fails the body, as a fail operation does"
         0x63, 0, 0x6F, 0, 0x6E, 0, 0x73, 0, 0x74, 0, 0x72, 0, 0x75, 0, 0x63, 0, 0x74, 0, 0x6F, 0, 0x72, 0, 1,
     ]
     let response = run(request)?
-    assert response.view_of() == [1, 2, 0, 0, 0, 0, 2, 8, 0, 0, 0, 0]
+    assert response.view_of() == [1, 2, 0, 0, 0, 0, 2, 8, 1, 0, 0, 0, 1]
 }
 
 test "a value nested deeper than the protocol reads is refused" {
