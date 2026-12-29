@@ -1,0 +1,115 @@
+namespace y
+
+// Expected bytes come from Yjs 13.6.33 with `doc.clientID = 7`.
+
+test "with gc off deleted content is kept, and still merged" {
+    let doc = Doc.new(7, 0)
+    doc.gc = false
+    let a = doc.array("a")?
+    let m = doc.map("m")?
+    let updates: Vec<Vec<u8>> = []
+    run_on(mut doc, mut updates, { mut tx => a.push(mut tx, [.Number(1.0), .Number(2.0)])? })?
+    run_on(mut doc, mut updates, { mut tx => a.push(mut tx, [.Number(3.0)])? })?
+    run_on(mut doc, mut updates, { mut tx => a.delete(mut tx, 0, 3)? })?
+    run_on(mut doc, mut updates, { mut tx =>
+        m.set(mut tx, "k", .Str("x"))?
+        m.set(mut tx, "k", .Str("y"))?
+        m.set(mut tx, "k", .Str("z"))?
+    })?
+    assert updates[2].view_of() == [0, 1, 7, 1, 0, 3]
+    let full = doc.encode_state_as_update()
+    assert full.view_of() == [1, 3, 7, 0, 8, 1, 1, 97, 3, 125, 1, 125, 2, 125, 3, 40, 1, 1, 109, 1, 107, 2, 119, 1, 120, 119, 1, 121, 168, 7, 4, 1, 119, 1, 122, 1, 7, 1, 0, 5]
+    assert a.len(doc) == 0
+    assert m.get(doc, "k") == Option.Some(.Str("z"))
+    check_store(doc.store)
+}
+
+/// Keeps map entries and what the root `b` holds.
+priv fn run_filtered(mut doc: y.Doc, mut updates: Vec<Vec<u8>>, body: (mut y.Txn) -> () fails E) fails E {
+    doc.transact_filtered(.{}, { item => item.key.is_none() && item.parent != "b" }, body, { mut d, event =>
+        if event == .Update { updates.push(d.update_v1()) }
+    })?
+}
+
+test "what gc_filter refuses keeps its content" {
+    let doc = Doc.new(7, 0)
+    let a = doc.array("a")?
+    let b = doc.array("b")?
+    let m = doc.map("m")?
+    let updates: Vec<Vec<u8>> = []
+    run_filtered(mut doc, mut updates, { mut tx =>
+        a.push(mut tx, [.Number(1.0), .Number(2.0)])?
+        b.push(mut tx, [.Number(3.0), .Number(4.0)])?
+        m.set(mut tx, "k", .Str("x"))?
+    })?
+    run_filtered(mut doc, mut updates, { mut tx =>
+        a.delete(mut tx, 0, 2)?
+        b.delete(mut tx, 0, 2)?
+        m.delete(mut tx, "k")
+    })?
+    assert updates[1].view_of() == [0, 1, 7, 1, 0, 5]
+    let full = doc.encode_state_as_update()
+    assert full.view_of() == [1, 3, 7, 0, 1, 1, 1, 97, 2, 8, 1, 1, 98, 2, 125, 3, 125, 4, 40, 1, 1, 109, 1, 107, 1, 119, 1, 120, 1, 7, 1, 0, 5]
+    check_store(doc.store)
+}
+
+test "the update observer sees a document already collected and merged" {
+    let doc = Doc.new(7, 0)
+    let seen: Vec<Vec<u8>> = []
+    doc.transact(.{}, { mut tx =>
+        let a = tx.array("a")?
+        a.push(mut tx, [.Number(1.0)])?
+        a.push(mut tx, [.Number(2.0)])?
+        a.push(mut tx, [.Number(3.0)])?
+        a.delete(mut tx, 0, 2)?
+    }, { mut d, event =>
+        if event == .Update { seen.push(d.encode_state_as_update()) }
+    })?
+    assert seen.len() == 1
+    assert seen[0].view_of() == [1, 2, 7, 0, 1, 1, 1, 97, 2, 136, 7, 1, 1, 125, 3, 1, 7, 1, 0, 2]
+}
+
+test "a slice from before the first value is padded with undefined" {
+    let doc = Doc.new(7, 0)
+    let a = doc.array("a")?
+    doc.transact(.{}, { mut tx => assert a.slice(tx.doc(), -3, 2).is_empty() }, { _, _ => })
+    doc.transact(.{}, { mut tx =>
+        a.push(mut tx, [.Number(0.0), .Number(1.0), .Str("x")])?
+        a.delete(mut tx, 2, 1)?
+    }, { _, _ => })?
+    let zero: y.Value = .Number(0.0)
+    let one: y.Value = .Number(1.0)
+    assert a.slice(doc, -3, 2) == [.Undefined, zero.clone(), one.clone()]
+    assert a.slice(doc, -4, 1) == [.Undefined, .Undefined, zero.clone()]
+    assert a.slice(doc, -4, -3) == [.Undefined]
+    assert a.slice(doc, -9, -8) == [.Undefined]
+    assert a.slice(doc, -5, 0) == [.Undefined, .Undefined, .Undefined]
+    assert a.slice(doc, -5, 9) == [.Undefined, .Undefined, .Undefined, zero, one]
+    // The extremes of the bounds do not overflow.
+    assert a.slice(doc, 0, std.i64.MIN).is_empty()
+    assert a.slice(doc, std.i64.MAX, std.i64.MAX).is_empty()
+}
+
+test "an array is one value" {
+    let doc = Doc.new(7, 0)
+    let a = doc.array("a")?
+    assert a.to_value(doc) == .Array([])
+    doc.transact(.{}, { mut tx => a.push(mut tx, [.Number(1.0), .Array([.Null])])? }, { _, _ => })?
+    assert a.to_value(doc) == .Array([.Number(1.0), .Array([.Null])])
+}
+
+test "a transaction an observer starts is collected by the outer call's filter" {
+    let doc = Doc.new(7, 0)
+    let b = doc.array("b")?
+    doc.transact(.{}, { mut tx => b.push(mut tx, [.Number(1.0)])? }, { _, _ => })?
+    let started = false
+    doc.transact_filtered(.{}, { _ => false }, { mut tx => b.push(mut tx, [.Number(2.0)])? }, { mut d, _ =>
+        if !started {
+            started = true
+            d.transact(.{}, { mut tx => b.delete(mut tx, 0, 1) catch { y.LengthExceeded {} => assert false } }, { _, _ => })
+        }
+    })?
+    // The deleted value is kept, in a struct of its own.
+    let full = doc.encode_state_as_update()
+    assert full.view_of() == [1, 2, 7, 0, 8, 1, 1, 98, 1, 125, 1, 136, 7, 0, 1, 125, 2, 1, 7, 1, 0, 1]
+}

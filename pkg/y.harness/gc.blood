@@ -1,0 +1,44 @@
+// Document options, and the gc filters both sides have: `GC_FILTERS` in `oracle/src/script.ts` is
+// the list, and the byte on the wire is 1 more than the index in it, 0 for none.
+namespace y.harness
+
+const COLLECT_ALL: u8 = 0
+const NOTHING_COLLECTED: u8 = 1
+const SEQUENCES: u8 = 2
+const NOT_BINARY: u8 = 3
+const SINGLE: u8 = 4
+const NOT_X_OR_M: u8 = 5
+const EVEN_CLOCK: u8 = 6
+
+priv fn new_doc_with_step(mut r: std.bytes.Reader, mut docs: Vec<y.Doc>, mut filters: Vec<u8>) fails { BadRequest } {
+    let client_id = read_u64(mut r)?
+    let seed = read_u64(mut r)?
+    let gc = read_u8(mut r)?
+    let filter = read_u8(mut r)?
+    if gc > 1 || filter > EVEN_CLOCK {
+        fail BadRequest {}
+    }
+    let doc = y.Doc.new(client_id, seed)
+    doc.gc = gc == 1
+    docs.push(move doc)
+    filters.push(filter)
+}
+
+/// What cleanup asks before it drops the content of a deleted struct.
+priv fn collects(filter: u8, item: y.ItemInfo) -> bool {
+    if filter == NOTHING_COLLECTED {
+        false
+    } else if filter == SEQUENCES {
+        item.key.is_none()
+    } else if filter == NOT_BINARY {
+        item.content != .Binary
+    } else if filter == SINGLE {
+        item.len == 1
+    } else if filter == NOT_X_OR_M {
+        item.parent != "x" && item.parent != "m"
+    } else if filter == EVEN_CLOCK {
+        item.clock % 2 == 0
+    } else {
+        true
+    }
+}

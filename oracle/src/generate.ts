@@ -1,5 +1,6 @@
 // Scripts made from a seed. Keys and maps are few, so that writes keep landing on each other.
 import * as fc from 'fast-check'
+import { GC_FILTERS } from './script.ts'
 import type { Operation, Script, Step, Value } from './script.ts'
 import { runOnYjs } from './yjs.ts'
 
@@ -105,6 +106,7 @@ const step: fc.Arbitrary<Step> = fc.oneof(
   { weight: 1, arbitrary: fc.record({ op: fc.constant('parseJson' as const), text: json }) },
   { weight: 1, arbitrary: fc.record({ op: fc.constant('arrayGet' as const), doc: fc.constant(0), array, index: fc.nat(12) }) },
   { weight: 1, arbitrary: fc.record({ op: fc.constant('arrayLen' as const), doc: fc.constant(0), array }) },
+  { weight: 1, arbitrary: fc.record({ op: fc.constant('arrayToValue' as const), doc: fc.constant(0), array }) },
   {
     weight: 1,
     arbitrary: fc.record({
@@ -117,11 +119,18 @@ const step: fc.Arbitrary<Step> = fc.oneof(
   },
 )
 
+/** Mostly Yjs's defaults. */
+const options = fc.oneof(
+  { weight: 4, arbitrary: fc.constant({}) },
+  { weight: 2, arbitrary: fc.constant({ gc: false }) },
+  { weight: 3, arbitrary: fc.record({ gcFilter: fc.constantFrom(...GC_FILTERS) }) },
+)
+
 /** One peer: transactions and reads, then everything it holds. */
 const script: fc.Arbitrary<Script> = fc
-  .tuple(fc.maxSafeNat(), fc.array(step, { minLength: 1, maxLength: 12, size: 'max' }))
-  .map(([clientID, steps]) => [
-    { op: 'newDoc', clientID },
+  .tuple(fc.maxSafeNat(), options, fc.array(step, { minLength: 1, maxLength: 12, size: 'max' }))
+  .map(([clientID, options, steps]) => [
+    { op: 'newDoc', clientID, ...options },
     ...steps,
     ...['m', 'n', ''].map((map): Step => ({ op: 'mapEntries', doc: 0, map })),
     ...['x', 'y'].map((array): Step => ({ op: 'arrayToVec', doc: 0, array })),

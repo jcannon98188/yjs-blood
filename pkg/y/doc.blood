@@ -3,6 +3,8 @@ namespace y
 /// A shared document.
 pub struct Doc {
     pub client_id: u64
+    /// Whether cleanup drops the content of what was deleted. Snapshots need it off.
+    pub gc: bool
     /// Supplies what Yjs would draw at random later.
     priv seed: u64
     priv store: Store
@@ -20,6 +22,7 @@ pub struct Doc {
 pub fn Doc.new(client_id: u64, seed: u64) -> Doc {
     Doc {
         client_id,
+        gc: true,
         seed,
         store: new_store(),
         current: empty_pending(),

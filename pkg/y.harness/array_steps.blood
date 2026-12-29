@@ -129,6 +129,14 @@ priv fn array_to_vec_step(mut r: std.bytes.Reader, mut doc: y.Doc, mut response:
     }
 }
 
+priv fn array_to_value_step(mut r: std.bytes.Reader, mut doc: y.Doc, mut response: std.bytes.Bytes) fails { BadRequest } {
+    let name = read_str(mut r)?
+    match try doc.array(name) {
+        .Ok(array) => push_value_result(mut response, value_wire(array.to_value(doc))),
+        .Err(_) => response.push_byte(ERROR),
+    }
+}
+
 priv fn values_wire(values: Vec<y.Value>) -> Wire {
     let items: Vec<Wire> = []
     for value in values {

@@ -48,3 +48,13 @@ test "a request that stops inside a step is refused" {
     let answered = try run(request)
     assert answered.is_err()
 }
+
+test "document options out of range are refused" {
+    for options in [[2u8, 0], [1, 7]] {
+        let request = std.bytes.Bytes.new()
+        request.push_bytes([1, 1, 0, 0, 0, 13, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+        request.push_byte(options[0])
+        request.push_byte(options[1])
+        assert (try run(request.view_of())).is_err()
+    }
+}

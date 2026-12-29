@@ -61,9 +61,25 @@ pub fn Doc.transact(
     body: (mut y.Txn) -> () fails E,
     observe: (mut y.Doc, y.Event) -> (),
 ) fails E {
+    doc.transact_filtered(origin, { _ => true }, body, observe)?
+}
+
+/// `transact` with Yjs's `gcFilter`: cleanup drops the content of a deleted struct only if `gc_filter`
+/// answers true. Like the observer, the filter of the outermost call also serves the transactions the
+/// observer starts.
+///
+/// Not an option of the document, as in Yjs: Blood 0.0.26 refuses valid programs that use a struct
+/// holding a `fn`.
+pub fn Doc.transact_filtered(
+    mut doc: y.Doc,
+    origin: y.Origin,
+    gc_filter: (y.ItemInfo) -> bool,
+    body: (mut y.Txn) -> () fails E,
+    observe: (mut y.Doc, y.Event) -> (),
+) fails E {
     let tx = y.Txn { doc: std.mem.replace(mut doc, y.Doc.new(0, 0)) }
     begin(mut tx.doc, origin)
-    defer finish(mut doc, mut tx, observe)
+    defer finish(mut doc, mut tx, gc_filter, observe)
     body(mut tx)?
 }
 
@@ -75,12 +91,17 @@ priv fn begin(mut doc: y.Doc, origin: y.Origin) {
     doc.current = Pending { origin: origin.clone(), before, deleted: [], split: [] }
 }
 
-priv fn finish(mut doc: y.Doc, mut tx: y.Txn, observe: (mut y.Doc, y.Event) -> ()) {
+priv fn finish(
+    mut doc: y.Doc,
+    mut tx: y.Txn,
+    gc_filter: (y.ItemInfo) -> bool,
+    observe: (mut y.Doc, y.Event) -> (),
+) {
     let back = std.mem.replace(mut tx.doc, y.Doc.new(0, 0))
     let _placeholder = std.mem.replace(mut doc, move back)
     let done = std.mem.replace(mut doc.current, empty_pending())
     doc.queue.push(done)
-    drain(mut doc, observe)
+    drain(mut doc, gc_filter, observe)
 }
 
 priv fn empty_pending() -> Pending {
@@ -88,7 +109,7 @@ priv fn empty_pending() -> Pending {
 }
 
 /// Cleans up every queued transaction in turn, unless a caller further out is doing so.
-priv fn drain(mut doc: y.Doc, observe: (mut y.Doc, y.Event) -> ()) {
+priv fn drain(mut doc: y.Doc, gc_filter: (y.ItemInfo) -> bool, observe: (mut y.Doc, y.Event) -> ()) {
     if doc.cleaning {
         return
     }
@@ -96,18 +117,25 @@ priv fn drain(mut doc: y.Doc, observe: (mut y.Doc, y.Event) -> ()) {
     let next: u64 = 0
     while next < doc.queue.len() {
         let done = std.mem.replace(mut doc.queue[next], empty_pending())
-        clean_up(mut doc, done, observe)
+        clean_up(mut doc, done, gc_filter, observe)
         next += 1
     }
     doc.queue.clear()
     doc.cleaning = false
 }
 
-priv fn clean_up(mut doc: y.Doc, move done: Pending, observe: (mut y.Doc, y.Event) -> ()) {
+priv fn clean_up(
+    mut doc: y.Doc,
+    move done: Pending,
+    gc_filter: (y.ItemInfo) -> bool,
+    observe: (mut y.Doc, y.Event) -> (),
+) {
     sort_and_merge(mut done.deleted)
     // Both asked now: the store holds what later transactions wrote, as Yjs's does.
     let report = !done.deleted.is_empty() || changed(doc.store, done.before)
-    collect(mut doc.store, done.deleted)
+    if doc.gc {
+        collect(mut doc.store, done.deleted, gc_filter)
+    }
     merge_deleted(mut doc.store, done.deleted)
     merge_new(mut doc.store, done.before)
     merge_split(mut doc.store, done.split)
