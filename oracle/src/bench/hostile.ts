@@ -11,16 +11,41 @@ const PEER = 7
 const HAS_ORIGIN = 0x80
 const STRING_REF = 4
 
-/** A v1 update of one client's structs from clock 0, with no delete set. */
-function structsOf(count: number, write: (encoder: encoding.Encoder, i: number) => void): Uint8Array {
+/** A range of the peer's units: its first clock and its length. */
+type Range = [number, number]
+
+/** A v1 update of one client's structs from clock 0, and the ranges of theirs that it deletes. */
+function structsOf(
+  count: number,
+  write: (encoder: encoding.Encoder, i: number) => void,
+  deleted: Range[] = [],
+): Uint8Array {
   const encoder = encoding.createEncoder()
   encoding.writeVarUint(encoder, 1)
   encoding.writeVarUint(encoder, count)
   encoding.writeVarUint(encoder, PEER)
   encoding.writeVarUint(encoder, 0)
   for (let i = 0; i < count; i++) write(encoder, i)
-  encoding.writeVarUint(encoder, 0)
+  if (deleted.length === 0) {
+    encoding.writeVarUint(encoder, 0)
+  } else {
+    encoding.writeVarUint(encoder, 1)
+    encoding.writeVarUint(encoder, PEER)
+    encoding.writeVarUint(encoder, deleted.length)
+    for (const [clock, length] of deleted) {
+      encoding.writeVarUint(encoder, clock)
+      encoding.writeVarUint(encoder, length)
+    }
+  }
   return encoding.toUint8Array(encoder)
+}
+
+/** Writes struct `i` of a text of one-letter structs, each after the last, in the root `text`. */
+function writeLetter(encoder: encoding.Encoder, i: number): void {
+  encoding.writeUint8(encoder, i === 0 ? STRING_REF : STRING_REF | HAS_ORIGIN)
+  if (i === 0) writeRoot(encoder, 'text')
+  else writeID(encoder, i - 1)
+  encoding.writeVarString(encoder, 'a')
 }
 
 /** The ID of a unit of the peer's. */
@@ -53,5 +78,11 @@ export const HOSTILE: Workload[] = [
         }),
       )
     },
+  },
+  {
+    name: 'overlapping delete ranges',
+    what: 'apply one update of N one-letter structs and N delete ranges, each of all of them',
+    n: 4_000,
+    steps: (n) => applied(structsOf(n, writeLetter, Array.from({ length: n }, (): Range => [0, n]))),
   },
 ]

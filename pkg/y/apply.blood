@@ -411,6 +411,7 @@ priv fn clean_end(mut doc: y.Doc, id: Id) -> std.SlotMap.Key<Item> {
 /// update, if there are any.
 priv fn apply_delete_set(mut doc: y.Doc, move ranges: Vec<Range>) -> Option<Vec<u8>> fails { lib0.Malformed } {
     let unapplied: Vec<Range> = []
+    let held: Vec<Range> = []
     for range in ranges {
         let Range { client, clock, len } = range
         // Both are at most 2^53 - 1, so the sum cannot overflow.
@@ -423,7 +424,11 @@ priv fn apply_delete_set(mut doc: y.Doc, move ranges: Vec<Range>) -> Option<Vec<
         if state < end {
             unapplied.push(Range { client, clock: state, len: end - state })
         }
-        delete_range(mut doc, Id { client, clock }, end)
+        // Cut to what is here: a piece of it that starts past the end names nothing.
+        held.push(Range { client, clock, len: std.num.min(end, state) - clock })
+    }
+    for range in not_named_before(move held) {
+        delete_range(mut doc, Id { client: range.client, clock: range.clock }, range.clock + range.len)
     }
     if unapplied.is_empty() {
         return .None

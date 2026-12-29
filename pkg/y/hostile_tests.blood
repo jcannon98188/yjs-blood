@@ -1,0 +1,60 @@
+namespace y
+
+// Slownesses Yjs has that the port does not (ADR 0007). The growth check cannot see these, as it
+// measures the port against Yjs, so each is held to a number of steps. Over it, the test traps.
+
+/// Client 7 writes `n` one-letter structs, each after the last, in the root text `t`, then `ranges`
+/// delete ranges that each name all of them.
+priv fn overlapping_deletes(n: u64, ranges: u64) -> Vec<u8> {
+    let e = lib0.Encoder.new()
+    e.write_var_uint(1)
+    e.write_var_uint(n)
+    e.write_var_uint(7)
+    e.write_var_uint(0)
+    for i in 0..n {
+        if i == 0 {
+            e.write_u8(4)
+            e.write_var_uint(1)
+            e.write_var_string("t")
+        } else {
+            e.write_u8(132)
+            e.write_var_uint(7)
+            e.write_var_uint(i - 1)
+        }
+        e.write_var_string("a")
+    }
+    e.write_var_uint(1)
+    e.write_var_uint(7)
+    e.write_var_uint(ranges)
+    for _ in 0..ranges {
+        e.write_var_uint(0)
+        e.write_var_uint(n)
+    }
+    e.into_bytes()
+}
+
+@budget(max_steps: 300000000)
+priv fn apply_within_budget(mut doc: y.Doc, update: [u8]) fails { y.Malformed } {
+    doc.apply_update(update, .{}, { _, _ => })?
+}
+
+// Yjs walks every struct again for each range, 16 million in all here.
+test "delete ranges that overlap walk each struct once" {
+    let update = overlapping_deletes(4000, 4000)
+    let doc = Doc.new(9, 0)
+    apply_within_budget(mut doc, update.view_of())?
+    check_store(doc.store)
+    assert doc.text("t")?.to_str(doc) == ""
+    assert doc.encode_state_vector().view_of() == [1, 7, 160, 31]
+}
+
+test "a range that reaches past one before it and past the document is still pending" {
+    // Client 5: one null in the root `a`, deleted by the range of its one unit and then by one of
+    // three units.
+    let update: [u8; 17] = [1, 1, 5, 0, 8, 1, 1, 97, 1, 126, 1, 5, 2, 0, 1, 0, 3]
+    let doc = Doc.new(9, 0)
+    doc.apply_update(update, .{}, { _, _ => })?
+    check_store(doc.store)
+    assert doc.array("a")?.to_vec(doc) == []
+    assert doc.store.pending_deletes.is_some()
+}

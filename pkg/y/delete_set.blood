@@ -56,6 +56,65 @@ priv fn push_range(mut ranges: Vec<Range>, range: Range) {
     ranges.push(range)
 }
 
+/// What each of `ranges` names that no earlier one does, in the same order, so that applying them
+/// deletes the same units in the same order and passes over none twice (ADR 0007). A range of no
+/// units is left as it is.
+priv fn not_named_before(move ranges: Vec<Range>) -> Vec<Range> {
+    // Where any range starts or ends. Between two of a client's is a piece that each range holds
+    // all of or none of.
+    let points: Vec<(u64, u64)> = []
+    for range in ranges {
+        points.push((range.client, range.clock))
+        points.push((range.client, range.clock + range.len))
+    }
+    points.sort()
+    points.dedup()
+    // By piece, one that is no further on than the first not yet named.
+    let next = Vec.from_fn(points.len(), { i => i })
+    let pieces: Vec<Range> = []
+    for range in ranges {
+        if range.len == 0 {
+            pieces.push(range)
+            continue
+        }
+        let first = point_of(points, range.client, range.clock)
+        let end = point_of(points, range.client, range.clock + range.len)
+        let joined = pieces.len()
+        let at = unnamed(mut next, first)
+        while at < end {
+            let (_, from) = points[at]
+            let (_, to) = points[at + 1]
+            let n = pieces.len()
+            if n > joined && pieces[n - 1].clock + pieces[n - 1].len == from {
+                pieces[n - 1].len += to - from
+            } else {
+                pieces.push(Range { client: range.client, clock: from, len: to - from })
+            }
+            next[at] = at + 1
+            at = unnamed(mut next, at + 1)
+        }
+    }
+    pieces
+}
+
+priv fn point_of(points: Vec<(u64, u64)>, client: u64, clock: u64) -> u64 {
+    let found = try points.binary_search((client, clock))
+    let .Ok(at) = move found else { assert false }
+    at
+}
+
+/// The first piece from `at` on that no range has named, halving the way there for the next look.
+priv fn unnamed(mut next: Vec<u64>, at: u64) -> u64 {
+    loop (at: u64 = at) {
+        let after = next[at]
+        if after == at {
+            return at
+        }
+        next[at] = next[after]
+        continue(next[at])
+    }
+}
+
 /// Every deleted unit in the store.
 priv fn deletes_in(store: Store) -> Vec<Range> {
     let ranges: Vec<Range> = []
