@@ -111,33 +111,87 @@ pub fn IntDiffOptRleEncoder.into_bytes(move e: IntDiffOptRleEncoder) -> Vec<u8> 
     last.out.into_bytes()
 }
 
-/// Strings joined into one, then their lengths in UTF-16 units.
+/// Strings joined into one, then their lengths in UTF-16 units. They are joined as units, as
+/// JavaScript joins them: two that hold half a surrogate pair each become one character.
 pub struct StringEncoder {
-    priv joined: str
+    priv joined: Vec<u16>
     priv lens: lib0.UintOptRleEncoder
 }
 
 pub fn StringEncoder.new() -> StringEncoder {
-    StringEncoder { joined: "", lens: lib0.UintOptRleEncoder.new() }
+    StringEncoder { joined: [], lens: lib0.UintOptRleEncoder.new() }
 }
 
 pub fn StringEncoder.write(mut e: StringEncoder, s: str) {
-    e.joined.push(s)
-    let units: u64 = 0
-    for c in s.chars() {
-        units += if c >= 0x10000 { 2 } else { 1 }
-    }
-    e.lens.write(units)
+    let units = units_of(s)
+    e.write_units(units.view_of())
 }
 
+/// `write` of a string held as UTF-16 units, which may hold half a surrogate pair.
+pub fn StringEncoder.write_units(mut e: StringEncoder, units: [u16]) {
+    for i in 0..units.len() {
+        e.joined.push(units[i])
+    }
+    e.lens.write(units.len())
+}
+
+/// The joined string as UTF-8, with U+FFFD for half a pair that stayed alone, then the lengths.
 pub fn StringEncoder.into_bytes(move e: StringEncoder) -> Vec<u8> {
     let all = e
     let out = lib0.Encoder.new()
-    out.write_var_string(all.joined)
+    let joined = utf8_of(all.joined.view_of())
+    out.write_var_bytes(joined.view_of())
     for byte in std.mem.replace(mut all.lens, lib0.UintOptRleEncoder.new()).into_bytes() {
         out.write_u8(byte)
     }
     out.into_bytes()
+}
+
+priv fn units_of(s: str) -> Vec<u16> {
+    let units: Vec<u16> = []
+    for c in s.chars() {
+        if c < 0x10000 {
+            units.push(c.to_u16())
+        } else {
+            units.push((0xd800 + ((c - 0x10000) >> 10)).to_u16())
+            units.push((0xdc00 + ((c - 0x10000) & 0x3ff)).to_u16())
+        }
+    }
+    units
+}
+
+priv fn utf8_of(units: [u16]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    loop (i: u64 = 0) {
+        if i == units.len() {
+            break
+        }
+        let c = units[i].to_u32()
+        let next = i + 1
+        if c >= 0xd800 && c <= 0xdbff && next < units.len() && units[next] >= 0xdc00 && units[next] <= 0xdfff {
+            c = 0x10000 + ((c - 0xd800) << 10) + (units[next].to_u32() - 0xdc00)
+            next += 1
+        } else if c >= 0xd800 && c <= 0xdfff {
+            c = 0xfffd
+        }
+        if c < 0x80 {
+            out.push(c.to_u8())
+        } else if c < 0x800 {
+            out.push((0xc0 | (c >> 6)).to_u8())
+            out.push((0x80 | (c & 0x3f)).to_u8())
+        } else if c < 0x10000 {
+            out.push((0xe0 | (c >> 12)).to_u8())
+            out.push((0x80 | ((c >> 6) & 0x3f)).to_u8())
+            out.push((0x80 | (c & 0x3f)).to_u8())
+        } else {
+            out.push((0xf0 | (c >> 18)).to_u8())
+            out.push((0x80 | ((c >> 12) & 0x3f)).to_u8())
+            out.push((0x80 | ((c >> 6) & 0x3f)).to_u8())
+            out.push((0x80 | (c & 0x3f)).to_u8())
+        }
+        continue(next)
+    }
+    out
 }
 
 /// Bytes being read, and how far.
@@ -247,14 +301,14 @@ pub fn IntDiffOptRleDecoder.read(mut d: IntDiffOptRleDecoder) -> u64 fails { lib
 
 pub struct StringDecoder {
     priv lens: lib0.UintOptRleDecoder
-    priv joined: str
-    /// The byte the next string starts at.
+    priv joined: Vec<u16>
+    /// The unit the next string starts at.
     priv pos: u64
 }
 
 pub fn StringDecoder.new(move bytes: Vec<u8>) -> StringDecoder fails { lib0.Malformed } {
     let r = std.bytes.Reader.new(bytes.view_of())
-    let joined = lib0.read_var_string(mut r)?
+    let joined = units_of(lib0.read_var_string(mut r)?)
     let rest: Vec<u8> = []
     for i in r.pos()..bytes.len() {
         rest.push(bytes[i])
@@ -262,23 +316,12 @@ pub fn StringDecoder.new(move bytes: Vec<u8>) -> StringDecoder fails { lib0.Malf
     StringDecoder { lens: lib0.UintOptRleDecoder.new(move rest), joined, pos: 0 }
 }
 
-/// Past the end the string is cut short, as `slice` does. A length that ends inside a surrogate
-/// pair fails, where JavaScript keeps half a pair.
-pub fn StringDecoder.read(mut d: StringDecoder) -> str fails { lib0.Malformed } {
+/// The next string as UTF-16 units. Past the end it is cut short, as `slice` does, and a length may
+/// end inside a surrogate pair, which leaves each side its half.
+pub fn StringDecoder.read(mut d: StringDecoder) -> Vec<u16> fails { lib0.Malformed } {
     let units = d.lens.read()?
-    let end = d.pos
-    let taken: u64 = 0
-    for c in d.joined[d.pos..d.joined.len()].chars() {
-        if taken >= units {
-            break
-        }
-        taken += if c >= 0x10000 { 2 } else { 1 }
-        end += if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 }
-    }
-    if taken > units {
-        fail lib0.Malformed {}
-    }
-    let s = d.joined[d.pos..end].clone()
+    let end = d.pos + std.num.min(units, d.joined.len() - d.pos)
+    let s = d.joined.slice(d.pos, end)
     d.pos = end
     s
 }

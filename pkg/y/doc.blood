@@ -16,6 +16,8 @@ pub struct Doc {
     /// What the observer reads while it runs.
     priv origin: y.Origin
     priv update: Vec<u8>
+    priv reported: Option<Reported>
+    priv update_v2: Vec<u8>
 }
 
 /// The app chooses the client ID, at most 2^53 - 1, and a seed: the library draws no randomness.
@@ -30,5 +32,7 @@ pub fn Doc.new(client_id: u64, seed: u64) -> Doc {
         cleaning: false,
         origin: .{},
         update: [],
+        reported: .None,
+        update_v2: [],
     }
 }

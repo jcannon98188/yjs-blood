@@ -125,7 +125,7 @@ priv fn read_struct(mut d: UpdateDecoder, mut r: std.bytes.Reader, id: Id) -> St
     } else if kind == BINARY_REF {
         content = .Binary(lib0.read_var_bytes(mut r)?)
     } else if kind == STRING_REF {
-        let units = utf16_of(d.read_string(mut r)?)
+        let units = d.read_units(mut r)?
         len = units.len()
         content = .String(move units)
     } else if kind == ANY_REF {

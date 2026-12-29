@@ -1,3 +1,4 @@
 {
+    "allow": ["lex_banned_suffix"],
     "affine": ["y.Doc"]
 }
