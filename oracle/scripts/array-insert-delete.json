@@ -1,0 +1,44 @@
+[
+  { "op": "newDoc", "clientID": 7 },
+  { "op": "transact", "doc": 0, "ops": [{ "op": "push", "array": "a", "values": [1, 2, 3] }] },
+  { "op": "transact", "doc": 0, "ops": [{ "op": "remove", "array": "a", "index": 2, "length": 1 }] },
+  { "op": "transact", "doc": 0, "ops": [{ "op": "push", "array": "a", "values": [4] }] },
+  { "op": "transact", "doc": 0, "ops": [{ "op": "push", "array": "b", "values": [1, 2, 3] }] },
+  { "op": "transact", "doc": 0, "ops": [{ "op": "remove", "array": "b", "index": 2, "length": 1 }] },
+  { "op": "transact", "doc": 0, "ops": [{ "op": "insert", "array": "b", "index": 2, "values": [4] }] },
+  {
+    "op": "transact",
+    "doc": 0,
+    "ops": [
+      { "op": "insert", "array": "a", "index": 1, "values": ["x", "y", null, true] },
+      { "op": "unshift", "array": "a", "values": [-0.0] },
+      { "op": "remove", "array": "a", "index": 2, "length": 3 }
+    ]
+  },
+  { "op": "transact", "doc": 0, "ops": [{ "op": "insert", "array": "a", "index": 1, "values": [] }] },
+  { "op": "transact", "doc": 0, "ops": [{ "op": "insert", "array": "a", "index": 99, "values": [] }] },
+  { "op": "transact", "doc": 0, "ops": [{ "op": "remove", "array": "a", "index": 99, "length": 0 }] },
+  {
+    "op": "transact",
+    "doc": 0,
+    "ops": [
+      { "op": "remove", "array": "a", "index": 1, "length": 99 },
+      { "op": "push", "array": "a", "values": ["lost"] }
+    ]
+  },
+  { "op": "transact", "doc": 0, "ops": [{ "op": "insert", "array": "a", "index": 1, "values": ["after"] }] },
+  { "op": "transact", "doc": 0, "ops": [{ "op": "set", "map": "a", "key": "k", "value": 1 }] },
+  { "op": "transact", "doc": 0, "ops": [{ "op": "set", "map": "m", "key": "k", "value": 1 }] },
+  { "op": "transact", "doc": 0, "ops": [{ "op": "push", "array": "m", "values": [1] }] },
+  { "op": "arrayLen", "doc": 0, "array": "m" },
+  { "op": "mapSize", "doc": 0, "map": "a" },
+  { "op": "arrayGet", "doc": 0, "array": "a", "index": 1 },
+  { "op": "arrayGet", "doc": 0, "array": "a", "index": 9 },
+  { "op": "arrayLen", "doc": 0, "array": "a" },
+  { "op": "arraySlice", "doc": 0, "array": "b", "start": -2, "end": 3 },
+  { "op": "arraySlice", "doc": 0, "array": "b", "start": 0, "end": -1 },
+  { "op": "arrayToVec", "doc": 0, "array": "a" },
+  { "op": "arrayToVec", "doc": 0, "array": "b" },
+  { "op": "stateVector", "doc": 0 },
+  { "op": "updateV1", "doc": 0 }
+]

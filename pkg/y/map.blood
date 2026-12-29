@@ -9,8 +9,8 @@ pub struct Map {
 }
 
 /// The root map called `name`, created if missing.
-pub fn Doc.map(mut doc: y.Doc, name: str) -> y.Map {
-    y.Map { index: root_type(mut doc.store, name) }
+pub fn Doc.map(mut doc: y.Doc, name: str) -> y.Map fails { y.TypeMismatch } {
+    y.Map { index: root_type(mut doc.store, name, .Map)? }
 }
 
 pub fn Map.set(m: y.Map, mut tx: y.Txn, key: str, move value: y.Value) {

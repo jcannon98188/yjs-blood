@@ -2,7 +2,7 @@
 // request that is not the protocol changes nothing.
 //
 // operation = SET map:string, key:string, value | DELETE map:string, key:string
-//           | NESTED count:u32, operation* | FAIL
+//           | NESTED count:u32, operation* | FAIL | an array operation (see array_steps.blood)
 namespace y.harness
 
 const SET: u8 = 1
@@ -18,20 +18,23 @@ enum Operation {
     Delete { map: str, key: str }
     Nested(Vec<Operation>)
     Fail
+    Array(ArrayOperation)
 }
 
 /// What a script's `fail` operation raises.
 @derive(Copy)
 struct ScriptFailed {}
 
-/// Runs one transaction and answers the updates it reported.
+/// Runs one transaction and answers the updates it reported, then null if its body failed.
 priv fn transact_step(mut r: std.bytes.Reader, mut doc: y.Doc) -> Wire fails { BadRequest } {
     let operations = read_operations(mut r, 0)?
     let updates: Vec<Wire> = []
-    // Yjs reports a body that threw too, so the answer is the same either way.
-    let _outcome = try doc.transact(.{}, { mut tx => apply(mut tx, operations)? }, { mut d, event =>
+    let outcome = try doc.transact(.{}, { mut tx => apply(mut tx, operations)? }, { mut d, event =>
         if event == .Update { updates.push(.Binary(d.update_v1())) }
     })
+    if outcome.is_err() {
+        updates.push(.Null)
+    }
     .Array(updates)
 }
 
@@ -57,7 +60,7 @@ priv fn read_operations(mut r: std.bytes.Reader, depth: u64) -> Vec<Operation> f
         } else if op == FAIL {
             operations.push(.Fail)
         } else {
-            fail BadRequest {}
+            operations.push(.Array(read_array_operation(mut r, op)?))
         }
     }
     operations
@@ -67,16 +70,23 @@ priv fn apply(mut tx: y.Txn, operations: Vec<Operation>) fails { ScriptFailed } 
     for operation in operations {
         match operation {
             .Set { map, key, value } => {
-                let handle = tx.map(map)
+                let handle = map_in(mut tx, map)?
                 handle.set(mut tx, key, value.clone())
             }
             .Delete { map, key } => {
-                let handle = tx.map(map)
+                let handle = map_in(mut tx, map)?
                 handle.delete(mut tx, key)
             }
             .Nested(inner) => apply_nested(mut tx, inner)?,
             .Fail => fail ScriptFailed {},
+            .Array(inner) => apply_array(mut tx, inner)?,
         }
+    }
+}
+
+priv fn map_in(mut tx: y.Txn, name: str) -> y.Map fails { ScriptFailed } {
+    tx.map(name) catch {
+        y.TypeMismatch {} => fail ScriptFailed {}
     }
 }
 
@@ -115,36 +125,46 @@ priv fn value_wire(value: y.Value) -> Wire {
 }
 
 /// The value under a key, or undefined.
-priv fn map_get_step(mut r: std.bytes.Reader, mut doc: y.Doc) -> Wire fails { BadRequest } {
+priv fn map_get_step(mut r: std.bytes.Reader, mut doc: y.Doc, mut response: std.bytes.Bytes) fails { BadRequest } {
     let name = read_str(mut r)?
     let key = read_str(mut r)?
-    let map = doc.map(name)
-    match map.get(doc, key) {
-        .Some(value) => value_wire(value),
-        .None => .Undefined,
+    match try doc.map(name) {
+        .Ok(map) => push_value_result(mut response, match map.get(doc, key) {
+            .Some(value) => value_wire(value),
+            .None => .Undefined,
+        }),
+        .Err(_) => response.push_byte(ERROR),
     }
 }
 
-priv fn map_has_step(mut r: std.bytes.Reader, mut doc: y.Doc) -> Wire fails { BadRequest } {
+priv fn map_has_step(mut r: std.bytes.Reader, mut doc: y.Doc, mut response: std.bytes.Bytes) fails { BadRequest } {
     let name = read_str(mut r)?
     let key = read_str(mut r)?
-    let map = doc.map(name)
-    .Bool(map.has(doc, key))
+    match try doc.map(name) {
+        .Ok(map) => push_value_result(mut response, .Bool(map.has(doc, key))),
+        .Err(_) => response.push_byte(ERROR),
+    }
 }
 
-priv fn map_size_step(mut r: std.bytes.Reader, mut doc: y.Doc) -> Wire fails { BadRequest } {
+priv fn map_size_step(mut r: std.bytes.Reader, mut doc: y.Doc, mut response: std.bytes.Bytes) fails { BadRequest } {
     let name = read_str(mut r)?
-    let map = doc.map(name)
-    .Number(map.size(doc).to_f64().to_bits())
+    match try doc.map(name) {
+        .Ok(map) => push_value_result(mut response, .Number(map.size(doc).to_f64().to_bits())),
+        .Err(_) => response.push_byte(ERROR),
+    }
 }
 
 /// The entries as an array of [key, value] pairs, which keeps their order.
-priv fn map_entries_step(mut r: std.bytes.Reader, mut doc: y.Doc) -> Wire fails { BadRequest } {
+priv fn map_entries_step(mut r: std.bytes.Reader, mut doc: y.Doc, mut response: std.bytes.Bytes) fails { BadRequest } {
     let name = read_str(mut r)?
-    let map = doc.map(name)
-    let pairs: Vec<Wire> = []
-    for entry in map.entries(doc) {
-        pairs.push(.Array([string_wire(entry.key), value_wire(entry.value)]))
+    match try doc.map(name) {
+        .Ok(map) => {
+            let pairs: Vec<Wire> = []
+            for entry in map.entries(doc) {
+                pairs.push(.Array([string_wire(entry.key), value_wire(entry.value)]))
+            }
+            push_value_result(mut response, .Array(pairs))
+        }
+        .Err(_) => response.push_byte(ERROR),
     }
-    .Array(pairs)
 }

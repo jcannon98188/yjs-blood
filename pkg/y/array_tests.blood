@@ -1,0 +1,217 @@
+namespace y
+
+// Expected bytes come from Yjs 13.6.33 with `doc.clientID = 7`, on the array `doc.getArray('a')`.
+
+priv fn run_on(mut doc: y.Doc, mut updates: Vec<Vec<u8>>, body: (mut y.Txn) -> () fails E) fails E {
+    doc.transact(.{}, body, { mut d, event =>
+        if event == .Update { updates.push(d.update_v1()) }
+    })?
+}
+
+priv fn numbers(from: u64, to: u64) -> Vec<y.Value> {
+    let values: Vec<y.Value> = []
+    for n in from..to {
+        values.push(.Number(n.to_f64()))
+    }
+    values
+}
+
+test "inserting and then pushing strings packs them into one struct" {
+    let doc = Doc.new(7, 0)
+    let a = doc.array("a")?
+    let updates: Vec<Vec<u8>> = []
+    run_on(mut doc, mut updates, { mut tx => a.insert(mut tx, 0, [.Str("a"), .Str("b")])? })?
+    run_on(mut doc, mut updates, { mut tx => a.push(mut tx, [.Str("c")]) })
+    assert updates.len() == 2
+    assert updates[0].view_of() == [1, 1, 7, 0, 8, 1, 1, 97, 2, 119, 1, 97, 119, 1, 98, 0]
+    assert updates[1].view_of() == [1, 1, 7, 2, 136, 7, 1, 1, 119, 1, 99, 0]
+    let full = doc.encode_state_as_update()
+    assert full.view_of() == [1, 1, 7, 0, 8, 1, 1, 97, 3, 119, 1, 97, 119, 1, 98, 119, 1, 99, 0]
+    assert a.len(doc) == 3
+    assert a.to_vec(doc) == [.Str("a"), .Str("b"), .Str("c")]
+    check_store(doc.store)
+}
+
+test "after a tail deletion, push follows the tombstone and insert at the end goes before it" {
+    let pushed = Doc.new(7, 0)
+    let inserted = Doc.new(7, 0)
+    let a = pushed.array("a")?
+    let b = inserted.array("a")?
+    let updates: Vec<Vec<u8>> = []
+    for doc_index in 0..2 {
+        if doc_index == 0 {
+            run_on(mut pushed, mut updates, { mut tx => a.push(mut tx, numbers(1, 4)) })
+            run_on(mut pushed, mut updates, { mut tx => a.delete(mut tx, 2, 1)? })?
+            run_on(mut pushed, mut updates, { mut tx => a.push(mut tx, numbers(4, 5)) })
+        } else {
+            run_on(mut inserted, mut updates, { mut tx => b.push(mut tx, numbers(1, 4)) })
+            run_on(mut inserted, mut updates, { mut tx => b.delete(mut tx, 2, 1)? })?
+            run_on(mut inserted, mut updates, { mut tx => b.insert(mut tx, 2, numbers(4, 5))? })?
+        }
+    }
+    assert updates[1].view_of() == [0, 1, 7, 1, 2, 1]
+    assert updates[2].view_of() == [1, 1, 7, 3, 136, 7, 2, 1, 125, 4, 0]
+    assert updates[5].view_of() == [1, 1, 7, 3, 200, 7, 1, 7, 2, 1, 125, 4, 0]
+    let full = pushed.encode_state_as_update()
+    assert full.view_of() == [1, 3, 7, 0, 8, 1, 1, 97, 2, 125, 1, 125, 2, 129, 7, 1, 1, 136, 7, 2, 1, 125, 4, 1, 7, 1, 2, 1]
+    assert a.to_vec(pushed) == b.to_vec(inserted)
+    check_store(pushed.store)
+    check_store(inserted.store)
+}
+
+test "inserting, deleting and unshifting in the middle split and merge as Yjs does" {
+    let doc = Doc.new(7, 0)
+    let a = doc.array("a")?
+    let updates: Vec<Vec<u8>> = []
+    run_on(mut doc, mut updates, { mut tx => a.push(mut tx, numbers(1, 5)) })
+    run_on(mut doc, mut updates, { mut tx => a.insert(mut tx, 2, numbers(9, 10))? })?
+    run_on(mut doc, mut updates, { mut tx => a.delete(mut tx, 1, 3)? })?
+    run_on(mut doc, mut updates, { mut tx => a.unshift(mut tx, numbers(0, 1)) })
+    assert updates[1].view_of() == [1, 1, 7, 4, 200, 7, 1, 7, 2, 1, 125, 9, 0]
+    assert updates[2].view_of() == [0, 1, 7, 2, 1, 2, 4, 1]
+    assert updates[3].view_of() == [1, 1, 7, 5, 72, 7, 0, 1, 125, 0, 0]
+    let full = doc.encode_state_as_update()
+    assert full.view_of() == [1, 6, 7, 0, 8, 1, 1, 97, 1, 125, 1, 129, 7, 0, 1, 129, 7, 1, 1, 136, 7, 2, 1, 125, 4, 193, 7, 1, 7, 2, 1, 72, 7, 0, 1, 125, 0, 1, 7, 2, 1, 2, 4, 1]
+    assert a.to_vec(doc) == [.Number(0.0), .Number(1.0), .Number(4.0)]
+    check_store(doc.store)
+}
+
+test "a delete past the end removes what there is and then fails" {
+    let doc = Doc.new(7, 0)
+    let a = doc.array("a")?
+    let updates: Vec<Vec<u8>> = []
+    run_on(mut doc, mut updates, { mut tx => a.push(mut tx, numbers(1, 4)) })
+    let failed = try run_on(mut doc, mut updates, { mut tx => a.delete(mut tx, 1, 9)? })
+    assert failed.is_err()
+    assert updates.len() == 2
+    assert updates[1].view_of() == [0, 1, 7, 1, 1, 2]
+    assert a.to_vec(doc) == [.Number(1.0)]
+    let full = doc.encode_state_as_update()
+    assert full.view_of() == [1, 2, 7, 0, 8, 1, 1, 97, 1, 125, 1, 129, 7, 0, 2, 1, 7, 1, 1, 2]
+    // Starting at or past the end removes nothing, and length 0 is no call at all.
+    let at_end = try run_on(mut doc, mut updates, { mut tx => a.delete(mut tx, 1, 1)? })
+    let past_end = try run_on(mut doc, mut updates, { mut tx => a.delete(mut tx, 9, 1)? })
+    assert at_end.is_err() && past_end.is_err()
+    run_on(mut doc, mut updates, { mut tx => a.delete(mut tx, 9, 0)? })?
+    assert updates.len() == 2
+    check_store(doc.store)
+}
+
+test "an insert past the end fails and writes nothing, and an empty insert splits for nothing" {
+    let doc = Doc.new(7, 0)
+    let a = doc.array("a")?
+    let updates: Vec<Vec<u8>> = []
+    run_on(mut doc, mut updates, { mut tx => a.push(mut tx, numbers(1, 3)) })
+    run_on(mut doc, mut updates, { mut tx => a.insert(mut tx, 1, [])? })?
+    let failed = try run_on(mut doc, mut updates, { mut tx => a.insert(mut tx, 5, [])? })
+    assert failed.is_err() && updates.len() == 1
+    let full = doc.encode_state_as_update()
+    assert full.view_of() == [1, 1, 7, 0, 8, 1, 1, 97, 2, 125, 1, 125, 2, 0]
+    check_store(doc.store)
+}
+
+test "after a delete that failed, positions still follow the list, unlike Yjs's own" {
+    let doc = Doc.new(7, 0)
+    let a = doc.array("a")?
+    let updates: Vec<Vec<u8>> = []
+    run_on(mut doc, mut updates, { mut tx => a.insert(mut tx, 0, numbers(0, 1))? })?
+    run_on(mut doc, mut updates, { mut tx => a.insert(mut tx, 0, numbers(1, 2))? })?
+    let first = try run_on(mut doc, mut updates, { mut tx => a.delete(mut tx, 1, 2)? })
+    let second = try run_on(mut doc, mut updates, { mut tx => a.delete(mut tx, 0, 6)? })
+    assert first.is_err() && second.is_err()
+    run_on(mut doc, mut updates, { mut tx => a.push(mut tx, numbers(2, 4)) })
+    run_on(mut doc, mut updates, { mut tx => a.insert(mut tx, 2, numbers(4, 5))? })?
+    // Yjs leaves a search marker stale when a delete throws, then puts the 4 before the 3.
+    assert a.to_vec(doc) == numbers(2, 5)
+    assert updates[5].view_of() == [1, 1, 7, 4, 136, 7, 3, 1, 125, 4, 0]
+    check_store(doc.store)
+}
+
+test "get and slice read across tombstones, with negative indices from the end" {
+    let doc = Doc.new(7, 0)
+    let a = doc.array("a")?
+    doc.transact(.{}, { mut tx =>
+        a.push(mut tx, numbers(0, 6))
+        a.delete(mut tx, 2, 2)?
+    }, { _, _ => })?
+    assert a.get(doc, 0) == Option.Some(.Number(0.0))
+    assert a.get(doc, 2) == Option.Some(.Number(4.0))
+    assert a.get(doc, 4).is_none()
+    assert a.slice(doc, 1, 3) == numbers_of([1, 4])
+    assert a.slice(doc, -2, 4) == numbers_of([4, 5])
+    assert a.slice(doc, 0, -3) == numbers_of([0])
+    assert a.slice(doc, 3, 99) == numbers_of([5])
+    assert a.slice(doc, 3, 1).is_empty()
+    // Yjs pads this one with `undefined`; the port starts at the start.
+    assert a.slice(doc, -9, 4) == numbers_of([0, 1, 4, 5])
+}
+
+priv fn numbers_of(ns: Vec<u64>) -> Vec<y.Value> {
+    let values: Vec<y.Value> = []
+    for n in ns {
+        values.push(.Number(n.to_f64()))
+    }
+    values
+}
+
+test "a root keeps the kind it was first fetched as" {
+    let doc = Doc.new(7, 0)
+    let _m = doc.map("m")?
+    let _a = doc.array("a")?
+    assert (try doc.array("m")).is_err()
+    assert (try doc.map("a")).is_err()
+    let _again = doc.map("m")?
+}
+
+/// Many random edits, each checked against a plain list and by the whole-store check.
+test "random edits keep the store whole and the values those of a plain list" {
+    let doc = Doc.new(7, 0)
+    let a = doc.array("a")?
+    let model: Vec<u64> = []
+    let random: u64 = 12345
+    for step in 0..1500 {
+        random = (random * 1103515245 + 12345) % 2147483648
+        let choice = (random >> 8) % 8
+        let at = (random >> 13) % (model.len() + 1)
+        let count = 1 + (random >> 4) % 3
+        doc.transact(.{}, { mut tx =>
+            if choice < 3 {
+                a.insert(mut tx, at, numbers(step, step + count))?
+            } else if choice == 3 {
+                a.push(mut tx, numbers(step, step + count))
+            } else if at + count <= model.len() {
+                a.delete(mut tx, at, count)?
+            }
+        }, { _, _ => })?
+        if choice < 4 {
+            let pos = if choice == 3 { model.len() } else { at }
+            let next: Vec<u64> = []
+            for i in 0..pos {
+                next.push(model[i])
+            }
+            for i in 0..count {
+                next.push(step + i)
+            }
+            for i in pos..model.len() {
+                next.push(model[i])
+            }
+            model = next
+        } else if at + count <= model.len() {
+            let next: Vec<u64> = []
+            for i in 0..model.len() {
+                if i < at || i >= at + count {
+                    next.push(model[i])
+                }
+            }
+            model = next
+        }
+        check_store(doc.store)
+        assert a.len(doc) == model.len()
+        if step % 100 == 0 {
+            assert a.to_vec(doc) == numbers_of(model.slice(0, model.len()))
+            for i in 0..model.len() {
+                assert a.get(doc, i) == Option.Some(.Number(model[i].to_f64()))
+            }
+        }
+    }
+}
