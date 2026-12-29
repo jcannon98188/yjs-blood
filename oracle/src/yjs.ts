@@ -18,6 +18,8 @@ export function runOnYjs(script: Script): Result[] {
         return { kind: 'bytes', bytes: Y.encodeStateAsUpdate(docs[step.doc]) }
       case 'echo':
         return { kind: 'value', value: step.value }
+      case 'trap':
+        throw new Error('Yjs has no trap step')
     }
   })
 }

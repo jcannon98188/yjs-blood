@@ -3,7 +3,7 @@
 import type { Result, Script, Step, Value } from './script.ts'
 
 const VERSION = 1
-const OP = { newDoc: 1, stateVector: 2, updateV1: 3, echo: 4 } as const
+const OP = { newDoc: 1, stateVector: 2, updateV1: 3, echo: 4, trap: 5 } as const
 const KIND = { nothing: 0, bytes: 1, value: 2 } as const
 const TAG = {
   undefined: 0,
@@ -92,6 +92,8 @@ class Writer {
         break
       case 'echo':
         this.value(step.value)
+        break
+      case 'trap':
         break
     }
   }
@@ -188,16 +190,22 @@ export function encodeRequest(script: Script): Buffer {
   return frame(w.done())
 }
 
+/** The results of one response, without the length before it. */
+export function decodeResponse(response: Buffer): Result[] {
+  const r = new Reader(response)
+  if (r.u8() !== VERSION) throw new Error('the response has another protocol version')
+  const results = Array.from({ length: r.u32() }, () => r.result())
+  if (!r.atEnd) throw new Error('the response has the wrong length')
+  return results
+}
+
 /** The results of each response in turn. */
 export function decodeResponses(stream: Buffer): Result[][] {
   const responses: Result[][] = []
   for (let at = 0; at < stream.length; ) {
     const end = at + 4 + stream.readUInt32LE(at)
-    const r = new Reader(stream.subarray(at + 4, end))
-    if (r.u8() !== VERSION) throw new Error('the response has another protocol version')
-    const results = Array.from({ length: r.u32() }, () => r.result())
-    if (!r.atEnd || end > stream.length) throw new Error('the response has the wrong length')
-    responses.push(results)
+    if (end > stream.length) throw new Error('the response has the wrong length')
+    responses.push(decodeResponse(stream.subarray(at + 4, end)))
     at = end
   }
   return responses

@@ -13,6 +13,7 @@ const NEW_DOC: u8 = 1 // client_id:u64, seed:u64
 const STATE_VECTOR: u8 = 2 // doc:u32
 const UPDATE_V1: u8 = 3 // doc:u32
 const ECHO: u8 = 4 // value (see value.blood)
+const TRAP: u8 = 5 // nothing: traps, so that the driver's handling of a trap can be tested
 
 // A result is a kind and its payload.
 const NOTHING: u8 = 0
@@ -66,6 +67,8 @@ priv fn step(
         let value = read_value(mut r)?
         response.push_byte(VALUE)
         push_value(mut response, value)
+    } else if op == TRAP {
+        assert false
     } else {
         fail BadRequest {}
     }

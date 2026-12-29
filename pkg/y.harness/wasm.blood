@@ -1,0 +1,17 @@
+// The freestanding wasm build: one export, which a caller can call again with a larger buffer
+// because nothing is kept between requests.
+namespace y.harness
+
+/// Answers one request, without a length before it. Writes the response if it fits in `response`
+/// and returns its length either way. A request that is not the protocol has no response: 0, which no
+/// response's length is.
+@export("run")
+pub fn run_export(request: [u8], mut response: [u8]) -> u64 {
+    let bytes = (try run(request)).ok() ?? []
+    if bytes.len() <= response.len() {
+        for i in 0..bytes.len() {
+            response[i] = bytes[i]
+        }
+    }
+    bytes.len()
+}

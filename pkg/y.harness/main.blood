@@ -1,10 +1,23 @@
 // The native and WASI program: requests on stdin, responses on stdout, each after its length (u32).
 namespace y.harness
 
-pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, BadRequest } {
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
     let input = std.sys.Stdio.read_all_bytes(std.u64.MAX)?
-    let r = std.bytes.Reader.new(input.view_of())
     let output = std.bytes.Bytes.new()
+    // Said here: the WASI build prints nothing for a failure that leaves `main`.
+    answer(input.view_of(), mut output) catch {
+        BadRequest {} => {
+            std.sys.Stdio.eprintln("y.harness.BadRequest")
+            return 1
+        }
+    }
+    std.sys.Stdio.write_out(output.view_of())?
+    0
+}
+
+/// Answers each request of the stream in turn.
+priv fn answer(input: [u8], mut output: std.bytes.Bytes) fails { BadRequest } {
+    let r = std.bytes.Reader.new(input)
     while !r.is_empty() {
         let len = read_u32(mut r)?.to_u64()
         let .Some(request) = r.take(len) else { fail BadRequest {} }
@@ -12,5 +25,4 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, BadRequest } {
         output.push_u32_le(response.len().to_u32())
         output.push_bytes(response.view_of())
     }
-    std.sys.Stdio.write_out(output.view_of())?
 }
