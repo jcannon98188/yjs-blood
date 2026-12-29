@@ -1,56 +1,58 @@
-// Runs saved scripts on Yjs and on every build of the port, and reports whether they agree.
+// The quick run, on every change: the saved scripts and fixed seeds, on Yjs and on every build of
+// the port.
 //
 //   node oracle/src/run.ts [script.json ...]
 //
-// With none named: all of oracle/scripts, then scripts generated from a fixed seed.
+// With scripts named, only those are run.
 import { readdirSync, readFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { compare } from './compare.ts'
-import { generate } from './generate.ts'
+import { PER_SEED, runSeeds } from './generated.ts'
 import { buildPort, TARGETS } from './port.ts'
-import type { Result, Script } from './script.ts'
+import { parseScript, savedScripts } from './saved.ts'
+import type { Result } from './script.ts'
+import type { Build } from './search.ts'
 import { runOnYjs } from './yjs.ts'
 
-const saved = fileURLToPath(new URL('../scripts/', import.meta.url))
+const SEEDS = Array.from({ length: 10 }, (_, i) => 20261229 + i)
+
 const named = process.argv.slice(2)
-const files = named.length > 0 ? named : readdirSync(saved).sort().map((file) => join(saved, file))
-const scripts: Script[] = files.map((file) => JSON.parse(readFileSync(file, 'utf8')))
-// A generated script is reported only if it differs, and then in full, so that it can be saved.
-const generated = named.length > 0 ? [] : await generate({ seed: 20261229, count: 200 })
-const all = [...scripts, ...generated]
+const files = named.length > 0 ? named : readdirSync(savedScripts).sort().map((file) => join(savedScripts, file))
+const scripts = files.map((file) => parseScript(readFileSync(file, 'utf8')))
 
 const differing = new Set<number>()
+const builds: Build[] = []
 let failed = false
 let oracle: Result[][] | undefined
 for (const target of TARGETS) {
   const port = buildPort(target)
   let answers: Result[][]
   try {
-    answers = port(all)
+    answers = port(scripts)
   } catch (error) {
     // The other builds still run: whether they fail too says where the fault is.
     console.log(`${target}: ${(error as Error).message.trimEnd()}`)
     failed = true
     continue
   }
-  oracle ??= all.map(runOnYjs)
-  let generatedDiffering = 0
-  all.forEach((script, i) => {
+  builds.push({ target, port })
+  oracle ??= scripts.map(runOnYjs)
+  scripts.forEach((script, i) => {
     const report = compare(script, oracle![i], answers[i])
     if (!report.matches) differing.add(i)
-    if (i < scripts.length) {
-      console.log(`${basename(files[i], '.json')} on ${target}: ${report.matches ? 'match' : 'DIFFER'}`)
-      for (const line of report.lines) console.log(`  ${line}`)
-    } else if (!report.matches && generatedDiffering++ === 0) {
-      console.log(`generated script ${i - scripts.length} on ${target}: DIFFER\n  ${JSON.stringify(script)}`)
-      for (const line of report.lines.filter((line) => line.startsWith('DIFFER'))) console.log(`  ${line}`)
-    }
+    console.log(`${basename(files[i], '.json')} on ${target}: ${report.matches ? 'match' : 'DIFFER'}`)
+    for (const line of report.lines) console.log(`  ${line}`)
   })
-  if (generated.length > 0) {
-    const verdict = generatedDiffering === 0 ? 'match' : `${generatedDiffering} DIFFER`
-    console.log(`${generated.length} generated scripts on ${target}: ${verdict}`)
-  }
 }
-if (!failed) console.log(`${all.length - differing.size} of ${all.length} scripts match on every target`)
+
+let generated = 0
+if (named.length === 0 && builds.length > 0) {
+  if (await runSeeds(builds, SEEDS)) generated = SEEDS.length * PER_SEED
+  else failed = true
+}
+
+if (!failed) {
+  const total = scripts.length + generated
+  console.log(`${total - differing.size} of ${total} scripts match on every target`)
+}
 process.exitCode = failed || differing.size > 0 ? 1 : 0

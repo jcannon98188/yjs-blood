@@ -28,7 +28,7 @@ test('setting and deleting map keys matches Yjs on every target, saved and gener
   assert.equal(run.status, 0, run.stdout + run.stderr)
   for (const target of ['native', 'wasm32-wasip1', 'wasm32-unknown-unknown']) {
     assert.match(run.stdout, new RegExp(`^map-set-delete on ${target}: match$`, 'm'))
-    assert.match(run.stdout, new RegExp(`^200 generated scripts on ${target}: match$`, 'm'))
+    assert.match(run.stdout, new RegExp(`^2000 generated scripts on ${target}: match$`, 'm'))
   }
 })
 

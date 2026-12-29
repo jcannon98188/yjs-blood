@@ -17,9 +17,14 @@ blood toolchain install 0.0.26
 
 | Command | What it does |
 | --- | --- |
-| `node oracle/src/run.ts` | Builds the port for native, `wasm32-wasip1` and `wasm32-unknown-unknown`, and compares each byte for byte with Yjs on the saved scripts and on 200 generated from a fixed seed |
+| `node oracle/src/run.ts` | The quick run: builds the port for native, `wasm32-wasip1` and `wasm32-unknown-unknown`, and compares each byte for byte with Yjs on the saved scripts and on 2000 generated from fixed seeds |
+| `node oracle/src/deep.ts 60` | The deep run, before a release: fresh seeds for that many minutes, then the branches of Yjs they reached |
 | `(cd oracle && npm test && npm run typecheck)` | Tests of the driver and the harness protocol |
 | `blood test --skip-tag slow && blood check && blood lint` | The Blood packages, with the model check at its minimum bounds |
 | `blood test` | Before a release: adds the model check's larger bounds (about 5 minutes) |
+
+## When a generated script differs
+
+Either run shrinks it and writes it to `oracle/scripts/failure-<hash>.json`. The file holds only the steps, so it is compared with what Yjs answers now, and it fails until the port agrees. Commit it with the fix. `node oracle/src/run.ts <file>` runs it alone.
 
 Created in [T3 Code](https://t3.codes).
