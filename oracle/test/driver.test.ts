@@ -19,7 +19,17 @@ test('the empty document matches Yjs byte for byte on every target', () => {
     assert.match(report ?? run.stdout, /match +v1 update of doc 0: 0000\n/)
     assert.match(report ?? run.stdout, /match +state vector of doc 0: 00\n/)
   }
-  assert.match(run.stdout, /^1 of 1 scripts match on every target\n/m)
+  const summary = run.stdout.match(/^(\d+) of (\d+) scripts match on every target\n/m)
+  assert.equal(summary?.[1], summary?.[2])
+})
+
+test('setting and deleting map keys matches Yjs on every target, saved and generated', () => {
+  const run = spawnSync(process.execPath, [driver], { encoding: 'utf8' })
+  assert.equal(run.status, 0, run.stdout + run.stderr)
+  for (const target of ['native', 'wasm32-wasip1', 'wasm32-unknown-unknown']) {
+    assert.match(run.stdout, new RegExp(`^map-set-delete on ${target}: match$`, 'm'))
+    assert.match(run.stdout, new RegExp(`^200 generated scripts on ${target}: match$`, 'm'))
+  }
 })
 
 test('a script the port cannot run fails the command and names each target', () => {

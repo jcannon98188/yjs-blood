@@ -14,6 +14,11 @@ const STATE_VECTOR: u8 = 2 // doc:u32
 const UPDATE_V1: u8 = 3 // doc:u32
 const ECHO: u8 = 4 // value (see value.blood)
 const TRAP: u8 = 5 // nothing: traps, so that the driver's handling of a trap can be tested
+const TRANSACT: u8 = 6 // doc:u32, count:u32, operation* (see map_steps.blood); answers its updates
+const MAP_GET: u8 = 7 // doc:u32, map:string, key:string
+const MAP_HAS: u8 = 8 // doc:u32, map:string, key:string
+const MAP_SIZE: u8 = 9 // doc:u32, map:string
+const MAP_ENTRIES: u8 = 10 // doc:u32, map:string
 
 // A result is a kind and its payload.
 const NOTHING: u8 = 0
@@ -65,10 +70,24 @@ priv fn step(
         push_bytes_result(mut response, bytes)
     } else if op == ECHO {
         let value = read_value(mut r)?
-        response.push_byte(VALUE)
-        push_value(mut response, value)
+        push_value_result(mut response, value)
     } else if op == TRAP {
         assert false
+    } else if op == TRANSACT {
+        let doc = read_doc(mut r, docs)?
+        push_value_result(mut response, transact_step(mut r, mut docs[doc])?)
+    } else if op == MAP_GET {
+        let doc = read_doc(mut r, docs)?
+        push_value_result(mut response, map_get_step(mut r, mut docs[doc])?)
+    } else if op == MAP_HAS {
+        let doc = read_doc(mut r, docs)?
+        push_value_result(mut response, map_has_step(mut r, mut docs[doc])?)
+    } else if op == MAP_SIZE {
+        let doc = read_doc(mut r, docs)?
+        push_value_result(mut response, map_size_step(mut r, mut docs[doc])?)
+    } else if op == MAP_ENTRIES {
+        let doc = read_doc(mut r, docs)?
+        push_value_result(mut response, map_entries_step(mut r, mut docs[doc])?)
     } else {
         fail BadRequest {}
     }
@@ -80,6 +99,11 @@ priv fn read_doc(mut r: std.bytes.Reader, docs: Vec<y.Doc>) -> u64 fails { BadRe
         fail BadRequest {}
     }
     doc
+}
+
+priv fn push_value_result(mut response: std.bytes.Bytes, value: Wire) {
+    response.push_byte(VALUE)
+    push_value(mut response, value)
 }
 
 priv fn push_bytes_result(mut response: std.bytes.Bytes, bytes: [u8]) {

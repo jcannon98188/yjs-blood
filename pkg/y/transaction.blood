@@ -1,0 +1,133 @@
+// Transactions. One owns the document by holding it: `transact` moves the document into a `Txn`,
+// runs the body, and moves it back from a `defer`, which also runs cleanup. Cleanup is ported from
+// yjs 13.6.33, `utils/Transaction.js` (MIT, (c) Kevin Jahns and contributors).
+namespace y
+
+/// Who started a transaction. The default is Yjs's `null`.
+@derive(Eq)
+pub struct Origin {
+    pub kind: str = ""
+    pub id: u64 = 0
+}
+
+/// What an observer is told about. Details are read from the document while the observer runs.
+@derive(Copy, Eq)
+pub enum Event {
+    /// The transaction changed the document: `doc.update_v1()` holds the change.
+    Update
+}
+
+/// The open transaction. Only `transact` makes one, so a write cannot happen outside it.
+pub struct Txn {
+    priv doc: y.Doc
+}
+
+/// Reading inside a transaction.
+pub fn Txn.doc(tx: y.Txn) -> view y.Doc {
+    tx.doc
+}
+
+/// Joins the open transaction: the document is in `tx`, so this is how a body nests one.
+pub fn Txn.transact(mut tx: y.Txn, body: (mut y.Txn) -> () fails E) fails E {
+    body(mut tx)?
+}
+
+/// The root map called `name`, created if missing.
+pub fn Txn.map(mut tx: y.Txn, name: str) -> y.Map {
+    tx.doc.map(name)
+}
+
+/// What one transaction has to say at cleanup.
+struct Pending {
+    origin: y.Origin
+    /// The state of each client in the store when the transaction began, by client index.
+    before: Vec<u64>
+    deleted: Vec<Range>
+}
+
+/// Runs `body` as one transaction and tells `observe` what it did. A body that fails keeps its
+/// writes. From an observer the body runs at once and is reported, to the first caller's observer,
+/// after the current transaction.
+pub fn Doc.transact(
+    mut doc: y.Doc,
+    origin: y.Origin,
+    body: (mut y.Txn) -> () fails E,
+    observe: (mut y.Doc, y.Event) -> (),
+) fails E {
+    let tx = y.Txn { doc: std.mem.replace(mut doc, y.Doc.new(0, 0)) }
+    begin(mut tx.doc, origin)
+    defer finish(mut doc, mut tx, observe)
+    body(mut tx)?
+}
+
+priv fn begin(mut doc: y.Doc, origin: y.Origin) {
+    let before: Vec<u64> = []
+    for client in 0..doc.store.clients.len() {
+        before.push(client_state(doc.store, client))
+    }
+    doc.current = Pending { origin: origin.clone(), before, deleted: [] }
+}
+
+priv fn finish(mut doc: y.Doc, mut tx: y.Txn, observe: (mut y.Doc, y.Event) -> ()) {
+    let back = std.mem.replace(mut tx.doc, y.Doc.new(0, 0))
+    let _placeholder = std.mem.replace(mut doc, move back)
+    let done = std.mem.replace(mut doc.current, empty_pending())
+    doc.queue.push(done)
+    drain(mut doc, observe)
+}
+
+priv fn empty_pending() -> Pending {
+    Pending { origin: .{}, before: [], deleted: [] }
+}
+
+/// Cleans up every queued transaction in turn, unless a caller further out is doing so.
+priv fn drain(mut doc: y.Doc, observe: (mut y.Doc, y.Event) -> ()) {
+    if doc.cleaning {
+        return
+    }
+    doc.cleaning = true
+    let next: u64 = 0
+    while next < doc.queue.len() {
+        let done = std.mem.replace(mut doc.queue[next], empty_pending())
+        clean_up(mut doc, done, observe)
+        next += 1
+    }
+    doc.queue.clear()
+    doc.cleaning = false
+}
+
+priv fn clean_up(mut doc: y.Doc, move done: Pending, observe: (mut y.Doc, y.Event) -> ()) {
+    sort_and_merge(mut done.deleted)
+    // Both asked now: the store holds what later transactions wrote, as Yjs's does.
+    let report = !done.deleted.is_empty() || changed(doc.store, done.before)
+    collect(mut doc.store, done.deleted)
+    merge_deleted(mut doc.store, done.deleted)
+    merge_new(mut doc.store, done.before)
+    if report {
+        doc.origin = done.origin.clone()
+        doc.update = encode_transaction(doc.store, done.before, done.deleted)
+        observe(mut doc, .Update)
+        doc.update = []
+        doc.origin = .{}
+    }
+}
+
+priv fn changed(store: Store, before: Vec<u64>) -> bool {
+    for client in 0..store.clients.len() {
+        let was = if client < before.len() { before[client] } else { 0 }
+        if client_state(store, client) != was {
+            return true
+        }
+    }
+    false
+}
+
+/// The origin of the transaction being reported.
+pub fn Doc.origin(doc: y.Doc) -> y.Origin {
+    doc.origin.clone()
+}
+
+/// The reported transaction's change in the v1 format; empty outside an `Update` event.
+pub fn Doc.update_v1(doc: y.Doc) -> Vec<u8> {
+    doc.update.clone()
+}

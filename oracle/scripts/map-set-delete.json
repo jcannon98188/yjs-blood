@@ -1,0 +1,35 @@
+[
+  { "op": "newDoc", "clientID": 7 },
+  { "op": "transact", "doc": 0, "ops": [{ "op": "set", "map": "m", "key": "k", "value": "v" }] },
+  { "op": "transact", "doc": 0, "ops": [{ "op": "set", "map": "m", "key": "k", "value": "w" }] },
+  { "op": "transact", "doc": 0, "ops": [{ "op": "delete", "map": "m", "key": "k" }] },
+  { "op": "transact", "doc": 0, "ops": [{ "op": "delete", "map": "m", "key": "k" }] },
+  {
+    "op": "transact",
+    "doc": 0,
+    "ops": [
+      { "op": "set", "map": "m", "key": "a", "value": null },
+      { "op": "set", "map": "m", "key": "k", "value": true },
+      { "op": "transact", "ops": [{ "op": "set", "map": "n", "key": "a", "value": 1.5 }] },
+      { "op": "set", "map": "m", "key": "n", "value": -0.0 },
+      { "op": "set", "map": "m", "key": "big", "value": 9007199254740991 },
+      { "op": "set", "map": "m", "key": "text", "value": "héllo €😀" }
+    ]
+  },
+  {
+    "op": "transact",
+    "doc": 0,
+    "ops": [
+      { "op": "set", "map": "m", "key": "kept", "value": 0.1 },
+      { "op": "fail" },
+      { "op": "set", "map": "m", "key": "lost", "value": 1 }
+    ]
+  },
+  { "op": "mapGet", "doc": 0, "map": "m", "key": "text" },
+  { "op": "mapGet", "doc": 0, "map": "m", "key": "lost" },
+  { "op": "mapHas", "doc": 0, "map": "m", "key": "kept" },
+  { "op": "mapSize", "doc": 0, "map": "m" },
+  { "op": "mapEntries", "doc": 0, "map": "m" },
+  { "op": "stateVector", "doc": 0 },
+  { "op": "updateV1", "doc": 0 }
+]

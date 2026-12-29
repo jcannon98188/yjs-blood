@@ -1,0 +1,91 @@
+// Puts one struct into the store. Ported from yjs 13.6.33, `Item.integrate` in `structs/Item.js`
+// (MIT, (c) Kevin Jahns and contributors).
+namespace y
+
+/// A struct as its writer made it, with the neighbours it goes between here.
+struct NewItem {
+    id: Id
+    origin: Option<Id>
+    right_origin: Option<Id>
+    left: Option<std.SlotMap.Key<Item>>
+    right: Option<std.SlotMap.Key<Item>>
+    parent: u64
+    sub: Option<str>
+    content: Content
+}
+
+/// Takes one item of any length. Its left and right are taken as given: nothing yet resolves
+/// inserts that raced for one place.
+priv fn integrate(mut store: Store, mut deleted: Vec<Range>, move new: NewItem) {
+    let id = new.id
+    let parent = new.parent
+    let left = new.left
+    let right = new.right
+    let len = content_len(new.content)
+    let sub = new.sub.clone()
+    let key = store.items.insert(Item {
+        id,
+        len,
+        origin: new.origin,
+        right_origin: new.right_origin,
+        left,
+        right,
+        parent,
+        sub: new.sub,
+        deleted: false,
+        content: new.content,
+    })
+    if left is .Some(l) {
+        set_right(mut store, l, .Some(key))
+    }
+    if right is .Some(r) {
+        set_left(mut store, r, .Some(key))
+    } else if sub is .Some(name) {
+        set_entry(mut store, parent, name, key)
+        // The entry this one takes over from.
+        if left is .Some(l) {
+            delete_item(mut store, mut deleted, l)
+        }
+    }
+    let client = client_slot(mut store, id.client)
+    assert client_state(store, client) == id.clock
+    store.clients[client].structs.push(key)
+}
+
+/// Marks an item deleted and notes it for the transaction. Its content goes at cleanup.
+priv fn delete_item(mut store: Store, mut deleted: Vec<Range>, key: std.SlotMap.Key<Item>) {
+    let at = slot(store, key)
+    let items = store.items.values_mut()
+    if items[at].deleted {
+        return
+    }
+    items[at].deleted = true
+    let range = Range { client: items[at].id.client, clock: items[at].id.clock, len: items[at].len }
+    deleted.push(range)
+}
+
+priv fn content_len(content: Content) -> u64 {
+    match content {
+        .Any(values) => values.len(),
+        .Deleted => assert false,
+    }
+}
+
+priv fn set_left(mut store: Store, key: std.SlotMap.Key<Item>, left: Option<std.SlotMap.Key<Item>>) {
+    let at = slot(store, key)
+    let items = store.items.values_mut()
+    items[at].left = left
+}
+
+priv fn set_right(mut store: Store, key: std.SlotMap.Key<Item>, right: Option<std.SlotMap.Key<Item>>) {
+    let at = slot(store, key)
+    let items = store.items.values_mut()
+    items[at].right = right
+}
+
+priv fn set_entry(mut store: Store, parent: u64, sub: str, key: std.SlotMap.Key<Item>) {
+    if !store.types[parent].map.contains(sub) {
+        store.types[parent].keys.push(sub.clone())
+    }
+    store.types[parent].map.insert(sub.clone(), key)
+}
