@@ -3,6 +3,8 @@ import { test } from 'node:test'
 import { check } from '../src/bench/check.ts'
 import { grows } from '../src/bench/growth.ts'
 import { buildForBench, measure, type Plant } from '../src/bench/measure.ts'
+// Before anything that loads lib0, as it sets the clock.
+import { runOnYjs } from '../src/yjs.ts'
 import { WORKLOADS } from '../src/bench/workloads.ts'
 import type { Step } from '../src/script.ts'
 
@@ -38,6 +40,19 @@ test('the port’s load of the whole document is timed, and its encoding apart f
     assert.ok(native.load > 0 && wasm.load > 0 && yjs.load > 0)
   } finally {
     builds.remove()
+  }
+})
+
+test('every text workload of B1 writes what it says, with no transaction failing', () => {
+  const text = WORKLOADS.filter((workload) => /^B1\.[1-7] /.test(workload.name))
+  assert.equal(text.length, 7)
+  for (const workload of text) {
+    const results = runOnYjs([...workload.steps(100), { op: 'textToString', doc: 0, text: 'text' }])
+    assert.ok(results.every((result) => result.kind !== 'value' || !(result.value as unknown[]).includes(null)), workload.name)
+    const last = results.at(-1)!
+    assert.ok(last.kind === 'value' && typeof last.value === 'string', workload.name)
+    // All but the two that delete leave at least a unit for each of the 100.
+    if (!workload.name.includes('delete')) assert.ok(last.value.length >= 100, workload.name)
   }
 })
 
