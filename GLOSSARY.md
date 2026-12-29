@@ -26,6 +26,10 @@ _Avoid_: listener, subscription
 A Blood peer and a Yjs peer can exchange updates in either direction and end up with the same document.
 _Avoid_: compatible, interoperable
 
+**Script**:
+A self-contained list of steps, run identically on the oracle and on the Blood implementation so that the results can be compared.
+_Avoid_: trace, test case
+
 **Oracle**:
 Yjs running on Node, used as the reference answer that the Blood implementation is compared against.
 _Avoid_: reference implementation

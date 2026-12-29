@@ -37,6 +37,9 @@ A spec and architecture for a wire-compatible implementation of Yjs 13 in Blood,
 - [Representing the struct store in Blood](tickets/06-representing-the-struct-store-in-blood.md): One slot map of items per document with keys as links, clock-sorted key lists per client, and a balanced tree (a treap in the prototype) over each sequence for position lookup instead of Yjs's search markers.
 - [Representing JavaScript values](tickets/07-representing-javascript-values.md): One recursive value enum with a single `f64` number case and a JavaScript-ordered object type; `str` for values and keys, UTF-16 units for document text, a nesting limit, and Yjs's equality rule inside formatting.
 - [Shape of the public API](tickets/08-shape-of-the-public-api.md): The observer is passed with each `transact` and `apply_update` call rather than registered; writes need a transaction, shared types are small handles, and nested types are inserted empty then filled.
+- [Exporting from wasm under the no-FFI rule](tickets/10-exporting-from-wasm-under-the-no-ffi-rule.md): Only a separate test-harness package declares `ffi`; all targets speak one self-contained bytes-in, bytes-out script protocol, and only freestanding wasm exports a function.
+- [How the oracle checks the port](tickets/04-how-the-oracle-checks-the-port.md): A TypeScript driver generates and shrinks scripts with `fast-check`, resolves them on Yjs and replays the concrete script on all three targets, comparing bytes as emitted and state at the end; reads are explicit steps, and failures are kept as scripts without golden output.
+- [Package layout and build order](tickets/09-package-layout-and-build-order.md): Packages are `lib0`, `y` (one namespace), `y.protocols` and an `ffi`-only `y.harness`, plus a TypeScript `oracle/`; eight vertical milestones, skeleton first and v2 before the later features, each closed by byte-for-byte agreement on all three targets.
 
 ## Not yet specified
 
