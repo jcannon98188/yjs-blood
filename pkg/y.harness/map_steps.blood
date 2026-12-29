@@ -52,10 +52,7 @@ priv fn transact_step(
     let doc = std.mem.replace(mut docs[current], y.Doc.new(0, 0))
     let outcome = try doc.transact_filtered(.{}, { item => collects(filter, item) }, { mut tx =>
         apply(mut tx, operations, mut docs, current)?
-    }, { mut d, event =>
-        report(mut d, event, report_v2, mut updates)
-        note_event(mut watch, mut d, event)
-    })
+    }, { mut d, event => hear(mut watch, mut d, event, filter, report_v2, mut updates) })
     let _placeholder = std.mem.replace(mut docs[current], move doc)
     if outcome.is_err() {
         updates.push(.Null)

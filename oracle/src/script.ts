@@ -169,6 +169,31 @@ export type SyncStep =
   /** Reads a message. Answers its type, or null if it was refused, then the reply and the reports. */
   | { op: 'syncRead'; doc: number; message?: Uint8Array; pick?: MessagePick }
 
+/** What an observer is told, in the order of the port's `Event`. */
+export const EVENTS = [
+  'beforeAllTransactions',
+  'beforeTransaction',
+  'beforeObserverCalls',
+  'changed',
+  'afterTransaction',
+  'afterTransactionCleanup',
+  'update',
+  'updateV2',
+  'afterAllTransactions',
+] as const
+
+/**
+ * A call an observer makes: a transaction, the fetch of a root array, XML fragment or XML element, or applying the logged update
+ * that `at` falls on. Running the script on Yjs turns `at` into `update`.
+ */
+export type Reaction = { on: (typeof EVENTS)[number] } & (
+  | { ops: Operation[] }
+  | { array: string }
+  | { fragment: string }
+  | { element: string }
+  | { at: number; update?: Uint8Array }
+)
+
 /** `doc` is the index of a document in creation order. */
 export type Step =
   /** A twin, which shares another document's client ID, writes nothing until it has changed its own. */
@@ -238,6 +263,11 @@ export type Step =
   | { op: 'observe'; doc: number; within: Place[] }
   /** Answers what the observer of `doc` read since the last such step. */
   | { op: 'events'; doc: number }
+  /**
+   * Gives the observer of `doc` calls to make. Each is made once, the first time it is told of `on`
+   * afterwards, and at most one for each event it is told.
+   */
+  | { op: 'react'; doc: number; reactions: Reaction[] }
   | PositionStep
   | AwarenessStep
   | SyncStep

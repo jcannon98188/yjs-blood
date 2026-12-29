@@ -149,6 +149,14 @@ priv fn new_store() -> Store {
     }
 }
 
+/// Whether no one has fetched the root called `name` as any kind.
+priv fn unfetched(store: Store, name: str) -> bool {
+    match store.roots.get_cloned(name) {
+        .Some(index) => store.types[index].kind == .Unfetched,
+        .None => true,
+    }
+}
+
 /// The index of the root called `name`, fetched as `kind`: what was fetched first stays.
 priv fn root_type(mut store: Store, name: str, kind: TypeKind) -> u64 fails { y.TypeMismatch } {
     let index = root_index(mut store, name)

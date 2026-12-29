@@ -21,6 +21,8 @@ pub struct Doc {
     priv cleaning: bool
     /// Whether a transaction is open while its observer runs.
     priv open: bool
+    /// Whether the observer of `AfterAllTransactions` is running.
+    priv after_all: bool
     /// What the observer reads while it runs.
     priv reporting: Pending
     priv update: Vec<u8>
@@ -40,6 +42,7 @@ pub fn Doc.new(client_id: u64, seed: u64) -> Doc {
         queue: [],
         cleaning: false,
         open: false,
+        after_all: false,
         reporting: empty_pending(),
         update: [],
         reported: .None,

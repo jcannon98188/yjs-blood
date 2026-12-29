@@ -29,14 +29,16 @@ pub struct XmlHook {
     priv index: u64
 }
 
-/// The root fragment called `name`, created if missing.
+/// The root fragment called `name`, created if missing. In an observer the first call runs an empty
+/// transaction, as `Doc.array` does.
 pub fn Doc.xml_fragment(mut doc: y.Doc, name: str) -> y.XmlFragment fails { y.TypeMismatch } {
-    y.XmlFragment { index: root_type(mut doc.store, name, .XmlFragment)? }
+    y.XmlFragment { index: sequence_root(mut doc, name, .XmlFragment)? }
 }
 
 /// The root element called `name`, created if missing. Its node name is `UNDEFINED`, as in Yjs.
+/// In an observer the first call runs an empty transaction, as `Doc.array` does.
 pub fn Doc.xml_element(mut doc: y.Doc, name: str) -> y.XmlElement fails { y.TypeMismatch } {
-    y.XmlElement { index: root_type(mut doc.store, name, .XmlElement)? }
+    y.XmlElement { index: sequence_root(mut doc, name, .XmlElement)? }
 }
 
 /// The root XML text called `name`, created if missing.

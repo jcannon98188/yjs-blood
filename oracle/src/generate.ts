@@ -3,8 +3,8 @@
 // Each shared type is a `Family`; a new type, or a new operation of one, is added there. A position
 // is left open here and filled in when the script runs on Yjs.
 import * as fc from 'fast-check'
-import { GC_FILTERS } from './script.ts'
-import type { Operation, Script, Step, TypeKind, Value } from './script.ts'
+import { EVENTS, GC_FILTERS } from './script.ts'
+import type { Operation, Reaction, Script, Step, TypeKind, Value } from './script.ts'
 
 // The first of each list is what a shrunk script ends up with.
 const map = fc.constantFrom('m', 'n', '')
@@ -411,8 +411,42 @@ const { operations } = fc.letrec<{ operation: Operation; operations: Operation[]
   operations: fc.array(tie('operation'), { maxLength: 6 }),
 }))
 
+/** A copy in an observer's call is from its own document: the port has no other to read there. */
+function fromItsOwn(value: unknown) {
+  if (typeof value !== 'object' || value === null || value instanceof Uint8Array) return
+  if ('from' in value) delete (value.from as { doc?: number }).doc
+  Object.values(value).forEach(fromItsOwn)
+}
+
+// Often the events an app writes from.
+const event = fc.oneof(
+  { weight: 2, arbitrary: fc.constantFrom('changed' as const, 'beforeTransaction' as const, 'update' as const) },
+  { weight: 1, arbitrary: fc.constantFrom(...EVENTS) },
+)
+
+// Mostly roots no one has fetched, whose first fetch is a transaction of its own.
+const fetched = fc.constantFrom('p', 'q', 'r', 'x', 'y', 'm', 't')
+
+const reaction: fc.Arbitrary<Reaction> = fc.oneof(
+  {
+    weight: 5,
+    arbitrary: fc.record({ on: event, ops: operations }).map((reaction) => {
+      fromItsOwn(reaction.ops)
+      return reaction
+    }),
+  },
+  { weight: 2, arbitrary: fc.record({ on: event, array: fetched }) },
+  { weight: 1, arbitrary: fc.record({ on: event, fragment: fc.constantFrom('f', 'g', 'p', 'q') }) },
+  { weight: 1, arbitrary: fc.record({ on: event, element: fc.constantFrom('e', 'p', 'r') }) },
+  { weight: 2, arbitrary: fc.record({ on: event, at: fc.nat(99) }) },
+)
+
+/** Calls for the observer to make, writing as it is told. */
+const react = fc.record({ op: fc.constant('react' as const), doc, reactions: fc.array(reaction, { minLength: 1, maxLength: 4 }) })
+
 export const step: fc.Arbitrary<Step> = fc.oneof(
   { weight: 6, arbitrary: fc.record({ op: fc.constant('transact' as const), doc, ops: operations }) },
+  { weight: 2, arbitrary: react },
   ...families.flatMap((family) => family.reads),
 )
 

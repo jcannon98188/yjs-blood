@@ -25,6 +25,8 @@ function name(step: Step): string {
       return 'trap'
     case 'observe':
       return `observer set on doc ${step.doc}`
+    case 'react':
+      return `calls given to the observer of doc ${step.doc}`
     case 'events':
       return `events of doc ${step.doc}`
     case 'nestedRead':

@@ -1,0 +1,71 @@
+[
+  { "op": "reportV2" },
+  { "op": "newDoc", "clientID": 7 },
+  { "op": "newDoc", "clientID": 8 },
+  { "op": "newDoc", "clientID": 9 },
+  { "op": "observe", "doc": 0, "within": [{ "kind": "array", "root": "x", "path": [] }, { "kind": "map", "root": "m", "path": [] }] },
+  { "op": "observe", "doc": 1, "within": [{ "kind": "array", "root": "x", "path": [] }] },
+  {
+    "op": "react",
+    "doc": 0,
+    "reactions": [
+      { "on": "changed", "ops": [{ "op": "set", "map": "m", "key": "a", "value": 2 }, { "op": "remove", "array": "x", "index": 0, "length": 1 }] },
+      { "on": "changed", "array": "fresh" },
+      { "on": "beforeTransaction", "ops": [{ "op": "push", "array": "x", "values": ["joined"] }] },
+      { "on": "update", "ops": [{ "op": "set", "map": "m", "key": "after-update", "value": 1 }] },
+      { "on": "afterTransactionCleanup", "ops": [{ "op": "textInsert", "text": "t", "index": 0, "string": "cleanup" }, { "op": "transact", "ops": [{ "op": "clear", "map": "n" }] }] },
+      { "on": "afterAllTransactions", "array": "later" },
+      { "on": "updateV2", "ops": [{ "op": "delete", "map": "m", "key": "b" }] }
+    ]
+  },
+  {
+    "op": "transact",
+    "doc": 0,
+    "ops": [
+      { "op": "push", "array": "x", "values": [1, 2, 3] },
+      { "op": "set", "map": "m", "key": "a", "value": 1 },
+      { "op": "set", "map": "m", "key": "b", "value": 1 },
+      { "op": "set", "map": "n", "key": "c", "value": 1 },
+      { "op": "setType", "map": "m", "key": "list", "type": "array" }
+    ]
+  },
+  { "op": "events", "doc": 0 },
+  {
+    "op": "react",
+    "doc": 1,
+    "reactions": [
+      { "on": "beforeObserverCalls", "ops": [{ "op": "push", "array": "x", "values": [4] }] },
+      { "on": "changed", "ops": [{ "op": "remove", "array": "x", "index": 0, "length": 2 }, { "op": "set", "map": "m", "key": "a", "value": "remote" }] },
+      { "on": "afterTransaction", "array": "p" },
+      { "on": "update", "array": "q" }
+    ]
+  },
+  { "op": "deliver", "to": 1, "count": 2 },
+  { "op": "events", "doc": 1 },
+  { "op": "transact", "doc": 2, "ops": [{ "op": "push", "array": "p", "values": [9] }, { "op": "push", "array": "q", "values": [8] }] },
+  {
+    "op": "react",
+    "doc": 1,
+    "reactions": [
+      { "on": "afterTransaction", "at": 99 },
+      { "on": "afterTransaction", "array": "p" },
+      { "on": "afterAllTransactions", "array": "r" },
+      { "on": "beforeAllTransactions", "ops": [{ "op": "set", "map": "m", "key": "first", "value": true }] }
+    ]
+  },
+  { "op": "deliver", "to": 1, "count": 1000, "v2": true },
+  { "op": "events", "doc": 1 },
+  { "op": "react", "doc": 0, "reactions": [{ "on": "beforeTransaction", "at": 1 }, { "on": "changed", "ops": [{ "op": "push", "array": "x", "values": ["during sync"] }, { "op": "fail" }] }] },
+  { "op": "sync", "from": 1, "to": 0 },
+  { "op": "events", "doc": 0 },
+  { "op": "sync", "from": 0, "to": 1, "v2": true },
+  { "op": "nestedRead", "doc": 0, "at": { "kind": "array", "root": "x", "path": [] } },
+  { "op": "nestedRead", "doc": 1, "at": { "kind": "array", "root": "x", "path": [] } },
+  { "op": "mapEntries", "doc": 1, "map": "m" },
+  { "op": "stateVector", "doc": 0 },
+  { "op": "updateV1", "doc": 0 },
+  { "op": "updateV1", "doc": 1 },
+  { "op": "updateV2", "doc": 1 },
+  { "op": "events", "doc": 0 },
+  { "op": "events", "doc": 1 }
+]

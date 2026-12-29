@@ -19,10 +19,12 @@ struct Watch {
     /// The type at each of `within` for the transaction being reported.
     found: Vec<Option<y.Shared>>
     log: Vec<Wire>
+    /// The calls the observer has yet to make.
+    reactions: Vec<Reaction>
 }
 
 priv fn new_watch() -> Watch {
-    Watch { on: false, within: [], found: [], log: [] }
+    Watch { on: false, within: [], found: [], log: [], reactions: [] }
 }
 
 priv fn observe_step(

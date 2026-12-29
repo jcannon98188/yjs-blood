@@ -56,13 +56,11 @@ priv fn apply_step(
     try {
         if v2 {
             doc.apply_update_v2_filtered(update, .{}, { item => collects(filter, item) }, { mut d, event =>
-                report(mut d, event, report_v2, mut results)
-                note_event(mut watch, mut d, event)
+                hear(mut watch, mut d, event, filter, report_v2, mut results)
             })?
         } else {
             doc.apply_update_filtered(update, .{}, { item => collects(filter, item) }, { mut d, event =>
-                report(mut d, event, report_v2, mut results)
-                note_event(mut watch, mut d, event)
+                hear(mut watch, mut d, event, filter, report_v2, mut results)
             })?
         }
     } catch {
