@@ -592,7 +592,8 @@ function formatted(text: Y.Text): boolean {
 function forgetStale(transaction: Y.Transaction) {
   if (transaction.local) return
   for (const type of transaction.changed.keys() as Iterable<any>) {
-    if (type._searchMarker && !(type instanceof Y.Text && formatted(type))) type._searchMarker.length = 0
+    // With none to drop, the text is not walked: the benchmarks time this.
+    if (type._searchMarker?.length && !(type instanceof Y.Text && formatted(type))) type._searchMarker.length = 0
   }
 }
 
