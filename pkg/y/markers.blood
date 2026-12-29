@@ -1,0 +1,221 @@
+// Yjs's search markers, only for the one kind of text where they change what is written: a root
+// first fetched after a peer's formats were already in it. Such a text has no formatting flag, so
+// Yjs finds places from cached ones and does not look at the formats before them. Ported from
+// yjs 13.6.33, `findMarker` and `updateMarkerChanges` in `types/AbstractType.js` and the marker step
+// of `Item.mergeWith` (MIT, (c) Kevin Jahns and contributors).
+namespace y
+
+const MAX_MARKERS: u64 = 80
+
+/// A cached place: an item and the units before it.
+@derive(Copy)
+struct Marker {
+    at: std.SlotMap.Key<Item>
+    index: i64
+    /// When it was last used.
+    stamp: u64
+}
+
+struct Markers {
+    list: Vec<Marker>
+    /// Yjs's `item.marker`, by slot. It outlives the marker when the list is cleared.
+    flagged: std.BTreeMap<u64, bool>
+    clock: u64
+}
+
+priv fn new_markers() -> Markers {
+    Markers { list: [], flagged: std.BTreeMap.new(), clock: 0 }
+}
+
+/// The markers of a type, emptied. The items stay flagged, as in Yjs.
+priv fn without_places(mut store: Store, parent: u64) -> Markers {
+    let taken = std.mem.replace(mut store.types[parent].markers, .None)
+    let .Some(markers) = move taken else { assert false }
+    markers.list.clear()
+    markers
+}
+
+/// Whether an item's length counts towards positions.
+priv fn countable(it: Item) -> bool {
+    !(it.content is .Format { key: _, value: _, object: _ } || it.content is .Deleted)
+}
+
+/// An item at or before `index` to walk from and the units before it, or none where Yjs walks from
+/// the start.
+priv fn find_marker(mut store: Store, parent: u64, index: u64) -> Option<(std.SlotMap.Key<Item>, u64)> {
+    if index == 0 || store.types[parent].markers.is_none() {
+        return .None
+    }
+    let .Some(start) = store.types[parent].start else { return .None }
+    let taken = std.mem.replace(mut store.types[parent].markers, .None)
+    let .Some(markers) = move taken else { assert false }
+    let found = mark(store, mut markers, start, visible_len(store, parent), index.to_i64())
+    store.types[parent].markers = .Some(move markers)
+    .Some(found)
+}
+
+priv fn mark(
+    store: Store,
+    mut markers: Markers,
+    start: std.SlotMap.Key<Item>,
+    len: u64,
+    index: i64,
+) -> (std.SlotMap.Key<Item>, u64) {
+    let closest: Option<u64> = .None
+    for i in 0..markers.list.len() {
+        // A tie goes to the later one.
+        if closest is .Some(best) && (index - markers.list[best].index).abs() < (index - markers.list[i].index).abs() {
+            continue
+        }
+        closest = .Some(i)
+    }
+    let p = start
+    let before: i64 = 0
+    if closest is .Some(i) {
+        p = markers.list[i].at
+        before = markers.list[i].index
+        markers.list[i].stamp = markers.clock
+        markers.clock += 1
+    }
+    while before < index {
+        let it = item(store, p)
+        let .Some(right) = it.right else { break }
+        if !it.deleted && countable(it) {
+            if index < before + it.len.to_i64() {
+                break
+            }
+            before += it.len.to_i64()
+        }
+        p = right
+    }
+    while before > index {
+        let .Some(left) = item(store, p).left else { break }
+        p = left
+        let it = item(store, p)
+        if !it.deleted && countable(it) {
+            before -= it.len.to_i64()
+        }
+    }
+    // Back to an item that cannot be joined to the one before it.
+    loop () {
+        let it = item(store, p)
+        let .Some(left) = it.left else { break }
+        let other = item(store, left)
+        if other.id.client != it.id.client || other.id.clock + other.len != it.id.clock {
+            break
+        }
+        p = left
+        if !other.deleted && countable(other) {
+            before -= other.len.to_i64()
+        }
+    }
+    let found = (p, std.num.max(before, 0).to_u64())
+    if closest is .Some(i) && (markers.list[i].index - before).abs() * MAX_MARKERS.to_i64() < len.to_i64() {
+        overwrite_marker(store, mut markers, i, p, before)
+    } else if markers.list.len() >= MAX_MARKERS {
+        let oldest: u64 = 0
+        for i in 1..markers.list.len() {
+            if markers.list[i].stamp <= markers.list[oldest].stamp {
+                oldest = i
+            }
+        }
+        overwrite_marker(store, mut markers, oldest, p, before)
+    } else {
+        markers.flagged.insert(slot(store, p), true)
+        markers.list.push(Marker { at: p, index: before, stamp: markers.clock })
+        markers.clock += 1
+    }
+    found
+}
+
+priv fn overwrite_marker(
+    store: Store,
+    mut markers: Markers,
+    i: u64,
+    at: std.SlotMap.Key<Item>,
+    index: i64,
+) {
+    let _was = markers.flagged.remove(slot(store, markers.list[i].at))
+    markers.flagged.insert(slot(store, at), true)
+    markers.list[i] = Marker { at, index, stamp: markers.clock }
+    markers.clock += 1
+}
+
+/// Moves the markers for `len` units written at `index`, or deleted there if it is negative.
+priv fn update_markers(mut store: Store, parent: u64, index: u64, len: i64) {
+    if store.types[parent].markers.is_none() {
+        return
+    }
+    let taken = std.mem.replace(mut store.types[parent].markers, .None)
+    let .Some(markers) = move taken else { assert false }
+    move_markers(store, mut markers, index.to_i64(), len)
+    store.types[parent].markers = .Some(move markers)
+}
+
+priv fn move_markers(store: Store, mut markers: Markers, index: i64, len: i64) {
+    loop (after: u64 = markers.list.len()) {
+        if after == 0 {
+            break
+        }
+        let i = after - 1
+        let m = markers.list[i]
+        let at = m.at
+        let before = m.index
+        if len > 0 {
+            let _was = markers.flagged.remove(slot(store, at))
+            // Back to a unit that is there, so that the position is known.
+            let found: Option<std.SlotMap.Key<Item>> = loop (p: std.SlotMap.Key<Item> = at) {
+                let it = item(store, p)
+                if !it.deleted && countable(it) {
+                    break .Some(p)
+                }
+                let .Some(left) = it.left else { break .None }
+                let other = item(store, left)
+                if !other.deleted && countable(other) {
+                    before -= other.len.to_i64()
+                }
+                continue(left)
+            }
+            let .Some(p) = found else {
+                let _gone = markers.list.remove(i) catch { std.NotFound { .. } => assert false }
+                continue(i)
+            }
+            if markers.flagged.contains(slot(store, p)) {
+                let _gone = markers.list.remove(i) catch { std.NotFound { .. } => assert false }
+                continue(i)
+            }
+            at = p
+            markers.flagged.insert(slot(store, p), true)
+        }
+        if index < before || (len > 0 && index == before) {
+            before = std.num.max(index, before + len)
+        }
+        markers.list[i] = Marker { at, index: before, stamp: m.stamp }
+        continue(i)
+    }
+}
+
+/// A struct that joins the one on its left takes that one's place in the markers.
+priv fn merge_markers(mut store: Store, left: std.SlotMap.Key<Item>, right: std.SlotMap.Key<Item>) {
+    let parent = item(store, left).parent
+    if store.types[parent].markers.is_none() {
+        return
+    }
+    let into = item(store, left)
+    let counts = !into.deleted && countable(into)
+    let len = into.len.to_i64()
+    let gone = slot(store, right)
+    let taken = std.mem.replace(mut store.types[parent].markers, .None)
+    let .Some(markers) = move taken else { assert false }
+    // The slot can be used again.
+    let _was = markers.flagged.remove(gone)
+    for i in 0..markers.list.len() {
+        if markers.list[i].at == right {
+            markers.list[i].at = left
+            if counts {
+                markers.list[i].index -= len
+            }
+        }
+    }
+    store.types[parent].markers = .Some(move markers)
+}

@@ -1,0 +1,10 @@
+[
+  { "op": "newDoc", "clientID": 5616676113148363 },
+  { "op": "newDoc", "clientID": 1737057202536944 },
+  {
+    "op": "readPosition",
+    "doc": 0,
+    "follow": false,
+    "bytes": { "$": "binary", "value": [0, 203, 211, 171, 132, 229, 138, 253, 25, 0, 0] }
+  }
+]

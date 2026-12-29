@@ -37,6 +37,8 @@ const OP = {
   deliverV2: 39,
   redeliverV2: 40,
   syncV2: 41,
+  textToDelta: 42,
+  textAttributes: 43,
   relativePosition: 96,
   readPosition: 97,
   newAwareness: 64,
@@ -57,7 +59,7 @@ const OP = {
   react: 92,
 } as const
 const MODIFICATION = { keep: 0, wrap: 1, null: 2, zero: 3, forget: 4 } as const
-const OPERATION = { set: 1, delete: 2, transact: 3, fail: 4, clear: 5, insert: 16, push: 17, unshift: 18, remove: 19, textInsert: 32, textDelete: 33, within: 48, insertType: 49, pushType: 50, setType: 51, insertCopy: 52, pushCopy: 53, setCopy: 54 } as const
+const OPERATION = { set: 1, delete: 2, transact: 3, fail: 4, clear: 5, insert: 16, push: 17, unshift: 18, remove: 19, textInsert: 32, textDelete: 33, textFormat: 34, textInsertWith: 35, textEmbed: 36, textApplyDelta: 37, textSetAttribute: 38, textRemoveAttribute: 39, textInsertInto: 40, within: 48, insertType: 49, pushType: 50, setType: 51, insertCopy: 52, pushCopy: 53, setCopy: 54 } as const
 const TYPE_KIND: Record<TypeKind, number> = { array: 0, map: 1, text: 2 }
 const KIND = { nothing: 0, bytes: 1, value: 2, error: 3 } as const
 const TAG = {
@@ -210,6 +212,62 @@ class Writer {
           this.position(operation.index)
           this.position(operation.length)
           break
+        case 'textFormat':
+          this.string(operation.text)
+          this.position(operation.index)
+          this.position(operation.length)
+          this.value(operation.attributes)
+          break
+        case 'textInsertWith':
+          this.string(operation.text)
+          this.position(operation.index)
+          this.string(operation.string)
+          this.value(operation.attributes)
+          break
+        case 'textEmbed':
+          this.string(operation.text)
+          this.position(operation.index)
+          this.value(operation.embed)
+          this.value(operation.attributes)
+          break
+        case 'textApplyDelta':
+          this.string(operation.text)
+          this.u8(operation.dropFinalNewline ? 1 : 0)
+          this.u32(operation.delta.length)
+          for (const step of operation.delta) {
+            if ('insert' in step) {
+              this.u8(0)
+              this.string(step.insert)
+              this.value(step.attributes)
+            } else if ('embed' in step) {
+              this.u8(1)
+              this.value(step.embed)
+              this.value(step.attributes)
+            } else if ('retain' in step) {
+              this.u8(2)
+              this.u64(BigInt(step.retain))
+              this.value(step.attributes)
+            } else {
+              this.u8(3)
+              this.u64(BigInt(step.delete))
+            }
+          }
+          break
+        case 'textSetAttribute':
+          this.string(operation.text)
+          this.string(operation.name)
+          this.value(operation.value)
+          break
+        case 'textRemoveAttribute':
+          this.string(operation.text)
+          this.string(operation.name)
+          break
+        case 'textInsertInto':
+          this.string(operation.text)
+          this.position(operation.index)
+          this.u8(TYPE_KIND[operation.type])
+          this.value(operation.attributes)
+          break
         case 'within':
           this.place(operation.at)
           // One still open belongs to an operation after a failure.
@@ -359,6 +417,8 @@ class Writer {
         break
       case 'textLen':
       case 'textToString':
+      case 'textToDelta':
+      case 'textAttributes':
         this.u32(step.doc)
         this.string(step.text)
         break

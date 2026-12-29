@@ -41,6 +41,8 @@ const UPDATE_V2: u8 = 38 // doc:u32
 const DELIVER_V2: u8 = 39 // to:u32, count:u32
 const REDELIVER_V2: u8 = 40 // to:u32, at:u32
 const SYNC_V2: u8 = 41 // from:u32, to:u32
+const TEXT_TO_DELTA: u8 = 42 // doc:u32, text:string
+const TEXT_ATTRIBUTES: u8 = 43 // doc:u32, text:string
 
 // A result is a kind and its payload.
 const NOTHING: u8 = 0
@@ -193,6 +195,12 @@ priv fn step(
     } else if op == TEXT_UTF16_INDEX {
         let doc = read_doc(mut r, docs)?
         text_utf16_index_step(mut r, mut docs[doc], mut response)?
+    } else if op == TEXT_TO_DELTA {
+        let doc = read_doc(mut r, docs)?
+        text_to_delta_step(mut r, mut docs[doc], mut response)?
+    } else if op == TEXT_ATTRIBUTES {
+        let doc = read_doc(mut r, docs)?
+        text_attributes_step(mut r, mut docs[doc], mut response)?
     } else if op >= SYNC_STEP1 && op <= SYNC_READ {
         push_value_result(mut response, sync_message_step(op, mut r, mut docs, filters, peers, mut watches)?)
     } else if op >= RELATIVE_POSITION {

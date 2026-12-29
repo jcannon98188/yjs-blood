@@ -335,6 +335,14 @@ priv fn clean_up(
     let report = !done.deleted.is_empty() || grown(after, done.before)
     let clash = !done.local && wrote_as(doc.store, doc.client_id, done.before)
     let types = changed_types(doc.store, done)
+    // Yjs drops a type's search markers when a peer changes it.
+    if !done.local {
+        for index in types {
+            if doc.store.types[index].markers.is_some() && !parent_deleted(doc.store, index) {
+                doc.store.types[index].markers = .Some(without_places(mut doc.store, index))
+            }
+        }
+    }
     doc.reporting = move done
     tell(mut doc, .BeforeObserverCalls, observe)
     for index in types {

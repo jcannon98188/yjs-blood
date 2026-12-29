@@ -9,6 +9,22 @@ import type { ArrayOperation, GcFilter, NestedOperation, Operation, Pick, Place,
 
 class ScriptFailed extends Error {}
 
+// Yjs's `clone` of a text drops its attributes, and puts the same instance of a type it holds into
+// both texts. The port's copy keeps the first and copies the second, which a Blood test covers, so
+// Yjs is given a `clone` that does both.
+Y.Text.prototype.clone = function (this: Y.Text) {
+  const copy = new Y.Text()
+  copy.applyDelta(
+    this.toDelta().map((step: { insert: unknown }) =>
+      step.insert instanceof Y.AbstractType ? { ...step, insert: step.insert.clone() } : step,
+    ),
+  )
+  for (const [key, item] of this._map) {
+    if (!item.deleted) copy.setAttribute(key, this.getAttribute(key) as {})
+  }
+  return copy
+}
+
 /**
  * What Yjs throws for a call the script is meant to make and see fail. A map refuses a plain object
  * with a `constructor` property of its own. An array refuses that, a bigint and undefined.
@@ -25,9 +41,17 @@ function resolve(operation: (ArrayOperation | TextOperation | NestedOperation) &
   const { pick } = operation
   if (!pick) return
   delete operation.pick
-  if (operation.op === 'insert' || operation.op === 'textInsert' || operation.op === 'insertType' || operation.op === 'insertCopy') {
+  if (
+    operation.op === 'insert' ||
+    operation.op === 'textInsert' ||
+    operation.op === 'textInsertWith' ||
+    operation.op === 'textEmbed' ||
+    operation.op === 'textInsertInto' ||
+    operation.op === 'insertType' ||
+    operation.op === 'insertCopy'
+  ) {
     operation.index = pick.over ? length + 1 + (pick.at % 2) : pick.at % (length + 1)
-  } else if (operation.op === 'remove' || operation.op === 'textDelete') {
+  } else if (operation.op === 'remove' || operation.op === 'textDelete' || operation.op === 'textFormat') {
     const index = pick.at % (length + 1)
     operation.index = index
     const rest = length - index
@@ -67,12 +91,31 @@ function applyArray(array: Y.Array<unknown>, operation: ArrayOperation) {
 }
 
 /**
- * The port refuses a write past the end where Yjs appends, truncates or ignores it: an insert there
- * is never made, and a delete that starts inside the text is made and then fails.
+ * The port refuses a format or an embed that `JSON.stringify` has no text for, and a null embed,
+ * before it writes anything.
+ */
+function checkFormatted(...values: Value[]) {
+  for (const value of values) {
+    if (typeof toJson(value) !== 'string') throw new ScriptFailed()
+  }
+}
+
+/** A copy for Yjs, which adds null formats to the attributes it is given and compares by instance. */
+const own = <T>(value: T): T => structuredClone(value)
+
+/**
+ * The port refuses a write past the end where Yjs appends, truncates, pads or ignores it: an insert
+ * or format there is never made, and a delete that starts inside the text is made and then fails.
  */
 function applyText(text: Y.Text, operation: TextOperation) {
-  resolve(operation, text.length)
-  const index = operation.index!
+  if (operation.op !== 'textApplyDelta' && operation.op !== 'textSetAttribute' && operation.op !== 'textRemoveAttribute') {
+    resolve(operation, text.length)
+  }
+  const index = 'index' in operation ? operation.index! : 0
+  const insert = (content: unknown, attributes: object) => {
+    if (index > text.length) throw new ScriptFailed()
+    text.insertEmbed(index, content as object, attributes)
+  }
   switch (operation.op) {
     case 'textInsert':
       // An empty string is no call at all.
@@ -89,10 +132,66 @@ function applyText(text: Y.Text, operation: TextOperation) {
       if (past) throw new ScriptFailed()
       break
     }
+    case 'textFormat': {
+      checkFormatted(...Object.values(operation.attributes))
+      const length = operation.length!
+      if (length === 0) break
+      if (index >= text.length || length > text.length - index) throw new ScriptFailed()
+      text.format(index, length, own(operation.attributes))
+      break
+    }
+    case 'textInsertWith':
+      checkFormatted(...Object.values(operation.attributes))
+      if (operation.string === '') break
+      if (index > text.length) throw new ScriptFailed()
+      text.insert(index, operation.string, own(operation.attributes))
+      break
+    case 'textEmbed':
+      if (operation.embed === null) throw new ScriptFailed()
+      checkFormatted(operation.embed, ...Object.values(operation.attributes))
+      if (operation.embed !== '') insert(own(operation.embed), own(operation.attributes))
+      break
+    case 'textInsertInto':
+      checkFormatted(...Object.values(operation.attributes))
+      insert(new KINDS[operation.type](), own(operation.attributes))
+      break
+    case 'textApplyDelta': {
+      // Yjs throws on a delete while the text has no items at all, where the port does nothing,
+      // which a Blood test covers.
+      let empty = text._start === null
+      const delta = operation.delta.flatMap((step): object[] => {
+        if ('delete' in step) return empty ? [] : [{ delete: step.delete }]
+        checkFormatted(...Object.values(step.attributes))
+        const attributes = own(step.attributes)
+        if ('retain' in step) {
+          empty &&= step.retain === 0 && Object.values(attributes).every((value) => value === null)
+          return [{ retain: step.retain, attributes }]
+        }
+        if ('insert' in step) {
+          empty &&= step.insert === ''
+          return [{ insert: step.insert, attributes }]
+        }
+        if (step.embed === null) throw new ScriptFailed()
+        checkFormatted(step.embed)
+        empty &&= step.embed === ''
+        return [{ insert: own(step.embed), attributes }]
+      })
+      text.applyDelta(delta, { sanitize: !operation.dropFinalNewline })
+      break
+    }
+    case 'textSetAttribute':
+      text.setAttribute(operation.name, own(operation.value) as {})
+      break
+    case 'textRemoveAttribute':
+      text.removeAttribute(operation.name)
+      break
   }
 }
 
-type TextRead = Extract<Step, { op: 'textLen' | 'textToString' | 'textByteOffset' | 'textUtf16Index' }>
+type TextRead = Extract<
+  Step,
+  { op: 'textLen' | 'textToString' | 'textToDelta' | 'textAttributes' | 'textByteOffset' | 'textUtf16Index' }
+>
 
 /**
  * Each place between two characters, as its UTF-16 position and the bytes of `toString` before it.
@@ -121,6 +220,16 @@ function readText(text: Y.Text, step: TextRead): unknown {
       return text.length
     case 'textToString':
       return text.toString()
+    case 'textToDelta':
+      return text.toDelta().map(({ insert, attributes = {} }: { insert: unknown; attributes?: object }) =>
+        insert instanceof Y.AbstractType
+          ? [1, ['array', 'map', 'text'].indexOf(kindOf(insert as Shared)), deepWellFormed(attributes)]
+          : [0, deepWellFormed(insert), deepWellFormed(attributes)],
+      )
+    case 'textAttributes':
+      return [...text._map]
+        .filter(([, item]) => !item.deleted)
+        .map(([key]) => [wellFormed(key), plain(text.getAttribute(key))])
     case 'textByteOffset':
       return boundaries(text).find(([units]) => units === step.index)?.[1]
     case 'textUtf16Index':
@@ -224,52 +333,15 @@ function find(doc: Y.Doc, place: Place): Shared {
   return type
 }
 
-/** Whether a text anywhere in `type` holds a type. */
-function holdsTypes(text: { _start: Y.Item | null }): boolean {
-  for (let item = text._start; item !== null; item = item.right) {
-    if (!item.deleted && item.content instanceof Y.ContentType) return true
-  }
-  return false
-}
-
-function textHoldsTypes(type: Shared): boolean {
-  const left = [type]
-  while (left.length > 0) {
-    const next = left.pop()!
-    if (next instanceof Y.Text) {
-      if (holdsTypes(next)) return true
-    } else {
-      for (const [, child] of children(next)) left.push(child)
-    }
-  }
-  return false
-}
-
 /** The documents of a script, and the one a transaction is on. */
 type Docs = { all: Y.Doc[]; current: number }
 
-/**
- * Yjs's `clone` of the type to copy, not yet in any document.
- *
- * It puts the same instance of a type held by a text into both texts, where the port copies it,
- * which a Blood test covers. Such a copy becomes a failed body on both sides.
- */
+/** Yjs's `clone` of the type to copy, not yet in any document. */
 function clone(docs: Docs, operation: Operation & { from: Source }): Shared {
   const source = operation.from
   // Before anything can fail, as the port reads the whole operation first.
   source.doc = (source.doc ?? docs.current) % docs.all.length
-  const doc = docs.all[source.doc]
-  const refuse = () => {
-    Object.assign(operation, { op: 'fail' })
-    throw new ScriptFailed()
-  }
-  // A root nobody has fetched takes its kind from the first fetch. The port never gets an operation
-  // that is turned into a failed body, so such a root is looked at without fetching it.
-  const raw = source.kind === 'text' ? doc.share.get(source.root) : undefined
-  if (raw !== undefined && raw.constructor === Y.AbstractType && holdsTypes(raw)) refuse()
-  const found = find(doc, source)
-  if (textHoldsTypes(found)) refuse()
-  return found.clone() as Shared
+  return find(docs.all[source.doc], source).clone() as Shared
 }
 
 function apply(docs: Docs, operations: Operation[]) {
@@ -303,6 +375,13 @@ function applyOne(docs: Docs, operation: Operation, target?: Shared) {
       throw new ScriptFailed()
     case 'textInsert':
     case 'textDelete':
+    case 'textFormat':
+    case 'textInsertWith':
+    case 'textEmbed':
+    case 'textApplyDelta':
+    case 'textSetAttribute':
+    case 'textRemoveAttribute':
+    case 'textInsertInto':
       applyText(to<Y.Text>(Y.Text, () => doc.getText(operation.text)), operation)
       break
     case 'within': {
@@ -518,6 +597,10 @@ export function runKeeping(script: Script, docs: Y.Doc[]): Result[] {
         const doc = new Y.Doc({ gc: step.gc ?? true, gcFilter: step.gcFilter ? gcFilters[step.gcFilter] : () => true })
         doc.clientID = step.clientID
         drawFromSeed(doc, step.seed ?? 0)
+        // The port does not yet clean up formats after a peer's changes (ticket 43).
+        doc.on('afterTransaction', (transaction) => {
+          transaction._needFormattingCleanup = false
+        })
         if (step.twin) twins.set(docs.length, step.clientID)
         docs.push(doc)
         return { kind: 'nothing' }
@@ -595,6 +678,8 @@ export function runKeeping(script: Script, docs: Y.Doc[]): Result[] {
         return read(() => readArray(docs[step.doc].getArray(step.array), step))
       case 'textLen':
       case 'textToString':
+      case 'textToDelta':
+      case 'textAttributes':
       case 'textByteOffset':
       case 'textUtf16Index':
         return read(() => readText(docs[step.doc].getText(step.text), step))

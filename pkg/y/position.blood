@@ -222,7 +222,8 @@ priv fn resolve_position(store: Store, p: y.RelativePosition) -> Option<y.Absolu
         let index: u64 = 0
         if !parent_deleted(store, it.parent) {
             index = visible_before(store, key)
-            if !it.deleted {
+            // A format takes no position.
+            if !it.deleted && countable(it) {
                 index += id.clock - it.id.clock
                 if assoc < 0 {
                     index += 1

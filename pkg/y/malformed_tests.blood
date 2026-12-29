@@ -216,6 +216,7 @@ priv fn survive(update: [u8], base: [u8], later: [u8]) {
         } catch {
             y.TypeMismatch { .. } => assert false,
             y.ValueError.TooDeep | y.ValueError.ConstructorKey | y.ValueError.NotInArray | y.ValueError.UnsafeInteger => assert false,
+            y.ValueError.Undefined | y.ValueError.Bigint | y.ValueError.SharedInDelta => assert false,
             y.LengthExceeded { .. } => assert false,
         }
         check_store(doc.store)

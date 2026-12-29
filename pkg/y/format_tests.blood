@@ -1,0 +1,480 @@
+namespace y
+
+// Expected bytes come from Yjs 13.6.33 with `doc.clientID = 7`, on the text `doc.getText('t')`.
+
+priv fn changed_text(mut doc: y.Doc, mut updates: Vec<Vec<u8>>, body: (mut y.Txn) -> () fails E) fails E {
+    doc.transact(.{}, body, { mut d, event =>
+        if event == .Update { updates.push(d.update_v1()) }
+    })?
+}
+
+priv fn attr_of(key: str, move value: y.Value) -> y.Object {
+    let object = y.Object.new()
+    object.set(key, move value)
+    object
+}
+
+/// `to_delta` as JSON, inserts only.
+priv fn delta_shown(t: y.Text, doc: y.Doc) -> str fails { y.JsonError } {
+    let ops: Vec<y.Value> = []
+    for step in t.to_delta(doc) {
+        let .Insert(content, attributes) = step else { assert false }
+        let op = y.Object.new()
+        match content {
+            .Str(s) => op.set("insert", .Str(s.clone())),
+            .Embed(value) => op.set("insert", value.clone()),
+            .Shared(_) => op.set("insert", .Str("type")),
+        }
+        if attributes.len() > 0 {
+            op.set("attributes", .Object(attributes.clone()))
+        }
+        ops.push(.Object(op))
+    }
+    let .Some(out) = y.Value.Array(move ops).to_json()? else { assert false }
+    out
+}
+
+test "formats are written around the text and read back as a delta" {
+    let doc = Doc.new(7, 0)
+    let t = doc.text("t")?
+    let updates: Vec<Vec<u8>> = []
+    changed_text(mut doc, mut updates, { mut tx => t.insert(mut tx, 0, "abcdef")? })?
+    changed_text(mut doc, mut updates, { mut tx => t.format(mut tx, 1, 3, attr_of("b", .Bool(true)))? })?
+    changed_text(mut doc, mut updates, { mut tx => t.insert(mut tx, 4, "X")? })?
+    changed_text(mut doc, mut updates, { mut tx => t.insert(mut tx, 1, "Y")? })?
+    changed_text(mut doc, mut updates, { mut tx => t.insert_with(mut tx, 2, "Z", attr_of("i", .Number(1.0)))? })?
+    changed_text(mut doc, mut updates, { mut tx => t.format(mut tx, 0, 4, attr_of("b", .Null))? })?
+    assert updates.len() == 6
+    assert updates[1].view_of() == [1, 2, 7, 6, 198, 7, 0, 7, 1, 1, 98, 4, 116, 114, 117, 101, 198, 7, 3, 7, 4, 1, 98, 4, 110, 117, 108, 108, 0]
+    assert updates[2].view_of() == [1, 1, 7, 8, 196, 7, 3, 7, 7, 1, 88, 0]
+    assert updates[3].view_of() == [1, 1, 7, 9, 196, 7, 0, 7, 6, 1, 89, 0]
+    assert updates[4].view_of() == [1, 3, 7, 10, 198, 7, 9, 7, 6, 1, 105, 1, 49, 196, 7, 10, 7, 6, 1, 90, 198, 7, 11, 7, 6, 1, 105, 4, 110, 117, 108, 108, 0]
+    assert updates[5].view_of() == [1, 1, 7, 13, 198, 7, 1, 7, 2, 1, 98, 4, 116, 114, 117, 101, 1, 7, 1, 6, 1]
+    let full = doc.encode_state_as_update_v2([0])?
+    assert full.view_of() == [0, 3, 0, 3, 1, 2, 71, 18, 11, 0, 2, 4, 70, 6, 0, 70, 18, 3, 0, 84, 7, 2, 7, 0, 66, 1, 1, 72, 15, 4, 0, 132, 2, 193, 0, 198, 0, 196, 1, 198, 0, 196, 0, 198, 21, 14, 116, 97, 98, 99, 100, 101, 102, 98, 88, 89, 105, 90, 105, 98, 65, 1, 66, 0, 65, 5, 1, 1, 0, 1, 1, 1, 12, 0, 126, 125, 1, 126, 120, 1, 7, 1, 6, 0]
+    assert delta_shown(t, doc)? == "[{\"insert\":\"aY\"},{\"insert\":\"Z\",\"attributes\":{\"i\":1}},{\"insert\":\"b\"},{\"insert\":\"cdX\",\"attributes\":{\"b\":true}},{\"insert\":\"ef\"}]"
+    assert t.len(doc) == 9
+    assert t.to_str(doc) == "aYZbcdXef"
+    check_store(doc.store)
+
+    // A peer reads them from either format.
+    let peer = Doc.new(8, 0)
+    peer.apply_update_v2(full.view_of(), .{}, { _, _ => {} })?
+    let copy = peer.text("t")?
+    assert delta_shown(copy, peer)? == delta_shown(t, doc)?
+    let third = Doc.new(9, 0)
+    let v1 = doc.encode_state_as_update([0])?
+    third.apply_update(v1.view_of(), .{}, { _, _ => {} })?
+    let third_text = third.text("t")?
+    assert delta_shown(third_text, third)? == delta_shown(t, doc)?
+    let again = third.encode_state_as_update([0])?
+    assert again.view_of() == v1.view_of()
+    check_store(third.store)
+}
+
+/// Runs each step in its own transaction and answers the updates.
+priv fn step_updates(mut doc: y.Doc, mut updates: Vec<Vec<u8>>, expected: Vec<u8>) {
+    assert !updates.is_empty()
+    let last = updates[updates.len() - 1].view_of()
+    assert last == expected.view_of()
+}
+
+test "a delete takes the formats it leaves without an effect" {
+    let doc = Doc.new(7, 0)
+    let t = doc.text("t")?
+    let updates: Vec<Vec<u8>> = []
+    changed_text(mut doc, mut updates, { mut tx => t.insert(mut tx, 0, "abcdef")? })?
+    changed_text(mut doc, mut updates, { mut tx => t.format(mut tx, 1, 2, attr_of("b", .Bool(true)))? })?
+    step_updates(mut doc, mut updates, [1, 2, 7, 6, 198, 7, 0, 7, 1, 1, 98, 4, 116, 114, 117, 101, 198, 7, 2, 7, 3, 1, 98, 4, 110, 117, 108, 108, 0])
+    changed_text(mut doc, mut updates, { mut tx => t.format(mut tx, 3, 2, attr_of("b", .Str("x")))? })?
+    step_updates(mut doc, mut updates, [1, 2, 7, 8, 198, 7, 2, 7, 7, 1, 98, 3, 34, 120, 34, 198, 7, 4, 7, 5, 1, 98, 4, 110, 117, 108, 108, 1, 7, 1, 7, 1])
+    changed_text(mut doc, mut updates, { mut tx => t.delete(mut tx, 1, 3)? })?
+    step_updates(mut doc, mut updates, [0, 1, 7, 2, 1, 3, 6, 1])
+    changed_text(mut doc, mut updates, { mut tx => t.delete(mut tx, 0, 3)? })?
+    step_updates(mut doc, mut updates, [0, 1, 7, 3, 0, 1, 4, 2, 8, 2])
+    let full = doc.encode_state_as_update([0])?
+    assert full.view_of() == [1, 8, 7, 0, 1, 1, 1, 116, 1, 129, 7, 0, 2, 129, 7, 2, 2, 129, 7, 4, 1, 193, 7, 0, 7, 1, 1, 193, 7, 2, 7, 3, 1, 193, 7, 2, 7, 7, 1, 193, 7, 4, 7, 5, 1, 1, 7, 1, 0, 10]
+    let full2 = doc.encode_state_as_update_v2([0])?
+    assert full2.view_of() == [0, 0, 2, 71, 10, 7, 0, 5, 0, 72, 4, 0, 4, 4, 2, 4, 8, 68, 5, 1, 0, 129, 2, 193, 3, 1, 116, 1, 1, 1, 0, 5, 1, 66, 0, 65, 3, 1, 8, 0, 1, 7, 1, 0, 9]
+    assert t.to_delta(doc).len() == 0
+    check_store(doc.store)
+}
+
+priv fn no_attributes() -> y.Object {
+    y.Object.new()
+}
+
+test "embeds and apply_delta write what Yjs writes" {
+    let doc = Doc.new(7, 0)
+    let t = doc.text("t")?
+    let updates: Vec<Vec<u8>> = []
+    changed_text(mut doc, mut updates, { mut tx => t.insert(mut tx, 0, "ab")? })?
+    changed_text(mut doc, mut updates, { mut tx => t.insert_embed(mut tx, 1, .Object(attr_of("img", .Str("x"))), attr_of("w", .Number(1.0)))? })?
+    step_updates(mut doc, mut updates, [1, 3, 7, 2, 198, 7, 0, 7, 1, 1, 119, 1, 49, 197, 7, 2, 7, 1, 11, 123, 34, 105, 109, 103, 34, 58, 34, 120, 34, 125, 198, 7, 3, 7, 1, 1, 119, 4, 110, 117, 108, 108, 0])
+    changed_text(mut doc, mut updates, { mut tx => t.insert_embed(mut tx, 0, .Number(5.0), no_attributes())? })?
+    step_updates(mut doc, mut updates, [1, 1, 7, 5, 69, 7, 0, 1, 53, 0])
+    changed_text(mut doc, mut updates, { mut tx =>
+        t.apply_delta(mut tx, [
+            y.Delta.Retain(1, no_attributes()),
+            .Insert(.Str("hi"), attr_of("b", .Bool(true))),
+            .Delete(1),
+            .Retain(1, attr_of("u", .Array([.Number(1.0), .Number(2.0)]))),
+        ])?
+    })?
+    step_updates(mut doc, mut updates, [1, 5, 7, 6, 198, 7, 5, 7, 0, 1, 98, 4, 116, 114, 117, 101, 196, 7, 6, 7, 0, 2, 104, 105, 198, 7, 8, 7, 0, 1, 98, 4, 110, 117, 108, 108, 198, 7, 0, 7, 2, 1, 117, 5, 91, 49, 44, 50, 93, 198, 7, 4, 7, 1, 1, 117, 4, 110, 117, 108, 108, 1, 7, 1, 0, 1])
+    changed_text(mut doc, mut updates, { mut tx => t.apply_delta(mut tx, [y.Delta.Retain(9, attr_of("c", .Str("r")))])? })?
+    step_updates(mut doc, mut updates, [1, 3, 7, 12, 70, 7, 5, 1, 99, 3, 34, 114, 34, 132, 7, 1, 4, 10, 10, 10, 10, 134, 7, 16, 1, 99, 4, 110, 117, 108, 108, 0])
+    let full2 = doc.encode_state_as_update_v2([0])?
+    assert full2.view_of() == [0, 3, 0, 3, 5, 2, 71, 20, 11, 1, 0, 4, 2, 4, 2, 4, 80, 8, 70, 30, 9, 2, 1, 0, 66, 1, 1, 4, 66, 8, 23, 1, 0, 132, 0, 198, 0, 197, 0, 198, 0, 69, 0, 198, 0, 196, 0, 198, 2, 70, 0, 132, 0, 134, 24, 16, 116, 98, 119, 119, 98, 104, 105, 98, 117, 117, 99, 10, 10, 10, 10, 99, 65, 3, 2, 65, 2, 4, 1, 1, 1, 0, 1, 1, 1, 14, 0, 125, 1, 118, 1, 3, 105, 109, 103, 119, 1, 120, 126, 125, 5, 120, 126, 117, 2, 125, 1, 125, 2, 126, 119, 1, 114, 126, 1, 7, 1, 0, 0]
+    assert delta_shown(t, doc)? == "[{\"insert\":5,\"attributes\":{\"c\":\"r\"}},{\"insert\":\"hi\",\"attributes\":{\"c\":\"r\",\"b\":true}},{\"insert\":{\"img\":\"x\"},\"attributes\":{\"c\":\"r\",\"u\":[1,2],\"w\":1}},{\"insert\":\"b\\n\\n\\n\\n\",\"attributes\":{\"c\":\"r\"}}]"
+    check_store(doc.store)
+
+    // A peer reads the same from v1.
+    let peer = Doc.new(8, 0)
+    let v1 = doc.encode_state_as_update([0])?
+    peer.apply_update(v1.view_of(), .{}, { _, _ => {} })?
+    let copy = peer.text("t")?
+    assert delta_shown(copy, peer)? == delta_shown(t, doc)?
+    let again = peer.encode_state_as_update([0])?
+    assert again.view_of() == v1.view_of()
+}
+
+test "apply_delta can drop the newline an editor implies" {
+    let doc = Doc.new(7, 0)
+    let t = doc.text("t")?
+    let updates: Vec<Vec<u8>> = []
+    changed_text(mut doc, mut updates, { mut tx =>
+        t.apply_delta_drop_final_newline(mut tx, [y.Delta.Insert(.Str("a\n"), no_attributes()), .Insert(.Str("b\n"), no_attributes())])?
+    })?
+    step_updates(mut doc, mut updates, [1, 1, 7, 0, 4, 1, 1, 116, 3, 97, 10, 98, 0])
+    changed_text(mut doc, mut updates, { mut tx => t.apply_delta(mut tx, [y.Delta.Retain(7, no_attributes())])? })?
+    step_updates(mut doc, mut updates, [1, 1, 7, 3, 132, 7, 2, 4, 10, 10, 10, 10, 0])
+    assert t.to_str(doc) == "a\nb\n\n\n\n"
+    check_store(doc.store)
+}
+
+test "writes past the end of a text fail, where Yjs appends, pads or ignores" {
+    let doc = Doc.new(7, 0)
+    let t = doc.text("t")?
+    doc.transact(.{}, { mut tx => t.insert(mut tx, 0, "ab")? }, { _, _ => {} })?
+    let before = doc.encode_state_as_update([0])?
+    let refused: u64 = 0
+    doc.transact(.{}, { mut tx =>
+        try { t.insert(mut tx, 3, "x")? } catch { y.LengthExceeded { .. } => refused += 1 }
+        try { t.insert_with(mut tx, 3, "x", no_attributes())? } catch {
+            y.LengthExceeded { .. } => refused += 1,
+            _ => assert false,
+        }
+        try { t.insert_embed(mut tx, 3, .Bool(true), no_attributes())? } catch {
+            y.LengthExceeded { .. } => refused += 1,
+            _ => assert false,
+        }
+        let ranges: Vec<(u64, u64)> = [(2, 1), (1, 2), (0, 3)]
+        for range in ranges {
+            try { t.format(mut tx, range.0, range.1, attr_of("b", .Bool(true)))? } catch {
+                y.LengthExceeded { .. } => refused += 1,
+                _ => assert false,
+            }
+        }
+    }, { _, _ => {} })
+    assert refused == 6
+    let after = doc.encode_state_as_update([0])?
+    assert after.view_of() == before.view_of()
+}
+
+test "an insert inside formatted text does not change the caller's attributes" {
+    let doc = Doc.new(7, 0)
+    let t = doc.text("t")?
+    let attributes = attr_of("i", .Bool(true))
+    doc.transact(.{}, { mut tx =>
+        t.insert_with(mut tx, 0, "ab", attr_of("b", .Bool(true)))?
+        t.insert_with(mut tx, 1, "x", attributes)?
+    }, { _, _ => {} })?
+    assert attributes.len() == 1
+    assert !attributes.contains("b")
+}
+
+/// Applies `delta` and says whether it was refused for what is in it.
+priv fn refused_delta(mut doc: y.Doc, t: y.Text, move delta: Vec<y.Delta>) -> str {
+    let refusal: str = ""
+    doc.transact(.{}, { mut tx =>
+        try { t.apply_delta(mut tx, delta)? } catch {
+            y.ValueError.Undefined => refusal = "undefined",
+            y.ValueError.SharedInDelta => refusal = "shared",
+            y.ValueError.Bigint => refusal = "bigint",
+            _ => assert false,
+        }
+    }, { _, _ => {} })
+    refusal
+}
+
+test "apply_delta refuses a shared type or an undefined format before writing" {
+    let doc = Doc.new(7, 0)
+    let t = doc.text("t")?
+    let other = doc.text("other")?
+    let _held: Option<y.Text> = .None
+    doc.transact(.{}, { mut tx => _held = .Some(other.insert_text(mut tx, 0, no_attributes())?) }, { _, _ => {} })?
+    let .Some(shared) = other.get_shared(doc, 0) else { assert false }
+    let before = doc.encode_state_as_update([0])?
+    let first = y.Delta.Insert(.Str("x"), no_attributes())
+    assert refused_delta(mut doc, t, [first.clone(), .Insert(.Shared(shared), no_attributes())])
+        == "shared"
+    assert refused_delta(mut doc, t, [first.clone(), .Retain(1, attr_of("b", .Undefined))])
+        == "undefined"
+    assert refused_delta(mut doc, t, [first.clone(), .Insert(.Embed(.Undefined), no_attributes())])
+        == "undefined"
+    assert refused_delta(mut doc, t, [first.clone(), .Insert(.Str("y"), attr_of("b", .Bigint(1)))])
+        == "bigint"
+    let after = doc.encode_state_as_update([0])?
+    assert after.view_of() == before.view_of()
+}
+
+test "one delta cannot pad a text with more than 16 million newlines" {
+    let doc = Doc.new(7, 0)
+    let t = doc.text("t")?
+    let refused = false
+    doc.transact(.{}, { mut tx =>
+        try {
+            t.apply_delta(mut tx, [
+                y.Delta.Retain(0x100_0000, no_attributes()),
+                .Retain(1, no_attributes()),
+            ])?
+        } catch {
+            y.LengthExceeded { .. } => refused = true,
+            _ => assert false,
+        }
+    }, { _, _ => {} })
+    assert refused
+    assert t.len(doc) == 0
+}
+
+test "a nested object written again is not taken for the one stored" {
+    // Yjs would find the same JavaScript object and write nothing the second time.
+    let doc = Doc.new(7, 0)
+    let t = doc.text("t")?
+    let updates: Vec<Vec<u8>> = []
+    let nested = y.Value.Object(attr_of("a", .Array([.Number(1.0)])))
+    changed_text(mut doc, mut updates, { mut tx => t.insert(mut tx, 0, "ab")? })?
+    changed_text(mut doc, mut updates, { mut tx => t.format(mut tx, 0, 2, attr_of("c", nested.clone()))? })?
+    changed_text(mut doc, mut updates, { mut tx => t.format(mut tx, 0, 2, attr_of("c", nested.clone()))? })?
+    assert updates.len() == 3
+    // One level is compared, as in Yjs.
+    let flat = y.Value.Object(attr_of("a", .Number(1.0)))
+    changed_text(mut doc, mut updates, { mut tx => t.format(mut tx, 0, 2, attr_of("c", flat.clone()))? })?
+    changed_text(mut doc, mut updates, { mut tx => t.format(mut tx, 0, 2, attr_of("c", flat.clone()))? })?
+    assert updates.len() == 4
+    check_store(doc.store)
+}
+
+test "a bigint that only a v2 peer can put in a text is written as null in v1" {
+    // Yjs: `insertEmbed(0, 5n, { n: 1n })`. It cannot write that document in v1 at all.
+    let update: Vec<u8> = [0, 2, 0, 2, 2, 71, 1, 2, 0, 2, 0, 5, 6, 0, 133, 0, 134, 6, 3, 116, 110, 110, 65, 1, 1, 1, 0, 0, 1, 3, 0, 122, 0, 0, 0, 0, 0, 0, 0, 1, 122, 0, 0, 0, 0, 0, 0, 0, 5, 126, 0]
+    let doc = Doc.new(8, 0)
+    doc.apply_update_v2(update.view_of(), .{}, { _, _ => {} })?
+    let v1 = doc.encode_state_as_update([0])?
+    let peer = Doc.new(9, 0)
+    peer.apply_update(v1.view_of(), .{}, { _, _ => {} })?
+    let t = peer.text("t")?
+    assert delta_shown(t, peer)? == "[{\"insert\":null}]"
+    check_store(peer.store)
+}
+
+/// Edits, as client 7, a copy of client 1's "abcdefgh" with "cde" bold. `late` fetches the root
+/// only after the update is in it.
+priv fn edited_copy(late: bool) -> Vec<Vec<u8>> fails { y.Malformed, y.TypeMismatch, y.LengthExceeded } {
+    let base: Vec<u8> = [1, 5, 1, 0, 4, 1, 1, 116, 2, 97, 98, 132, 1, 1, 3, 99, 100, 101, 132, 1, 4, 3, 102, 103, 104, 198, 1, 1, 1, 2, 1, 98, 4, 116, 114, 117, 101, 198, 1, 4, 1, 5, 1, 98, 4, 110, 117, 108, 108, 0]
+    let doc = Doc.new(7, 0)
+    if !late {
+        let _early = doc.text("t")?
+    }
+    doc.apply_update(base.view_of(), .{}, { _, _ => {} })?
+    let t = doc.text("t")?
+    let updates: Vec<Vec<u8>> = []
+    changed_text(mut doc, mut updates, { mut tx => t.insert(mut tx, 5, "X")? })?
+    changed_text(mut doc, mut updates, { mut tx => t.insert(mut tx, 3, "Y")? })?
+    changed_text(mut doc, mut updates, { mut tx => t.delete(mut tx, 1, 2)? })?
+    changed_text(mut doc, mut updates, { mut tx => t.insert(mut tx, 6, "Z")? })?
+    check_store(doc.store)
+    updates
+}
+
+test "a root text first fetched after its update places inserts as Yjs does" {
+    // Yjs finds the place from a cached one and does not see the formats before it, so "X" lands
+    // after the bold ends rather than inside it.
+    let late = edited_copy(true)?
+    assert late.len() == 4
+    assert late[0].view_of() == [1, 1, 7, 0, 196, 1, 9, 1, 5, 1, 88, 0]
+    assert late[1].view_of() == [1, 1, 7, 1, 196, 1, 2, 1, 3, 1, 89, 0]
+    assert late[2].view_of() == [0, 1, 1, 1, 1, 2]
+    assert late[3].view_of() == [1, 1, 7, 2, 196, 1, 5, 1, 6, 1, 90, 0]
+    let early = edited_copy(false)?
+    assert early[0].view_of() == [1, 1, 7, 0, 196, 1, 4, 1, 9, 1, 88, 0]
+    assert early[1].view_of() == late[1].view_of()
+}
+
+test "a copy of a text keeps its formats, embeds and attributes" {
+    let doc = Doc.new(7, 0)
+    let a = doc.array("a")?
+    let updates: Vec<Vec<u8>> = []
+    let held: Option<y.Text> = .None
+    changed_text(mut doc, mut updates, { mut tx => held = .Some(a.insert_text(mut tx, 0)?) })?
+    let .Some(x) = held else { assert false }
+    changed_text(mut doc, mut updates, { mut tx => x.insert(mut tx, 0, "abcd")? })?
+    changed_text(mut doc, mut updates, { mut tx => x.format(mut tx, 1, 2, attr_of("b", .Bool(true)))? })?
+    changed_text(mut doc, mut updates, { mut tx =>
+        x.insert_embed(mut tx, 2, .Object(attr_of("i", .Number(1.0))), attr_of("b", .Bool(true)))?
+    })?
+    changed_text(mut doc, mut updates, { mut tx => x.set_attribute(mut tx, "k", .Number(5.0))? })?
+    assert updates.len() == 5
+    changed_text(mut doc, mut updates, { mut tx => let _copy = a.insert_copy(mut tx, 1, .Text(x))? })?
+    step_updates(mut doc, mut updates, [1, 13, 7, 9, 135, 7, 0, 2, 4, 0, 7, 9, 1, 97, 134, 7, 10, 1, 98, 4, 116, 114, 117, 101, 132, 7, 11, 1, 98, 134, 7, 12, 1, 98, 4, 110, 117, 108, 108, 134, 7, 13, 1, 98, 4, 116, 114, 117, 101, 133, 7, 14, 7, 123, 34, 105, 34, 58, 49, 125, 134, 7, 15, 1, 98, 4, 110, 117, 108, 108, 134, 7, 16, 1, 98, 4, 116, 114, 117, 101, 132, 7, 17, 1, 99, 134, 7, 18, 1, 98, 4, 110, 117, 108, 108, 132, 7, 19, 1, 100, 40, 0, 7, 9, 1, 107, 1, 125, 5, 0])
+    let .Some(.Text(copy)) = a.get_shared(doc, 1) else { assert false }
+    assert copy.get_attribute(doc, "k") == Option.Some(.Number(5.0))
+    assert copy.attributes(doc).len() == 1
+    assert delta_shown(copy, doc)? == "[{\"insert\":\"a\"},{\"insert\":\"b\",\"attributes\":{\"b\":true}},{\"insert\":{\"i\":1},\"attributes\":{\"b\":true}},{\"insert\":\"c\",\"attributes\":{\"b\":true}},{\"insert\":\"d\"}]"
+    check_store(doc.store)
+
+    // The same from another document.
+    let other = Doc.new(8, 0)
+    let b = other.array("a")?
+    other.transact(.{}, { mut tx => let _copy = b.push_copy_from(mut tx, doc, .Text(x))? }, { _, _ => {} })?
+    let .Some(.Text(far)) = b.get_shared(other, 0) else { assert false }
+    assert delta_shown(far, other)? == delta_shown(copy, doc)?
+    check_store(other.store)
+}
+
+test "a type in a copied text is filled before the formats around it close" {
+    let doc = Doc.new(7, 0)
+    let a = doc.array("a")?
+    let updates: Vec<Vec<u8>> = []
+    let held: Option<y.Text> = .None
+    changed_text(mut doc, mut updates, { mut tx => held = .Some(a.insert_text(mut tx, 0)?) })?
+    let .Some(x) = held else { assert false }
+    changed_text(mut doc, mut updates, { mut tx =>
+        x.insert(mut tx, 0, "xy")?
+        let m = x.insert_map(mut tx, 1, attr_of("b", .Bool(true)))?
+        m.set(mut tx, "m", .Number(1.0))?
+    })?
+    changed_text(mut doc, mut updates, { mut tx => let _copy = a.push_copy(mut tx, .Text(x))? })?
+    let .Some(.Text(copy)) = a.get_shared(doc, 1) else { assert false }
+    assert delta_shown(copy, doc)? == delta_shown(x, doc)?
+    check_store(doc.store)
+    let .Some(.Map(inner)) = copy.get_shared(doc, 1) else { assert false }
+    assert inner.get(doc, "m") == Option.Some(.Number(1.0))
+}
+
+test "a position that names a format resolves to the units before it" {
+    let doc = Doc.new(7, 0)
+    let t = doc.text("t")?
+    doc.transact(.{}, { mut tx =>
+        t.insert(mut tx, 0, "ab")?
+        t.format(mut tx, 1, 1, attr_of("b", .Bool(true)))?
+    }, { _, _ => {} })?
+    // Client 7, clock 2 is where bold starts; associated with what is before it.
+    let at = y.RelativePosition.decode([0, 7, 2, 65])?
+    let .Some(found) = doc.absolute_position(at) else { assert false }
+    assert found.index == 1
+}
+
+test "a text's attributes are set, read and removed, and are not its content" {
+    let doc = Doc.new(7, 0)
+    let t = doc.text("t")?
+    doc.transact(.{}, { mut tx =>
+        t.set_attribute(mut tx, "a", .Number(1.0))?
+        t.set_attribute(mut tx, "b", .Str("x"))?
+    }, { _, _ => {} })?
+    assert t.len(doc) == 0
+    assert t.to_delta(doc).len() == 0
+    assert t.attributes(doc).len() == 2
+    let changed: u64 = 0
+    doc.transact(.{}, { mut tx => t.remove_attribute(mut tx, "a") }, { mut d, event =>
+        if event is .Changed(_) { changed = t.attribute_changes(d).len() }
+    })
+    assert changed == 1
+    assert t.get_attribute(doc, "a") == Option.None
+    assert t.get_attribute(doc, "b") == Option.Some(.Str("x"))
+    check_store(doc.store)
+}
+
+test "a string embed is text, as in Yjs, and a null embed is refused where Yjs throws" {
+    let doc = Doc.new(7, 0)
+    let t = doc.text("t")?
+    doc.transact(.{}, { mut tx =>
+        t.insert_embed(mut tx, 0, .Str("ab"), no_attributes())?
+        t.insert_embed(mut tx, 0, .Str(""), no_attributes())?
+        t.apply_delta(mut tx, [y.Delta.Insert(.Embed(.Str("c")), no_attributes())])?
+    }, { _, _ => {} })?
+    assert t.to_str(doc) == "cab"
+    assert t.len(doc) == 3
+    let first = y.Delta.Insert(.Str("x"), no_attributes())
+    assert refused_delta(mut doc, t, [first, .Insert(.Embed(.Null), no_attributes())]) == "undefined"
+    assert t.len(doc) == 3
+}
+
+test "a key every JavaScript object has is absent from attributes as it is in Yjs" {
+    let doc = Doc.new(7, 0)
+    let t = doc.text("t")?
+    let updates: Vec<Vec<u8>> = []
+    changed_text(mut doc, mut updates, { mut tx => t.insert(mut tx, 0, "abcd")? })?
+    changed_text(mut doc, mut updates, { mut tx => t.format(mut tx, 0, 2, attr_of("constructor", .Number(1.0)))? })?
+    changed_text(mut doc, mut updates, { mut tx => t.insert(mut tx, 1, "X")? })?
+    step_updates(mut doc, mut updates, [1, 1, 7, 6, 196, 7, 0, 7, 1, 1, 88, 0])
+    changed_text(mut doc, mut updates, { mut tx => t.insert_with(mut tx, 3, "Y", attr_of("b", .Bool(true)))? })?
+    step_updates(mut doc, mut updates, [1, 3, 7, 7, 198, 7, 1, 7, 5, 1, 98, 4, 116, 114, 117, 101, 196, 7, 7, 7, 5, 1, 89, 198, 7, 8, 7, 5, 1, 98, 4, 110, 117, 108, 108, 0])
+    changed_text(mut doc, mut updates, { mut tx => t.format(mut tx, 0, 4, attr_of("b", .Bool(true)))? })?
+    step_updates(mut doc, mut updates, [1, 2, 7, 10, 70, 7, 4, 1, 98, 4, 116, 114, 117, 101, 198, 7, 8, 7, 9, 11, 99, 111, 110, 115, 116, 114, 117, 99, 116, 111, 114, 1, 49, 1, 7, 2, 4, 1, 7, 1])
+    assert delta_shown(t, doc)? == "[{\"insert\":\"aXbY\",\"attributes\":{\"b\":true}},{\"insert\":\"cd\"}]"
+    check_store(doc.store)
+}
+
+// Yjs throws a TypeError here, after the steps before it.
+test "a delta that deletes from an empty text does nothing there and goes on" {
+    let doc = Doc.new(7, 0)
+    let t = doc.text("t")?
+    doc.transact(.{}, { mut tx => t.apply_delta(mut tx, [.Delete(2), .Insert(.Str("a"), no_attributes())])? },
+        { _, _ => {} })?
+    assert t.to_str(doc) == "a"
+    check_store(doc.store)
+}
+
+test "a formatted text read as an array leaves out its formats" {
+    let doc = Doc.new(7, 0)
+    let t = doc.text("x")?
+    doc.transact(.{}, { mut tx => t.insert_with(mut tx, 0, "a", attr_of("b", .Bool(true)))? }, { _, _ => {} })?
+    let update = doc.encode_state_as_update([0])?
+    let peer = Doc.new(8, 0)
+    peer.apply_update(update.view_of(), .{}, { _, _ => {} })?
+    let a = peer.array("x")?
+    assert a.len(peer) == 1
+    assert a.to_vec(peer) == [y.Value.Str("a")]
+    assert a.slice(peer, 0, 1) == [y.Value.Str("a")]
+    assert a.get(peer, 0) == .Some(y.Value.Str("a"))
+    let .Some(json) = a.to_value(peer).to_json()? else { assert false }
+    assert json == "[\"a\"]"
+}
+
+test "formats a peer put in an array are an insert of nothing in its delta" {
+    let doc = Doc.new(7, 0)
+    let t = doc.text("x")?
+    doc.transact(.{}, { mut tx => t.insert(mut tx, 0, "a")? }, { _, _ => {} })?
+    let first = doc.encode_state_as_update([0])?
+    doc.transact(.{}, { mut tx => t.format(mut tx, 0, 1, attr_of("b", .Bool(true)))? }, { _, _ => {} })?
+    let second = doc.encode_state_as_update([0])?
+    let peer = Doc.new(8, 0)
+    let a = peer.array("x")?
+    peer.apply_update(first.view_of(), .{}, { _, _ => {} })?
+    let seen: Vec<u64> = []
+    peer.apply_update(second.view_of(), .{}, { d, event =>
+        if event == .BeforeObserverCalls {
+            for step in a.delta(d) {
+                match step {
+                    .Insert(run) => seen.push(100 + run.len()),
+                    .Retain(n) => seen.push(n),
+                    .Delete(_) => assert false,
+                }
+            }
+            assert a.added(d).is_empty()
+        }
+    })?
+    assert seen.view_of() == [100, 1, 100]
+}

@@ -86,6 +86,9 @@ function damaged(): Script {
   const texts = ['', 'null', '7', '[]', '{}', '{"tname":""}', '{"tname":"t","assoc":-0}', '{"item":{"client":5,"clock":9}}']
   for (const text of texts) steps.push({ op: 'readPosition', doc: 0, follow: true, text })
   const bytes = [[], [0], [1, 0], [1, 1, 116], [3, 0], [1, 1, 255, 0], [1, 1, 116, 192, 0], [2, 5, 0, 0]]
+  // Numbers above 2^53 - 1, which Yjs rounds: a client ID, a clock, a type's ID and `assoc`.
+  const over = [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x19]
+  bytes.push([0, ...over, 0, 0], [0, 5, ...over, 0], [2, ...over, 0, 0], [1, 1, 116, 0x80, ...over])
   for (const form of bytes) steps.push({ op: 'readPosition', doc: 0, follow: false, bytes: Uint8Array.from(form) })
   return steps
 }
