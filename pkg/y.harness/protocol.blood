@@ -19,6 +19,8 @@ const MAP_GET: u8 = 7 // doc:u32, map:string, key:string
 const MAP_HAS: u8 = 8 // doc:u32, map:string, key:string
 const MAP_SIZE: u8 = 9 // doc:u32, map:string
 const MAP_ENTRIES: u8 = 10 // doc:u32, map:string
+const TO_JSON: u8 = 11 // value
+const PARSE_JSON: u8 = 12 // text:string
 
 // A result is a kind and its payload.
 const NOTHING: u8 = 0
@@ -88,6 +90,10 @@ priv fn step(
     } else if op == MAP_ENTRIES {
         let doc = read_doc(mut r, docs)?
         push_value_result(mut response, map_entries_step(mut r, mut docs[doc])?)
+    } else if op == TO_JSON {
+        push_value_result(mut response, to_json_step(mut r)?)
+    } else if op == PARSE_JSON {
+        push_value_result(mut response, parse_json_step(mut r)?)
     } else {
         fail BadRequest {}
     }

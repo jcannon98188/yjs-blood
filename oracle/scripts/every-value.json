@@ -1,0 +1,52 @@
+[
+  { "op": "newDoc", "clientID": 7 },
+  {
+    "op": "transact",
+    "doc": 0,
+    "ops": [
+      { "op": "set", "map": "m", "key": "undefined", "value": { "$": "undefined" } },
+      { "op": "set", "map": "m", "key": "negative zero", "value": { "$": "number", "value": "-0" } },
+      { "op": "set", "map": "m", "key": "nan", "value": { "$": "number", "value": "NaN" } },
+      { "op": "set", "map": "m", "key": "infinity", "value": { "$": "number", "value": "Infinity" } },
+      { "op": "set", "map": "m", "key": "bigint", "value": { "$": "bigint", "value": "-9223372036854775808" } },
+      { "op": "set", "map": "m", "key": "binary", "value": { "$": "binary", "value": [0, 127, 255] } },
+      { "op": "set", "map": "m", "key": "empty binary", "value": { "$": "binary", "value": [] } },
+      {
+        "op": "set",
+        "map": "m",
+        "key": "nested",
+        "value": [
+          { "b": 1, "10": 2, "a": { "$": "undefined" }, "2": 3, "01": 4, "4294967295": 5, "4294967294": 6 },
+          [],
+          {},
+          { "$": "binary", "value": [1] },
+          { "__proto__": 1, "inner": { "constructor": 2 } }
+        ]
+      }
+    ]
+  },
+  {
+    "op": "transact",
+    "doc": 0,
+    "ops": [
+      { "op": "set", "map": "m", "key": "kept", "value": 1 },
+      { "op": "set", "map": "m", "key": "refused", "value": { "constructor": null } },
+      { "op": "set", "map": "m", "key": "lost", "value": 2 }
+    ]
+  },
+  { "op": "mapGet", "doc": 0, "map": "m", "key": "nested" },
+  { "op": "mapGet", "doc": 0, "map": "m", "key": "binary" },
+  { "op": "mapHas", "doc": 0, "map": "m", "key": "undefined" },
+  { "op": "mapEntries", "doc": 0, "map": "m" },
+  { "op": "updateV1", "doc": 0 },
+  { "op": "toJson", "value": { "b": [1e21, 1e-7, 5e-324, { "$": "undefined" }], "10": "\u0000\u001f\"\\\u2028", "1": { "$": "binary", "value": [7, 8] } } },
+  { "op": "toJson", "value": { "$": "undefined" } },
+  { "op": "toJson", "value": [{ "$": "bigint", "value": "1" }] },
+  { "op": "parseJson", "text": " {\"b\": -0, \"1\": [1E+2, 0.00, 1e999], \"__proto__\": null, \"b\": \"\\ud83d\\ude00\\/\"} " },
+  { "op": "parseJson", "text": "[1,]" },
+  { "op": "transact", "doc": 0, "ops": [{ "op": "clear", "map": "m" }] },
+  { "op": "transact", "doc": 0, "ops": [{ "op": "clear", "map": "m" }] },
+  { "op": "mapSize", "doc": 0, "map": "m" },
+  { "op": "stateVector", "doc": 0 },
+  { "op": "updateV1", "doc": 0 }
+]

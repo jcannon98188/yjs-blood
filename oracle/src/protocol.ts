@@ -14,8 +14,10 @@ const OP = {
   mapHas: 8,
   mapSize: 9,
   mapEntries: 10,
+  toJson: 11,
+  parseJson: 12,
 } as const
-const OPERATION = { set: 1, delete: 2, transact: 3, fail: 4 } as const
+const OPERATION = { set: 1, delete: 2, transact: 3, fail: 4, clear: 5 } as const
 const KIND = { nothing: 0, bytes: 1, value: 2 } as const
 const TAG = {
   undefined: 0,
@@ -105,6 +107,9 @@ class Writer {
           this.string(operation.map)
           this.string(operation.key)
           break
+        case 'clear':
+          this.string(operation.map)
+          break
         case 'transact':
           this.operations(operation.ops)
           break
@@ -125,9 +130,13 @@ class Writer {
         this.u32(step.doc)
         break
       case 'echo':
+      case 'toJson':
         this.value(step.value)
         break
       case 'trap':
+        break
+      case 'parseJson':
+        this.string(step.text)
         break
       case 'transact':
         this.u32(step.doc)

@@ -1,0 +1,479 @@
+// `Value` as JSON text, with the results of ECMA-262's `JSON.stringify` and `JSON.parse`. Number
+// digits come from `std`'s shortest round-trip formatting, which the oracle checks against Node's.
+namespace y
+
+@derive(Copy)
+pub enum JsonError {
+    /// The text is not JSON.
+    Syntax
+    /// JSON has no bigint.
+    Bigint
+    /// Arrays and objects nest more than 512 deep.
+    TooDeep
+}
+
+/// The text `JSON.stringify` answers: `.None` for undefined, where it answers none.
+pub fn Value.to_json(value: y.Value) -> Option<str> fails { y.JsonError } {
+    if value is .Undefined {
+        return .None
+    }
+    let out = std.bytes.Bytes.new()
+    write_json(mut out, value, MAX_DEPTH)?
+    let text = try out.to_str()
+    let .Ok(text) = move text else { assert false }
+    .Some(text)
+}
+
+/// Writes `value`, in which arrays and objects may nest `left` deep.
+priv fn write_json(mut out: std.bytes.Bytes, value: y.Value, left: u64) fails { y.JsonError } {
+    match value {
+        // Only reached inside an array: an object leaves the property out.
+        .Undefined => out.push_str("null"),
+        .Null => out.push_str("null"),
+        .Bool(b) => out.push_str(if b { "true" } else { "false" }),
+        .Number(x) => write_number(mut out, x),
+        .Bigint(_) => fail .Bigint,
+        .Str(s) => write_string(mut out, s),
+        // As `JSON.stringify` writes a `Uint8Array`: an object of its indices.
+        .Binary(bytes) => {
+            out.push_str("{")
+            for i in 0..bytes.len() {
+                if i > 0 {
+                    out.push_str(",")
+                }
+                out.push_str("\"")
+                out.push_u64(i)
+                out.push_str("\":")
+                out.push_u64(bytes[i].to_u64())
+            }
+            out.push_str("}")
+        }
+        .Array(items) => {
+            if left == 0 {
+                fail .TooDeep
+            }
+            out.push_str("[")
+            for i in 0..items.len() {
+                if i > 0 {
+                    out.push_str(",")
+                }
+                write_json(mut out, items[i], left - 1)?
+            }
+            out.push_str("]")
+        }
+        .Object(o) => {
+            if left == 0 {
+                fail .TooDeep
+            }
+            out.push_str("{")
+            let first = true
+            for position in property_order(o) {
+                let field = field_at(o, position)
+                if field.value is .Undefined {
+                    continue
+                }
+                if !first {
+                    out.push_str(",")
+                }
+                first = false
+                write_string(mut out, field.key)
+                out.push_str(":")
+                write_json(mut out, field.value, left - 1)?
+            }
+            out.push_str("}")
+        }
+    }
+}
+
+priv fn write_string(mut out: std.bytes.Bytes, s: str) {
+    out.push_str("\"")
+    for i in 0..s.len() {
+        let byte = s.byte(i)
+        if byte == '"' {
+            out.push_str("\\\"")
+        } else if byte == '\\' {
+            out.push_str("\\\\")
+        } else if byte >= 0x20 {
+            out.push_byte(byte)
+        } else if byte == 8 {
+            out.push_str("\\b")
+        } else if byte == 9 {
+            out.push_str("\\t")
+        } else if byte == 10 {
+            out.push_str("\\n")
+        } else if byte == 12 {
+            out.push_str("\\f")
+        } else if byte == 13 {
+            out.push_str("\\r")
+        } else {
+            out.push_str(if byte < 0x10 { "\\u000" } else { "\\u001" })
+            out.push_byte(hex_digit(byte & 0xf))
+        }
+    }
+    out.push_str("\"")
+}
+
+priv fn hex_digit(n: u8) -> u8 {
+    if n < 10 { '0' + n } else { 'a' + (n - 10) }
+}
+
+/// ECMA-262's `Number::toString`, or `null` for a number that is not finite.
+priv fn write_number(mut out: std.bytes.Bytes, x: f64) {
+    if !std.f64.is_finite(x) {
+        out.push_str("null")
+        return
+    }
+    if x == 0.0 {
+        out.push_str("0")
+        return
+    }
+    // The significant digits and, counted from the first of them, where the point goes.
+    let shortest = "${x.abs()}"
+    let digits: Vec<u8> = []
+    let before_point: i64 = 0
+    let seen_point = false
+    let exponent: i64 = 0
+    loop (i: u64 = 0) {
+        if i == shortest.len() {
+            break
+        }
+        let c = shortest.byte(i)
+        if c == 'e' {
+            let text: view str = shortest[(i + 1)..shortest.len()]
+            let parsed: Option<i64> = try std.num.parse_i64(text)
+            let .Some(parsed) = move parsed else { assert false }
+            exponent = parsed
+            break
+        }
+        if c == '.' {
+            seen_point = true
+        } else {
+            // A leading zero moves the point back and is not a digit.
+            if digits.is_empty() && c == '0' {
+                if seen_point {
+                    before_point -= 1
+                }
+            } else {
+                digits.push(c)
+                if !seen_point {
+                    before_point += 1
+                }
+            }
+        }
+        continue(i + 1)
+    }
+    while digits[digits.len() - 1] == '0' {
+        digits.truncate(digits.len() - 1)
+    }
+    if x < 0.0 {
+        out.push_str("-")
+    }
+    let count = digits.len().to_i64()
+    let point = before_point + exponent
+    if count <= point && point <= 21 {
+        out.push_bytes(digits.view_of())
+        for _ in count..point {
+            out.push_str("0")
+        }
+    } else if 0 < point && point <= 21 {
+        out.push_bytes(digits.view_of()[0..point.to_u64()])
+        out.push_str(".")
+        out.push_bytes(digits.view_of()[point.to_u64()..digits.len()])
+    } else if -6 < point && point <= 0 {
+        out.push_str("0.")
+        for _ in point..0 {
+            out.push_str("0")
+        }
+        out.push_bytes(digits.view_of())
+    } else {
+        out.push_byte(digits[0])
+        if count > 1 {
+            out.push_str(".")
+            out.push_bytes(digits.view_of()[1..digits.len()])
+        }
+        out.push_str(if point > 0 { "e+" } else { "e-" })
+        out.push_i64((point - 1).abs())
+    }
+}
+
+/// An array or object that is being read.
+enum Open {
+    Items(Vec<y.Value>)
+    /// The key is of the value being read.
+    Properties { object: y.Object, key: str }
+}
+
+/// The value `JSON.parse` answers for `text`, except that a lone surrogate becomes U+FFFD and
+/// nesting deeper than 512 fails. It does not recurse.
+pub fn Value.from_json(text: str) -> y.Value fails { y.JsonError } {
+    let p = Parser { text: text.clone(), at: 0 }
+    let open: Vec<Open> = []
+    let result: y.Value = loop {
+        // Read one value, or open an array or object and go on to its first.
+        p.skip_space()
+        let value: y.Value = if p.take('[') {
+            if open.len() == MAX_DEPTH {
+                fail .TooDeep
+            }
+            p.skip_space()
+            if !p.take(']') {
+                open.push(.Items([]))
+                continue
+            }
+            .Array([])
+        } else if p.take('{') {
+            if open.len() == MAX_DEPTH {
+                fail .TooDeep
+            }
+            p.skip_space()
+            if !p.take('}') {
+                let key = p.key()?
+                open.push(.Properties { object: y.Object.new(), key })
+                continue
+            }
+            .Object(y.Object.new())
+        } else {
+            p.scalar()?
+        }
+        // Put it where it belongs, closing whatever ends after it.
+        let done: Option<y.Value> = loop (value: y.Value = value) {
+            let .Ok(frame) = try open.pop() else { break .Some(value) }
+            p.skip_space()
+            match move frame {
+                .Items(items) => {
+                    items.push(value)
+                    if p.take(',') {
+                        open.push(.Items(items))
+                        break .None
+                    }
+                    p.expect(']')?
+                    continue(y.Value.Array(items))
+                }
+                .Properties { object, key } => {
+                    object.set(key, value)
+                    if p.take(',') {
+                        p.skip_space()
+                        let next = p.key()?
+                        open.push(.Properties { object, key: next })
+                        break .None
+                    }
+                    p.expect('}')?
+                    continue(y.Value.Object(object))
+                }
+            }
+        }
+        if done is .Some(finished) {
+            break finished.clone()
+        }
+    }
+    p.skip_space()
+    if p.at != p.text.len() {
+        fail .Syntax
+    }
+    result
+}
+
+struct Parser {
+    text: str
+    at: u64
+}
+
+/// The next byte, or 0 at the end, which no token starts with.
+priv fn Parser.peek(p: Parser) -> u8 {
+    if p.at < p.text.len() { p.text.byte(p.at) } else { 0 }
+}
+
+priv fn Parser.take(mut p: Parser, byte: u8) -> bool {
+    let found = p.peek() == byte
+    if found {
+        p.at += 1
+    }
+    found
+}
+
+priv fn Parser.expect(mut p: Parser, byte: u8) fails { y.JsonError } {
+    if !p.take(byte) {
+        fail .Syntax
+    }
+}
+
+priv fn Parser.skip_space(mut p: Parser) {
+    loop {
+        let c = p.peek()
+        if c != ' ' && c != '\t' && c != '\n' && c != '\r' {
+            break
+        }
+        p.at += 1
+    }
+}
+
+/// A property name and the colon after it.
+priv fn Parser.key(mut p: Parser) -> str fails { y.JsonError } {
+    p.expect('"')?
+    let key = p.string_rest()?
+    p.skip_space()
+    p.expect(':')?
+    key
+}
+
+/// A string, number, `true`, `false` or `null`.
+priv fn Parser.scalar(mut p: Parser) -> y.Value fails { y.JsonError } {
+    if p.take('"') {
+        return .Str(p.string_rest()?)
+    }
+    if p.take('t') {
+        p.expect('r')?
+        p.expect('u')?
+        p.expect('e')?
+        return .Bool(true)
+    }
+    if p.take('f') {
+        p.expect('a')?
+        p.expect('l')?
+        p.expect('s')?
+        p.expect('e')?
+        return .Bool(false)
+    }
+    if p.take('n') {
+        p.expect('u')?
+        p.expect('l')?
+        p.expect('l')?
+        return .Null
+    }
+    .Number(p.number()?)
+}
+
+priv fn Parser.number(mut p: Parser) -> f64 fails { y.JsonError } {
+    let start = p.at
+    p.take('-')
+    if !p.take('0') {
+        p.digits()?
+    }
+    if p.take('.') {
+        p.digits()?
+    }
+    if p.take('e') || p.take('E') {
+        if !p.take('+') {
+            p.take('-')
+        }
+        p.digits()?
+    }
+    let text: view str = p.text[start..p.at]
+    let parsed = try std.num.parse_f64(text)
+    let .Ok(number) = move parsed else { fail .Syntax }
+    number
+}
+
+/// One digit or more.
+priv fn Parser.digits(mut p: Parser) fails { y.JsonError } {
+    let start = p.at
+    while p.peek() >= '0' && p.peek() <= '9' {
+        p.at += 1
+    }
+    if p.at == start {
+        fail .Syntax
+    }
+}
+
+/// The rest of a string, after its opening quote.
+priv fn Parser.string_rest(mut p: Parser) -> str fails { y.JsonError } {
+    let out = std.bytes.Bytes.new()
+    loop {
+        if p.at == p.text.len() {
+            fail .Syntax
+        }
+        let c = p.peek()
+        p.at += 1
+        if c == '"' {
+            break
+        }
+        if c < 0x20 {
+            fail .Syntax
+        }
+        if c != '\\' {
+            out.push_byte(c)
+            continue
+        }
+        let escape = p.peek()
+        p.at += 1
+        if escape == '"' || escape == '\\' || escape == '/' {
+            out.push_byte(escape)
+        } else if escape == 'b' {
+            out.push_byte(8)
+        } else if escape == 't' {
+            out.push_byte(9)
+        } else if escape == 'n' {
+            out.push_byte(10)
+        } else if escape == 'f' {
+            out.push_byte(12)
+        } else if escape == 'r' {
+            out.push_byte(13)
+        } else if escape == 'u' {
+            push_utf8(mut out, p.escaped_scalar()?)
+        } else {
+            fail .Syntax
+        }
+    }
+    // The text is UTF-8 and every escape adds whole characters.
+    let text = try out.to_str()
+    let .Ok(text) = move text else { assert false }
+    text
+}
+
+/// The code point of a `\u` escape, after the `u`. A high surrogate takes the low one escaped after
+/// it; a surrogate with no partner is U+FFFD.
+priv fn Parser.escaped_scalar(mut p: Parser) -> u32 fails { y.JsonError } {
+    let unit = p.hex4()?
+    if unit < 0xd800 || unit > 0xdfff {
+        return unit
+    }
+    if unit < 0xdc00 {
+        let after = p.at
+        if p.take('\\') && p.take('u') {
+            let low = p.hex4()?
+            if low >= 0xdc00 && low <= 0xdfff {
+                return 0x10000 + ((unit - 0xd800) << 10) + (low - 0xdc00)
+            }
+        }
+        // What follows is read on its own.
+        p.at = after
+    }
+    0xfffd
+}
+
+priv fn Parser.hex4(mut p: Parser) -> u32 fails { y.JsonError } {
+    let unit: u32 = 0
+    for _ in 0..4 {
+        let c = p.peek()
+        p.at += 1
+        let digit = if c >= '0' && c <= '9' {
+            c - '0'
+        } else if c >= 'a' && c <= 'f' {
+            c - 'a' + 10
+        } else if c >= 'A' && c <= 'F' {
+            c - 'A' + 10
+        } else {
+            fail .Syntax
+        }
+        unit = unit * 16 + digit.to_u32()
+    }
+    unit
+}
+
+priv fn push_utf8(mut out: std.bytes.Bytes, c: u32) {
+    if c < 0x80 {
+        out.push_byte(c.to_u8())
+    } else if c < 0x800 {
+        out.push_byte((0xc0 | (c >> 6)).to_u8())
+        out.push_byte((0x80 | (c & 0x3f)).to_u8())
+    } else if c < 0x10000 {
+        out.push_byte((0xe0 | (c >> 12)).to_u8())
+        out.push_byte((0x80 | ((c >> 6) & 0x3f)).to_u8())
+        out.push_byte((0x80 | (c & 0x3f)).to_u8())
+    } else {
+        out.push_byte((0xf0 | (c >> 18)).to_u8())
+        out.push_byte((0x80 | ((c >> 12) & 0x3f)).to_u8())
+        out.push_byte((0x80 | ((c >> 6) & 0x3f)).to_u8())
+        out.push_byte((0x80 | (c & 0x3f)).to_u8())
+    }
+}

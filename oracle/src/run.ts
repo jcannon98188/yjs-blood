@@ -9,13 +9,14 @@ import { fileURLToPath } from 'node:url'
 import { compare } from './compare.ts'
 import { generate } from './generate.ts'
 import { buildPort, TARGETS } from './port.ts'
+import { formatScript, parseScript } from './saved.ts'
 import type { Result, Script } from './script.ts'
 import { runOnYjs } from './yjs.ts'
 
 const saved = fileURLToPath(new URL('../scripts/', import.meta.url))
 const named = process.argv.slice(2)
 const files = named.length > 0 ? named : readdirSync(saved).sort().map((file) => join(saved, file))
-const scripts: Script[] = files.map((file) => JSON.parse(readFileSync(file, 'utf8')))
+const scripts: Script[] = files.map((file) => parseScript(readFileSync(file, 'utf8')))
 // A generated script is reported only if it differs, and then in full, so that it can be saved.
 const generated = named.length > 0 ? [] : await generate({ seed: 20261229, count: 200 })
 const all = [...scripts, ...generated]
@@ -43,7 +44,7 @@ for (const target of TARGETS) {
       console.log(`${basename(files[i], '.json')} on ${target}: ${report.matches ? 'match' : 'DIFFER'}`)
       for (const line of report.lines) console.log(`  ${line}`)
     } else if (!report.matches && generatedDiffering++ === 0) {
-      console.log(`generated script ${i - scripts.length} on ${target}: DIFFER\n  ${JSON.stringify(script)}`)
+      console.log(`generated script ${i - scripts.length} on ${target}: DIFFER\n  ${formatScript(script)}`)
       for (const line of report.lines.filter((line) => line.startsWith('DIFFER'))) console.log(`  ${line}`)
     }
   })

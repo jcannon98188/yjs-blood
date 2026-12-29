@@ -31,6 +31,22 @@ pub fn Encoder.write_var_string(mut e: Encoder, s: str) {
     e.bytes.push_str(s)
 }
 
+/// The length, then the bytes.
+pub fn Encoder.write_var_bytes(mut e: Encoder, bytes: [u8]) {
+    e.write_var_uint(bytes.len())
+    for byte in bytes {
+        e.bytes.push(byte)
+    }
+}
+
+/// Big-endian, two's complement.
+pub fn Encoder.write_i64(mut e: Encoder, n: i64) {
+    let bits = n.to_u64()
+    for i in 0..8 {
+        e.bytes.push((bits >> (56 - 8 * i)).to_u8())
+    }
+}
+
 /// A signed integer as its sign and magnitude, so that -0 stays apart from 0: six bits and the sign
 /// in the first byte, then seven bits a byte.
 pub fn Encoder.write_var_int(mut e: Encoder, negative: bool, magnitude: u64) {

@@ -13,6 +13,8 @@ struct Id {
 enum Content {
     /// One value a unit.
     Any(Vec<y.Value>)
+    /// One byte string, one unit.
+    Binary(Vec<u8>)
     /// The length is the item's.
     Deleted
 }

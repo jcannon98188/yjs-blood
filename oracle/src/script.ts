@@ -12,12 +12,11 @@ export type Value =
   | Value[]
   | { [key: string]: Value }
 
-export type Scalar = null | boolean | number | string
-
 /** What a transaction's body does. `map` is the name of a root map. */
 export type Operation =
-  | { op: 'set'; map: string; key: string; value: Scalar }
+  | { op: 'set'; map: string; key: string; value: Value }
   | { op: 'delete'; map: string; key: string }
+  | { op: 'clear'; map: string }
   /** A transaction inside this one. */
   | { op: 'transact'; ops: Operation[] }
   /** The body fails here. */
@@ -29,6 +28,10 @@ export type Step =
   | { op: 'stateVector'; doc: number }
   | { op: 'updateV1'; doc: number }
   | { op: 'echo'; value: Value }
+  /** Answers `JSON.stringify` of the value, or false if it cannot be written. */
+  | { op: 'toJson'; value: Value }
+  /** Answers `JSON.parse` of the text and its `JSON.stringify`, or false if it was refused. */
+  | { op: 'parseJson'; text: string }
   /** Answers the updates the document reported. */
   | { op: 'transact'; doc: number; ops: Operation[] }
   | { op: 'mapGet'; doc: number; map: string; key: string }

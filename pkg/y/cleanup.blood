@@ -91,6 +91,7 @@ priv fn mergeable(store: Store, left_key: std.SlotMap.Key<Item>, right_key: std.
     let right = item(store, right_key)
     let same_kind = match left.content {
         .Any(_) => right.content is .Any(_),
+        .Binary(_) => false,
         .Deleted => right.content is .Deleted,
     }
     same_kind
@@ -123,6 +124,8 @@ priv fn merge(mut store: Store, left: std.SlotMap.Key<Item>, right: std.SlotMap.
             values.append_move(tail)
             items[at].content = .Any(move values)
         }
+        // Refused by `mergeable`.
+        .Binary(_) => assert false,
         .Deleted => {}
     }
     if after is .Some(r) {

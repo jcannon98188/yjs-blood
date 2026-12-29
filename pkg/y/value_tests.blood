@@ -1,0 +1,172 @@
+namespace y
+
+// Expected bytes come from Yjs 13.6.33 with `doc.clientID = 7`, on the map `doc.getMap('m')`.
+
+priv fn set_all(mut doc: y.Doc, entries: Vec<y.Field>) -> Vec<u8> fails { y.ValueError } {
+    let m = doc.map("m")
+    let updates: Vec<Vec<u8>> = []
+    doc.transact(.{}, { mut tx =>
+        for entry in entries {
+            m.set(mut tx, entry.key, entry.value.clone())?
+        }
+    }, { mut d, event =>
+        if event == .Update { updates.push(d.update_v1()) }
+    })?
+    assert updates.len() == 1
+    updates[0].clone()
+}
+
+priv fn object(fields: Vec<y.Field>) -> y.Value {
+    let o = y.Object.new()
+    for field in fields {
+        o.set(field.key, field.value.clone())
+    }
+    .Object(o)
+}
+
+priv fn field(key: str, move value: y.Value) -> y.Field {
+    y.Field { key: key.clone(), value }
+}
+
+/// `value` inside `depth` arrays.
+priv fn nested(depth: u64, move value: y.Value) -> y.Value {
+    loop (v: y.Value = value, i: u64 = 0) {
+        if i == depth {
+            break v
+        }
+        continue(y.Value.Array([v]), i + 1)
+    }
+}
+
+test "undefined, bigint, arrays and objects are written as lib0's writeAny writes them" {
+    let doc = Doc.new(7, 0)
+    let update = set_all(mut doc, [
+        field("u", .Undefined),
+        field("i", .Bigint(-2)),
+        field("a", .Array([.Undefined, .Null, .Number(1.0), .Str("x"), .Binary([9]), .Array([])])),
+        field("o", object([
+            field("b", .Number(1.0)),
+            field("10", .Bool(true)),
+            field("2", .Bool(false)),
+            field("01", .Null),
+            field("4294967294", .Number(1.0)),
+            field("4294967295", .Number(2.0)),
+            field("a", object([])),
+        ])),
+    ])?
+    assert update.view_of() == [
+        1, 4, 7, 0, 40, 1, 1, 109, 1, 117, 1, 127, 40, 1, 1, 109, 1, 105, 1, 122, 255, 255, 255,
+        255, 255, 255, 255, 254, 40, 1, 1, 109, 1, 97, 1, 117, 6, 127, 126, 125, 1, 119, 1, 120,
+        116, 1, 9, 117, 0, 40, 1, 1, 109, 1, 111, 1, 118, 7, 1, 50, 121, 2, 49, 48, 120, 10, 52,
+        50, 57, 52, 57, 54, 55, 50, 57, 52, 125, 1, 1, 98, 125, 1, 2, 48, 49, 126, 10, 52, 50, 57,
+        52, 57, 54, 55, 50, 57, 53, 125, 2, 1, 97, 118, 0, 0,
+    ]
+}
+
+test "a binary entry is its own kind of content, which never merges" {
+    let doc = Doc.new(7, 0)
+    let m = doc.map("m")
+    let updates: Vec<Vec<u8>> = []
+    let writes: Vec<y.Value> = [.Binary([0, 255]), .Binary([1])]
+    for value in writes {
+        doc.transact(.{}, { mut tx => m.set(mut tx, "b", value.clone())? }, { mut d, event =>
+            if event == .Update { updates.push(d.update_v1()) }
+        })?
+    }
+    assert updates[0].view_of() == [1, 1, 7, 0, 35, 1, 1, 109, 1, 98, 2, 0, 255, 0]
+    assert updates[1].view_of() == [1, 1, 7, 1, 163, 7, 0, 1, 1, 1, 7, 1, 0, 1]
+    assert m.get(doc, "b") == Option.Some(Value.Binary([1]))
+    doc.transact(.{}, { mut tx => m.delete(mut tx, "b") }, { mut d, event =>
+        if event == .Update { updates.push(d.update_v1()) }
+    })
+    assert updates[2].view_of() == [0, 1, 7, 1, 1, 1]
+    let full = doc.encode_state_as_update()
+    assert full.view_of() == [1, 1, 7, 0, 33, 1, 1, 109, 1, 98, 2, 1, 7, 1, 0, 2]
+}
+
+test "an object lists its index keys in numeric order, then the rest as they were set" {
+    let o = y.Object.new()
+    for key in ["b", "10", "a", "2", "0", "00"] {
+        o.set(key, .Null)
+    }
+    o.set("b", .Bool(true))
+    let keys = o.keys()
+    assert keys == ["0", "2", "10", "b", "a", "00"]
+    assert o.len() == 6
+    assert o.get("b") == Option.Some(Value.Bool(true))
+    assert o.get("2") == Option.Some(Value.Null)
+    assert o.get("missing") == Option.None
+}
+
+test "equality is deep, and takes no account of the order keys were set in" {
+    let ab = object([field("a", .Number(1.0)), field("b", .Array([.Null]))])
+    let ba = object([field("b", .Array([.Null])), field("a", .Number(1.0))])
+    assert ab == ba
+    assert ab != object([field("a", .Number(1.0))])
+    assert ab != object([field("a", .Number(1.0)), field("b", .Array([]))])
+    assert ab != object([field("a", .Number(1.0)), field("c", .Array([.Null]))])
+}
+
+test "a new NaN is the one JavaScript makes, and a large integer fails" {
+    let zero = 0.0
+    assert y.Value.number(zero / zero).number_bits() == Option.Some(0x7ff8_0000_0000_0000)
+    assert y.Value.from_u64(9007199254740992)? == .Number(9007199254740992.0)
+    assert y.Value.from_i64(-9007199254740992)? == .Number(-9007199254740992.0)
+    let above = try y.Value.from_u64(9007199254740993)
+    assert above.is_err()
+    let below = try y.Value.from_i64(-9007199254740993)
+    assert below.is_err()
+}
+
+test "nesting up to 512 is written, and beyond that setting fails with an ordinary error" {
+    let doc = Doc.new(7, 0)
+    let at_limit = set_all(mut doc, [field("k", nested(512, .Null))])?
+    assert at_limit.len() > 1024
+    let m = doc.map("m")
+    let updates: u64 = 0
+    let in_objects = object([field("k", nested(512, .Null))])
+    let deep: Vec<y.Value> = [nested(513, .Null), in_objects, nested(100000, .Null)]
+    for value in deep {
+        let refused = try doc.transact(.{}, { mut tx => m.set(mut tx, "d", value.clone())? }, { _, _ =>
+            updates += 1
+        })
+        assert refused.is_err()
+    }
+    assert updates == 0 && !m.has(doc, "d")
+}
+
+test "an object with a constructor key cannot be an entry, as Yjs throws, but can be inside one" {
+    let doc = Doc.new(7, 0)
+    let m = doc.map("m")
+    let refused = try set_all(mut doc, [field("k", object([field("constructor", .Undefined)]))])
+    assert refused.is_err() && !m.has(doc, "k")
+    let _update = set_all(mut doc, [field("k", .Array([object([field("constructor", .Null)])]))])?
+}
+
+test "clear deletes every entry in one update" {
+    let doc = Doc.new(7, 0)
+    let m = doc.map("m")
+    let updates: Vec<Vec<u8>> = []
+    doc.transact(.{}, { mut tx =>
+        m.set(mut tx, "a", .Number(1.0))?
+        m.set(mut tx, "b", .Number(2.0))?
+        m.set(mut tx, "c", .Number(3.0))?
+        m.delete(mut tx, "b")
+    }, { mut d, event =>
+        if event == .Update { updates.push(d.update_v1()) }
+    })?
+    for _ in 0..2 {
+        doc.transact(.{}, { mut tx => m.clear(mut tx) }, { mut d, event =>
+            if event == .Update { updates.push(d.update_v1()) }
+        })
+    }
+    // The second clear finds nothing and says nothing.
+    assert updates.len() == 2
+    assert updates[1].view_of() == [0, 1, 7, 2, 0, 1, 2, 1]
+    assert m.size(doc) == 0
+    let full = doc.encode_state_as_update()
+    assert full.view_of() == [
+        1, 3, 7, 0, 33, 1, 1, 109, 1, 97, 1, 33, 1, 1, 109, 1, 98, 1, 33, 1, 1, 109, 1, 99, 1, 1,
+        7, 1, 0, 3,
+    ]
+}

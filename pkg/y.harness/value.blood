@@ -30,7 +30,16 @@ pub struct Entry {
     pub value: Wire
 }
 
+/// How far arrays and objects may nest in a request: a little past what a document holds, so that
+/// a script can reach that limit, and no further, because reading recurses.
+const MAX_VALUE_DEPTH: u64 = 520
+
 priv fn read_value(mut r: std.bytes.Reader) -> Wire fails { BadRequest } {
+    read_nested(mut r, MAX_VALUE_DEPTH)?
+}
+
+/// Reads a value in which arrays and objects may nest `left` deep.
+priv fn read_nested(mut r: std.bytes.Reader, left: u64) -> Wire fails { BadRequest } {
     let tag = read_u8(mut r)?
     if tag == UNDEFINED {
         .Undefined
@@ -53,18 +62,24 @@ priv fn read_value(mut r: std.bytes.Reader) -> Wire fails { BadRequest } {
         }
         .Binary(binary)
     } else if tag == ARRAY {
+        if left == 0 {
+            fail BadRequest {}
+        }
         let count = read_u32(mut r)?
         let items: Vec<Wire> = []
         for _ in 0..count {
-            items.push(read_value(mut r)?)
+            items.push(read_nested(mut r, left - 1)?)
         }
         .Array(items)
     } else if tag == OBJECT {
+        if left == 0 {
+            fail BadRequest {}
+        }
         let count = read_u32(mut r)?
         let entries: Vec<Entry> = []
         for _ in 0..count {
             let key = read_units(mut r)?
-            let value = read_value(mut r)?
+            let value = read_nested(mut r, left - 1)?
             entries.push(Entry { key, value })
         }
         .Object(entries)

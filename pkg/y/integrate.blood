@@ -67,6 +67,7 @@ priv fn delete_item(mut store: Store, mut deleted: Vec<Range>, key: std.SlotMap.
 priv fn content_len(content: Content) -> u64 {
     match content {
         .Any(values) => values.len(),
+        .Binary(_) => 1,
         .Deleted => assert false,
     }
 }

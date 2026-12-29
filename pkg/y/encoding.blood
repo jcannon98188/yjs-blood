@@ -5,6 +5,7 @@ namespace y
 
 // The content's kind, in the low five bits of an item's info byte.
 const DELETED_REF: u8 = 1
+const BINARY_REF: u8 = 3
 const ANY_REF: u8 = 8
 // The rest of the info byte.
 const HAS_ORIGIN: u8 = 0x80
@@ -51,15 +52,44 @@ priv fn UpdateEncoder.write_len(mut e: UpdateEncoder, len: u64) {
     e.rest.write_var_uint(len)
 }
 
+priv fn UpdateEncoder.write_binary(mut e: UpdateEncoder, bytes: Vec<u8>) {
+    e.rest.write_var_bytes(bytes.view_of())
+}
+
 /// lib0's `writeAny`: a tag, then the value.
 priv fn UpdateEncoder.write_any(mut e: UpdateEncoder, value: y.Value) {
     match value {
+        .Undefined => e.rest.write_u8(127),
         .Null => e.rest.write_u8(126),
         .Bool(b) => e.rest.write_u8(if b { 120 } else { 121 }),
         .Number(x) => e.write_any_number(x),
+        .Bigint(n) => {
+            e.rest.write_u8(122)
+            e.rest.write_i64(n)
+        }
         .Str(s) => {
             e.rest.write_u8(119)
             e.rest.write_var_string(s)
+        }
+        .Binary(bytes) => {
+            e.rest.write_u8(116)
+            e.rest.write_var_bytes(bytes.view_of())
+        }
+        .Array(items) => {
+            e.rest.write_u8(117)
+            e.rest.write_var_uint(items.len())
+            for item in items {
+                e.write_any(item)
+            }
+        }
+        .Object(o) => {
+            e.rest.write_u8(118)
+            e.rest.write_var_uint(o.len())
+            for position in property_order(o) {
+                let field = field_at(o, position)
+                e.rest.write_var_string(field.key)
+                e.write_any(field.value)
+            }
         }
     }
 }
@@ -89,6 +119,7 @@ priv fn write_item(mut e: UpdateEncoder, store: Store, key: std.SlotMap.Key<Item
     }
     let kind = match it.content {
         .Any(_) => ANY_REF,
+        .Binary(_) => BINARY_REF,
         .Deleted => DELETED_REF,
     }
     let info = kind
@@ -116,6 +147,8 @@ priv fn write_item(mut e: UpdateEncoder, store: Store, key: std.SlotMap.Key<Item
                 e.write_any(values[i])
             }
         }
+        // One unit, so there is never an offset into it.
+        .Binary(bytes) => e.write_binary(bytes),
         .Deleted => e.write_len(it.len - offset),
     }
 }
