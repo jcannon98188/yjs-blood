@@ -15,6 +15,8 @@ pub struct Origin {
 pub enum Event {
     /// The transaction changed the document: `doc.update_v1()` holds the change.
     Update
+    /// The same change in the v2 format, told after `Update`: `doc.update_v2()` holds it.
+    UpdateV2
 }
 
 /// The open transaction. Only `transact` makes one, so a write cannot happen outside it.
@@ -55,6 +57,8 @@ struct Pending {
     deleted: Vec<Range>
     /// The right halves of what was split.
     split: Vec<Id>
+    /// Whether it wrote here, rather than applying a peer's update.
+    local: bool
 }
 
 /// Runs `body` as one transaction and tells `observe` what it did. A body that fails keeps its
@@ -83,7 +87,7 @@ pub fn Doc.transact_filtered(
     observe: (mut y.Doc, y.Event) -> (),
 ) fails E {
     let tx = y.Txn { doc: std.mem.replace(mut doc, y.Doc.new(0, 0)) }
-    begin(mut tx.doc, origin)
+    begin(mut tx.doc, origin, true)
     defer finish(mut doc, mut tx, gc_filter, observe)
     body(mut tx)?
 }
@@ -110,18 +114,61 @@ pub fn Doc.apply_update_filtered(
     gc_filter: (y.ItemInfo) -> bool,
     observe: (mut y.Doc, y.Event) -> (),
 ) fails { y.Malformed } {
-    let tx = y.Txn { doc: std.mem.replace(mut doc, y.Doc.new(0, 0)) }
-    begin(mut tx.doc, origin)
-    defer finish(mut doc, mut tx, gc_filter, observe)
-    apply(mut tx.doc, update)?
+    apply_in_transaction(mut doc, update, false, origin, gc_filter, observe)?
 }
 
-priv fn begin(mut doc: y.Doc, origin: y.Origin) {
+/// `apply_update` of a v2 update.
+pub fn Doc.apply_update_v2(
+    mut doc: y.Doc,
+    update: [u8],
+    origin: y.Origin,
+    observe: (mut y.Doc, y.Event) -> (),
+) fails { y.Malformed } {
+    apply_in_transaction(mut doc, update, true, origin, { _ => true }, observe)?
+}
+
+/// `apply_update_v2` with a `gc_filter`.
+pub fn Doc.apply_update_v2_filtered(
+    mut doc: y.Doc,
+    update: [u8],
+    origin: y.Origin,
+    gc_filter: (y.ItemInfo) -> bool,
+    observe: (mut y.Doc, y.Event) -> (),
+) fails { y.Malformed } {
+    apply_in_transaction(mut doc, update, true, origin, gc_filter, observe)?
+}
+
+priv fn apply_in_transaction(
+    mut doc: y.Doc,
+    update: [u8],
+    v2: bool,
+    origin: y.Origin,
+    gc_filter: (y.ItemInfo) -> bool,
+    observe: (mut y.Doc, y.Event) -> (),
+) fails { y.Malformed } {
+    let tx = y.Txn { doc: std.mem.replace(mut doc, y.Doc.new(0, 0)) }
+    begin(mut tx.doc, origin, false)
+    defer finish(mut doc, mut tx, gc_filter, observe)
+    apply(mut tx.doc, update, v2)?
+}
+
+/// What a reported transaction's v2 update is written from. It is written only if it is asked for,
+/// or before the next transaction changes the store.
+struct Reported {
+    before: Vec<u64>
+    deleted: Vec<Range>
+}
+
+priv fn begin(mut doc: y.Doc, origin: y.Origin, local: bool) {
+    // The observer of a v2 update writes: what it reads stays what was reported.
+    if std.mem.replace(mut doc.reported, .None) is .Some(reported) {
+        doc.update_v2 = encode_transaction(doc.store, reported.before, reported.deleted, true)
+    }
     let before: Vec<u64> = []
     for client in 0..doc.store.clients.len() {
         before.push(client_state(doc.store, client))
     }
-    doc.current = Pending { origin: origin.clone(), before, deleted: [], split: [] }
+    doc.current = Pending { origin: origin.clone(), before, deleted: [], split: [], local }
 }
 
 priv fn finish(
@@ -139,7 +186,7 @@ priv fn finish(
 }
 
 priv fn empty_pending() -> Pending {
-    Pending { origin: .{}, before: [], deleted: [], split: [] }
+    Pending { origin: .{}, before: [], deleted: [], split: [], local: true }
 }
 
 /// Cleans up every queued transaction in turn, unless a caller further out is doing so.
@@ -167,17 +214,27 @@ priv fn clean_up(
     sort_and_merge(mut done.deleted)
     // Both asked now: the store holds what later transactions wrote, as Yjs's does.
     let report = !done.deleted.is_empty() || changed(doc.store, done.before)
+    let clash = !done.local && wrote_as(doc.store, doc.client_id, done.before)
     if doc.gc {
         collect(mut doc.store, done.deleted, gc_filter)
     }
     merge_deleted(mut doc.store, done.deleted)
     merge_new(mut doc.store, done.before)
     merge_split(mut doc.store, done.split)
+    // Another document is writing with this one's client ID, so their clocks would collide.
+    if clash {
+        doc.client_id = new_client_id(mut doc.seed)
+    }
     if report {
         doc.origin = done.origin.clone()
-        doc.update = encode_transaction(doc.store, done.before, done.deleted)
+        doc.update = encode_transaction(doc.store, done.before, done.deleted, false)
         observe(mut doc, .Update)
         doc.update = []
+        // After the first observer, as Yjs encodes each format just before its event.
+        doc.reported = .Some(Reported { before: done.before.clone(), deleted: done.deleted.clone() })
+        observe(mut doc, .UpdateV2)
+        doc.reported = .None
+        doc.update_v2 = []
         doc.origin = .{}
     }
 }
@@ -192,6 +249,23 @@ priv fn changed(store: Store, before: Vec<u64>) -> bool {
     false
 }
 
+/// Whether `client` has written since `before`, the states by client index.
+priv fn wrote_as(store: Store, client: u64, before: Vec<u64>) -> bool {
+    let .Some(index) = store.client_index.get_cloned(client) else { return false }
+    let was = if index < before.len() { before[index] } else { 0 }
+    client_state(store, index) != was
+}
+
+/// A 32-bit client ID, where Yjs draws a random one: the high half of the next output of SplitMix64.
+@overflow(wrap)
+priv fn new_client_id(mut seed: u64) -> u64 {
+    seed += 0x9E3779B97F4A7C15
+    let z = seed
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EB
+    (z ^ (z >> 31)) >> 32
+}
+
 /// The origin of the transaction being reported.
 pub fn Doc.origin(doc: y.Doc) -> y.Origin {
     doc.origin.clone()
@@ -200,4 +274,12 @@ pub fn Doc.origin(doc: y.Doc) -> y.Origin {
 /// The reported transaction's change in the v1 format; empty outside an `Update` event.
 pub fn Doc.update_v1(doc: y.Doc) -> Vec<u8> {
     doc.update.clone()
+}
+
+/// The reported transaction's change in the v2 format; empty outside an `UpdateV2` event.
+pub fn Doc.update_v2(doc: y.Doc) -> Vec<u8> {
+    if doc.reported is .Some(reported) {
+        return encode_transaction(doc.store, reported.before, reported.deleted, true)
+    }
+    doc.update_v2.clone()
 }

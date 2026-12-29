@@ -274,15 +274,20 @@ export const options = fc.oneof(
   { weight: 3, arbitrary: fc.record({ gcFilter: fc.constantFrom(...GC_FILTERS) }) },
 )
 
+/** Every script asks for them, so that each transaction is checked in both formats. */
+const reportV2: Step = { op: 'reportV2' }
+
 /** One peer: transactions and reads, then everything it holds. */
 const onePeer: fc.Arbitrary<Script> = fc
   .tuple(fc.maxSafeNat(), options, fc.array(step, { minLength: 1, maxLength: 12, size: 'max' }))
   .map(([clientID, options, steps]) => [
+    reportV2,
     { op: 'newDoc', clientID, ...options },
     ...steps,
     ...families.flatMap((family) => family.finalReads),
     { op: 'stateVector', doc: 0 },
     { op: 'updateV1', doc: 0 },
+    { op: 'updateV2', doc: 0 },
   ])
 
 /**
@@ -303,44 +308,64 @@ export function withoutProto<T>(value: T): T {
 /** A step of one of several peers: what a peer does alone, or updates on their way to another. */
 function peerStep(peers: number): fc.Arbitrary<Step> {
   const peer = fc.nat(peers - 1)
+  const v2 = fc.boolean()
   return fc.oneof(
     {
       weight: 8,
       arbitrary: fc.tuple(step, peer).map(([step, doc]): Step => ('doc' in step ? { ...step, doc } : step)),
     },
-    { weight: 3, arbitrary: fc.record({ op: fc.constant('deliver' as const), to: peer, count: fc.integer({ min: 1, max: 5 }) }) },
+    { weight: 3, arbitrary: fc.record({ op: fc.constant('deliver' as const), to: peer, count: fc.integer({ min: 1, max: 5 }), v2 }) },
     // Early, late and again.
-    { weight: 4, arbitrary: fc.record({ op: fc.constant('redeliver' as const), to: peer, at: fc.nat(99) }) },
+    { weight: 4, arbitrary: fc.record({ op: fc.constant('redeliver' as const), to: peer, at: fc.nat(99), v2 }) },
     // What a document holds while some of it may be pending.
-    { weight: 2, arbitrary: fc.record({ op: fc.constantFrom('updateV1' as const, 'stateVector' as const), doc: peer }) },
+    { weight: 2, arbitrary: fc.record({ op: fc.constantFrom('updateV1' as const, 'updateV2' as const, 'stateVector' as const), doc: peer }) },
     // Of a document to itself too, which changes nothing.
-    { weight: 2, arbitrary: fc.record({ op: fc.constant('sync' as const), from: peer, to: peer }) },
+    { weight: 2, arbitrary: fc.record({ op: fc.constant('sync' as const), from: peer, to: peer, v2 }) },
   )
 }
 
+type NewDoc = Extract<Step, { op: 'newDoc' }>
+
+/** The documents of several peers. Sometimes one more shares the first one's client ID, which gives it a clash. */
+const peerDocs: fc.Arbitrary<NewDoc[]> = fc
+  .tuple(
+    fc.uniqueArray(fc.tuple(fc.maxSafeNat(), options), { minLength: 2, maxLength: 4, selector: ([clientID]) => clientID }),
+    fc.option(fc.tuple(fc.maxSafeNat(), options), { freq: 2 }),
+  )
+  .map(([peers, twin]) => {
+    const docs = peers.map(([clientID, options]): NewDoc => ({ op: 'newDoc', clientID, ...options }))
+    if (twin) docs.push({ op: 'newDoc', clientID: docs[0].clientID, seed: twin[0], ...twin[1], twin: true })
+    return docs
+  })
+
 /**
- * Two to five peers that edit and exchange updates, in order or not. Each is read as it is, then given
- * everything and read again.
+ * Two to five peers that edit and exchange updates, in order or not, in either format. Each is read as
+ * it is, then given everything and read again.
  */
-const manyPeers: fc.Arbitrary<Script> = fc
-  .uniqueArray(fc.tuple(fc.maxSafeNat(), options), { minLength: 2, maxLength: 5, selector: ([clientID]) => clientID })
-  .chain((peers) =>
-    fc.array(peerStep(peers.length), { minLength: 1, maxLength: 24, size: 'max' }).map((steps) => {
+const manyPeers: fc.Arbitrary<Script> = peerDocs.chain((peers) =>
+  fc
+    .tuple(
+      fc.array(peerStep(peers.length), { minLength: 1, maxLength: 24, size: 'max' }),
+      fc.array(fc.boolean(), { minLength: peers.length, maxLength: peers.length }),
+    )
+    .map(([steps, v2]) => {
       const docs = peers.map((_, doc) => doc)
       const state = (doc: number): Step[] => [
         ...families.flatMap((family) => family.finalReads).map((read) => ({ ...read, doc }) as Step),
         { op: 'stateVector', doc },
         { op: 'updateV1', doc },
+        { op: 'updateV2', doc },
       ]
       return [
-        ...peers.map(([clientID, options]): Step => ({ op: 'newDoc', clientID, ...options })),
+        reportV2,
+        ...peers,
         ...withoutProto(steps),
         ...docs.flatMap(state),
         // More than any script's transactions report.
-        ...docs.map((to): Step => ({ op: 'deliver', to, count: 1000 })),
+        ...docs.map((to): Step => ({ op: 'deliver', to, count: 1000, v2: v2[to] })),
         ...docs.flatMap(state),
       ]
     }),
-  )
+)
 
 export const scripts: fc.Arbitrary<Script> = fc.oneof(onePeer, manyPeers)
