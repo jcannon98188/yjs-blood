@@ -122,9 +122,102 @@ function manyBlocks(n: number): Uint8Array {
   return encoding.toUint8Array(encoder)
 }
 
-const applied = (update: Uint8Array): Step[] => [{ op: 'newDoc', clientID: 1 }, { op: 'apply', doc: 0, update }]
+/** A v1 update of `count` clients from `PEER` up, each with one struct at `clock`, and no deletes. */
+function clientsOf(
+  count: number,
+  clock: number,
+  write: (encoder: encoding.Encoder, i: number) => void,
+): Uint8Array {
+  const encoder = encoding.createEncoder()
+  encoding.writeVarUint(encoder, count)
+  for (let i = count - 1; i >= 0; i--) {
+    encoding.writeVarUint(encoder, 1)
+    encoding.writeVarUint(encoder, PEER + i)
+    encoding.writeVarUint(encoder, clock)
+    write(encoder, i)
+  }
+  encoding.writeVarUint(encoder, 0)
+  return encoding.toUint8Array(encoder)
+}
+
+/** A struct of one collected unit: the fewest bytes a struct can take. */
+function writeCollected(encoder: encoding.Encoder): void {
+  encoding.writeUint8(encoder, 0)
+  encoding.writeVarUint(encoder, 1)
+}
+
+/** An update of one struct of the peer's at `clock`, a letter after the unit before it. */
+function letterAt(clock: number): Uint8Array {
+  const encoder = encoding.createEncoder()
+  encoding.writeVarUint(encoder, 1)
+  encoding.writeVarUint(encoder, 1)
+  encoding.writeVarUint(encoder, PEER)
+  encoding.writeVarUint(encoder, clock)
+  writeLetter(encoder, clock)
+  encoding.writeVarUint(encoder, 0)
+  return encoding.toUint8Array(encoder)
+}
+
+const applied = (...updates: Uint8Array[]): Step[] => [
+  { op: 'newDoc', clientID: 1 },
+  ...updates.map((update): Step => ({ op: 'apply', doc: 0, update })),
+]
 
 export const HOSTILE: Workload[] = [
+  {
+    name: 'smallest structs',
+    what: 'apply one update of N collected structs of one unit, the most a decode cap has to count per byte',
+    n: 100_000,
+    steps: (n) => applied(structsOf(n, writeCollected)),
+  },
+  {
+    name: 'concurrent inserts at one position',
+    what: 'apply one update of N clients, each with a letter at the start of one text',
+    n: 2_000,
+    steps: (n) =>
+      applied(
+        clientsOf(n, 0, (encoder) => {
+          encoding.writeUint8(encoder, STRING_REF)
+          writeRoot(encoder, 'text')
+          encoding.writeVarString(encoder, 'a')
+        }),
+      ),
+  },
+  {
+    name: 'pending updates',
+    what: 'apply N updates of one letter each, none of which can apply because the first was never sent',
+    n: 1_000,
+    steps: (n) => applied(...Array.from({ length: n }, (_, i) => letterAt(i + 1))),
+  },
+  {
+    name: 'transactions after many clients',
+    what: 'apply one update of N clients, then N/4 updates of one collected struct each',
+    n: 2_000,
+    steps: (n) =>
+      applied(
+        clientsOf(n, 0, writeCollected),
+        ...Array.from({ length: n / 4 }, (_, i) => clientsOf(1, i + 1, writeCollected)),
+      ),
+  },
+  {
+    name: 'object with many keys',
+    what: 'apply one update that holds an object of N keys, half of them array indices',
+    n: 40_000,
+    steps: (n) =>
+      applied(
+        structsOf(1, (encoder) => {
+          encoding.writeUint8(encoder, ANY_REF)
+          writeRoot(encoder, 'array')
+          encoding.writeVarUint(encoder, 1)
+          encoding.writeUint8(encoder, 118)
+          encoding.writeVarUint(encoder, n)
+          for (let i = 0; i < n; i++) {
+            encoding.writeVarString(encoder, i % 2 === 0 ? `${n - i}` : `key ${i}`)
+            encoding.writeUint8(encoder, 126)
+          }
+        }),
+      ),
+  },
   {
     name: 'text merge run',
     what: 'apply one update of N structs, each two characters after the last, which cleanup joins into one',
