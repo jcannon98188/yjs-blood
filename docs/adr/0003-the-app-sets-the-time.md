@@ -1,0 +1,3 @@
+# The app sets the time; the library never reads a clock
+
+Yjs's `UndoManager` reads the wall clock to decide whether a change joins the previous stack item. We decided instead that the app gives the time with `doc.set_time(ms)` and the library only reads that, much as it takes a seed instead of drawing random numbers. It behaves the same on all targets and a test script can control it. A Blood clock effect was rejected because its `needs` would spread to every caller of `transact`. The cost is that an app which never sets the time gets no merging: every captured transaction becomes its own stack item.

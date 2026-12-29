@@ -41,3 +41,14 @@ _Avoid_: proof, formal verification
 **Conformance replay**:
 Running the paths a model check explored against the implementation and comparing the two after each step. It says something about the implementation, only for the cases the model reaches.
 _Avoid_: refinement proof
+
+**Undo manager**:
+What records the changes made to part of a document so that they can be undone and redone.
+_Avoid_: history
+
+**Stack item**:
+One undo or redo step held by an undo manager.
+_Avoid_: undo entry, checkpoint
+
+**Tracked origin**:
+An origin, or a whole kind of origin, whose transactions an undo manager records.

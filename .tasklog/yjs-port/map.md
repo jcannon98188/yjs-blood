@@ -40,6 +40,7 @@ A spec and architecture for a wire-compatible implementation of Yjs 13 in Blood,
 - [Exporting from wasm under the no-FFI rule](tickets/10-exporting-from-wasm-under-the-no-ffi-rule.md): Only a separate test-harness package declares `ffi`; all targets speak one self-contained bytes-in, bytes-out script protocol, and only freestanding wasm exports a function.
 - [How the oracle checks the port](tickets/04-how-the-oracle-checks-the-port.md): A TypeScript driver generates and shrinks scripts with `fast-check`, resolves them on Yjs and replays the concrete script on all three targets, comparing bytes as emitted and state at the end; reads are explicit steps, and failures are kept as scripts without golden output.
 - [Package layout and build order](tickets/09-package-layout-and-build-order.md): Packages are `lib0`, `y` (one namespace), `y.protocols` and an `ffi`-only `y.harness`, plus a TypeScript `oracle/`; eight vertical milestones, skeleton first and v2 before the later features, each closed by byte-for-byte agreement on all three targets.
+- [UndoManager: handle, tracked origins and time](tickets/11-undomanager-handle-tracked-origins-and-time.md): A `Copy` handle with state held in the document; origins tracked exactly or by `kind`; filters are non-capturing functions; the app sets the time (ADR 0003); stack events go to the per-call observer; bytes follow Yjs exactly.
 
 ## Not yet specified
 
