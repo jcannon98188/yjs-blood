@@ -1,0 +1,24 @@
+---
+kind: ticket
+title: Snapshots
+status: open
+blocked_by: [38, 43, 44]
+tags: [ready-for-agent, enhancement]
+created: 2026-12-29
+updated: 2026-12-29
+---
+
+## Question
+
+**What to build.** The application takes, encodes and compares snapshots, reads arrays, maps, attributes and text differences as of one, and gets the update that restores one.
+
+Milestone 7. Read the spec (`yjs-port/spec`): "Snapshots and relative positions".
+
+**Every ticket:** operations in the script generator, byte-for-byte agreement on all three targets, `blood check` and `blood lint` clean, no trap on malformed input, and a `blood test` for each place we differ from Yjs. Whoever closes milestone 7's last ticket also runs the one-hour deep run and the benchmark growth checks.
+
+## Acceptance criteria
+
+- [ ] #1 Snapshot encodings, equality, `snapshot_contains_update`, `update_at` bytes and `delta_at` runs agree with Yjs.
+- [ ] #2 `delta_at` passes `ychange` a read-only view of the document; if Blood refuses this, report it to the user.
+- [ ] #3 `blood test` cases cover the corrected array, map and attribute reads, which the oracle checks against `createDocFromSnapshot`, and the error for a snapshot ahead of the document.
+- [ ] #4 The operations are in the script generator; `blood check` and `blood lint` are clean; the decoder rejects malformed input without trapping.

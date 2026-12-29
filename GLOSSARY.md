@@ -100,3 +100,11 @@ _Avoid_: subdocument reference
 
 **Tracked origin**:
 An origin, or a whole kind of origin, whose transactions an undo manager records.
+
+**User data**:
+The record a document keeps of which user wrote or deleted which content.
+_Avoid_: permanent user data, authorship
+
+**User name**:
+The text that identifies a user in user data. One user name can cover many client IDs.
+_Avoid_: user description

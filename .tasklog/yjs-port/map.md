@@ -51,6 +51,8 @@ A spec and architecture for a wire-compatible implementation of Yjs 13 in Blood,
 - [Snapshots and relative positions](tickets/19-snapshots-and-relative-positions.md): Restoring a snapshot returns update bytes the app applies itself; snapshot reads fix Yjs's merged-item bug; absolute positions name `Root(name)` or a nested handle and never create a root; positions past the end fail.
 - [How benchmarks against Yjs are set up](tickets/20-how-benchmarks-against-yjs-are-set-up.md): Speed against Yjs is reported and never gates, but growth from N to 4N worse than twice Yjs's fails; the oracle driver runs the same scripts on both (native and freestanding wasm), by hand at each milestone and release, from milestone 2.
 - [Pinning and upgrading the Blood version](tickets/21-pinning-and-upgrading-the-blood-version.md): Pin one exact version, upgrade between milestones (mid-milestone only for blocking or correctness fixes) as its own change that passes check, lint, all tests, oracle and benchmark growth limit; work around compiler bugs, never patch the compiler.
+- [Shape of PermanentUserData](tickets/23-shape-of-permanentuserdata.md): `y.UserData` is a `Copy` handle with state in the document; deletions are written automatically after the outermost transaction; Yjs's byte quirks are kept, malformed or removed data is skipped, and `delta_at` passes `ychange` a view of the document.
+- [Write the port's spec](tickets/22-write-the-port-s-spec.md): The spec is written at [yjs-port/spec](spec.md); it also fixes a 10,000,000 structs-and-elements decode cap, 512-deep values and the other small API points no earlier ticket settled.
 
 ## Not yet specified
 

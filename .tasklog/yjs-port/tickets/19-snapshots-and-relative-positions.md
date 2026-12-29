@@ -44,3 +44,7 @@ This includes the snapshot arguments of `toDelta` (`snapshot`, `prevSnapshot`, `
 - Resolving a position does not create the root type it names.
 - The JSON form keeps a root name of `""`; Yjs drops it and then cannot resolve the position.
 - An unknown tag in an encoded relative position is a decode error.
+
+## Comments
+
+"Shape of PermanentUserData" adds a parameter to `delta_at`: it passes `ychange` a read-only view of the document.
