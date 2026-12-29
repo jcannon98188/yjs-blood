@@ -132,7 +132,10 @@ priv fn array_to_vec_step(mut r: std.bytes.Reader, mut doc: y.Doc, mut response:
 priv fn array_to_value_step(mut r: std.bytes.Reader, mut doc: y.Doc, mut response: std.bytes.Bytes) fails { BadRequest } {
     let name = read_str(mut r)?
     match try doc.array(name) {
-        .Ok(array) => push_value_result(mut response, value_wire(array.to_value(doc))),
+        .Ok(array) => match try array.to_value(doc) {
+            .Ok(value) => push_value_result(mut response, value_wire(value)),
+            .Err(_) => response.push_byte(ERROR),
+        },
         .Err(_) => response.push_byte(ERROR),
     }
 }

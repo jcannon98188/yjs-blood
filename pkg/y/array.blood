@@ -29,18 +29,23 @@ pub fn Array.insert(
     index: u64,
     move values: Vec<y.Value>,
 ) fails { y.LengthExceeded, y.ValueError } {
-    if index > visible_len(tx.doc.store, a.index) {
+    let left = left_of(mut tx.doc, a.index, index)?
+    insert_after(mut tx.doc, a.index, left, move values)?
+}
+
+/// The item that ends just before `index`, cutting one in two if need be.
+priv fn left_of(mut doc: y.Doc, parent: u64, index: u64) -> Option<std.SlotMap.Key<Item>> fails { y.LengthExceeded } {
+    if index > visible_len(doc.store, parent) {
         fail y.LengthExceeded {}
     }
-    let left: Option<std.SlotMap.Key<Item>> = .None
-    if index > 0 {
-        let (key, offset) = find_position(tx.doc.store, a.index, index - 1)
-        if offset + 1 < item(tx.doc.store, key).len {
-            split(mut tx.doc, key, offset + 1)
-        }
-        left = .Some(key)
+    if index == 0 {
+        return .None
     }
-    insert_after(mut tx.doc, a.index, left, move values)?
+    let (key, offset) = find_position(doc.store, parent, index - 1)
+    if offset + 1 < item(doc.store, key).len {
+        split(mut doc, key, offset + 1)
+    }
+    .Some(key)
 }
 
 /// Puts `values` at the very end, after anything deleted there.
@@ -136,11 +141,6 @@ pub fn Array.slice(a: y.Array, doc: y.Doc, start: i64, end: i64) -> Vec<y.Value>
     values
 }
 
-/// The array as one value.
-pub fn Array.to_value(a: y.Array, doc: y.Doc) -> y.Value {
-    .Array(a.to_vec(doc))
-}
-
 /// Every value, in order.
 pub fn Array.to_vec(a: y.Array, doc: y.Doc) -> Vec<y.Value> {
     let values: Vec<y.Value> = []
@@ -169,7 +169,10 @@ priv fn value_at(it: Item, offset: u64) -> y.Value {
         .Binary(bytes) => .Binary(bytes.clone()),
         // A peer's text read as values: one unit each, and half a pair is U+FFFD.
         .String(units) => .Str(str_of(units.view_of()[offset..(offset + 1)])),
+        // `get_shared` answers the type itself.
+        .Type(_) => .Undefined,
         .Deleted => assert false,
+        .Gc => assert false,
     }
 }
 

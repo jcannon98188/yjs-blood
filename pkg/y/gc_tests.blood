@@ -94,9 +94,9 @@ test "a slice from before the first value is padded with undefined" {
 test "an array is one value" {
     let doc = Doc.new(7, 0)
     let a = doc.array("a")?
-    assert a.to_value(doc) == .Array([])
+    assert a.to_value(doc)? == .Array([])
     doc.transact(.{}, { mut tx => a.push(mut tx, [.Number(1.0), .Array([.Null])])? }, { _, _ => })?
-    assert a.to_value(doc) == .Array([.Number(1.0), .Array([.Null])])
+    assert a.to_value(doc)? == .Array([.Number(1.0), .Array([.Null])])
 }
 
 test "a transaction an observer starts is collected by the outer call's filter" {

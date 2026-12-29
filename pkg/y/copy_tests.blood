@@ -1,0 +1,135 @@
+namespace y
+
+// Expected bytes come from Yjs 13.6.33: client 7 applies the source update and then does
+// `insert(i, [type.clone()])`, one copy to a document.
+
+/// Client 5's arrays and maps: `a` is `[1, {t: "a😀", u: undefined, a: [[], 3]}, "x", <04>, 2]`, the
+/// map also has a deleted `gone`, and there are tombstones in between.
+priv fn source() -> y.Doc fails { y.Malformed, y.Missing } {
+    let update: [u8] = [
+        1, 13, 5, 0, 8, 1, 1, 97, 1, 125, 1, 135, 5, 0, 1, 136, 5, 1, 1, 119, 1, 120, 131, 5, 2, 1, 4,
+        136, 5, 3, 1, 125, 2, 39, 0, 5, 1, 1, 116, 2, 4, 0, 5, 5, 5, 97, 240, 159, 152, 128, 40, 0, 5,
+        1, 1, 117, 1, 127, 33, 0, 5, 1, 4, 103, 111, 110, 101, 1, 39, 0, 5, 1, 1, 97, 0, 7, 0, 5, 11,
+        0, 136, 5, 12, 1, 125, 3, 193, 5, 1, 5, 2, 1, 1, 5, 2, 10, 1, 14, 1,
+    ]
+    let doc = Doc.new(7, 0)
+    doc.apply_update(update, .{}, { _, _ => })?
+    doc
+}
+
+test "a copy of an array into itself is what it held before, packed into new structs" {
+    let doc = source()?
+    let a = doc.array("a")?
+    let updates: Vec<Vec<u8>> = []
+    run_on(mut doc, mut updates, { mut tx => let _copy = a.insert_copy(mut tx, 1, .Array(a))? })?
+    let expected: Vec<u8> = [
+        1, 12, 7, 0, 199, 5, 0, 5, 1, 0, 8, 0, 7, 0, 1, 125, 1, 135, 7, 1, 1, 39, 0, 7, 2, 1, 116, 2,
+        4, 0, 7, 3, 5, 97, 240, 159, 152, 128, 40, 0, 7, 2, 1, 117, 1, 127, 39, 0, 7, 2, 1, 97, 0, 7,
+        0, 7, 8, 0, 136, 7, 9, 1, 125, 3, 136, 7, 2, 1, 119, 1, 120, 131, 7, 11, 1, 4, 136, 7, 12, 1,
+        125, 2, 0,
+    ]
+    assert updates[0] == expected
+    assert a.len(doc) == 6
+    check_store(doc.store)
+}
+
+test "a copy of a map or a text, under a key or at the end, keeps its own entries" {
+    let doc = source()?
+    let a = doc.array("a")?
+    let m = doc.map("m")?
+    let .Some(shared) = a.get_shared(doc, 1) else { assert false }
+    let .Map(entries) = shared else { assert false }
+    let .Some(text) = entries.get_shared(doc, "t") else { assert false }
+    let updates: Vec<Vec<u8>> = []
+    run_on(mut doc, mut updates, { mut tx => let _copy = m.set_copy(mut tx, "c", shared)? })?
+    let expected: Vec<u8> = [
+        1, 7, 7, 0, 39, 1, 1, 109, 1, 99, 1, 39, 0, 7, 0, 1, 116, 2, 4, 0, 7, 1, 5, 97, 240, 159, 152,
+        128, 40, 0, 7, 0, 1, 117, 1, 127, 39, 0, 7, 0, 1, 97, 0, 7, 0, 7, 6, 0, 136, 7, 7, 1, 125, 3, 0,
+    ]
+    assert updates[0] == expected
+    let second = source()?
+    let b = second.array("b")?
+    let .Some(there) = second.array("a")?.get_shared(second, 1) else { assert false }
+    let .Map(inner) = there else { assert false }
+    let .Some(word) = inner.get_shared(second, "t") else { assert false }
+    run_on(mut second, mut updates, { mut tx => let _copy = b.push_copy(mut tx, word)? })?
+    let pushed: Vec<u8> = [1, 2, 7, 0, 7, 1, 1, 98, 2, 4, 0, 7, 0, 5, 97, 240, 159, 152, 128, 0]
+    assert updates[1] == pushed
+    assert text.to_value(doc)? == .Str("a😀")
+    check_store(doc.store)
+    check_store(second.store)
+}
+
+test "a type from another document is copied into this one" {
+    let from = source()?
+    let .Some(shared) = from.array("a")?.get_shared(from, 1) else { assert false }
+    let doc = Doc.new(9, 0)
+    let z = doc.array("z")?
+    let updates: Vec<Vec<u8>> = []
+    run_on(mut doc, mut updates, { mut tx => let _copy = z.insert_copy_from(mut tx, 0, from, shared)? })?
+    let expected: Vec<u8> = [
+        1, 7, 9, 0, 7, 1, 1, 122, 1, 39, 0, 9, 0, 1, 116, 2, 4, 0, 9, 1, 5, 97, 240, 159, 152, 128, 40,
+        0, 9, 0, 1, 117, 1, 127, 39, 0, 9, 0, 1, 97, 0, 7, 0, 9, 6, 0, 136, 9, 7, 1, 125, 3, 0,
+    ]
+    assert updates[0] == expected
+    check_store(doc.store)
+}
+
+test "a copy taken after a type is deleted is empty of it" {
+    let doc = source()?
+    let a = doc.array("a")?
+    let b = doc.array("b")?
+    let updates: Vec<Vec<u8>> = []
+    run_on(mut doc, mut updates, { mut tx => a.delete(mut tx, 1, 1)? })?
+    updates.clear()
+    run_on(mut doc, mut updates, { mut tx => let _copy = b.push_copy(mut tx, .Array(a))? })?
+    let expected: Vec<u8> = [
+        1, 4, 7, 0, 7, 1, 1, 98, 0, 8, 0, 7, 0, 2, 125, 1, 119, 1, 120, 131, 7, 2, 1, 4, 136, 7, 3, 1,
+        125, 2, 0,
+    ]
+    assert updates[0] == expected
+    check_store(doc.store)
+}
+
+// Yjs's `YText.clone` inserts the type it holds itself into the copy, which leaves the two texts
+// sharing one type. These are the bytes of building the copy's contents anew.
+test "a copy of a text copies the types it holds, unlike Yjs's clone" {
+    let update: [u8] = [1, 4, 7, 0, 4, 1, 1, 116, 1, 97, 132, 7, 0, 1, 98, 199, 7, 0, 7, 1, 0, 8, 0, 7, 2, 1, 125, 5, 0]
+    let doc = Doc.new(7, 0)
+    doc.apply_update(update, .{}, { _, _ => })?
+    let t = doc.text("t")?
+    let b = doc.array("b")?
+    let updates: Vec<Vec<u8>> = []
+    run_on(mut doc, mut updates, { mut tx => let _copy = b.push_copy(mut tx, .Text(t))? })?
+    let expected: Vec<u8> = [
+        1, 5, 7, 4, 7, 1, 1, 98, 2, 4, 0, 7, 4, 1, 97, 135, 7, 5, 0, 8, 0, 7, 6, 1, 125, 5, 132, 7, 6,
+        1, 98, 0,
+    ]
+    assert updates[0] == expected
+    // Deleting text takes the types in it too.
+    updates.clear()
+    run_on(mut doc, mut updates, { mut tx => t.delete(mut tx, 0, 3)? })?
+    let deleted: Vec<u8> = [0, 1, 7, 1, 0, 4]
+    assert updates[0] == deleted
+    assert t.len(doc) == 0
+    check_store(doc.store)
+}
+
+// A peer's array may hold a bigint, which an array refuses from this side.
+test "a copy stops at a value the new type cannot take, and keeps what it wrote before" {
+    let doc = Doc.new(7, 0)
+    let update: [u8] = [1, 1, 1, 0, 8, 1, 1, 97, 2, 125, 1, 122, 0, 0, 0, 0, 0, 0, 0, 1, 0]
+    doc.apply_update(update, .{}, { _, _ => })?
+    let a = doc.array("a")?
+    let b = doc.array("b")?
+    let updates: Vec<Vec<u8>> = []
+    let refused = false
+    run_on(mut doc, mut updates, { mut tx =>
+        let copied = try b.push_copy(mut tx, .Array(a))
+        refused = copied.is_err()
+    })
+    assert refused
+    let expected: Vec<u8> = [1, 2, 7, 0, 7, 1, 1, 98, 0, 8, 0, 7, 0, 1, 125, 1, 0]
+    assert updates[0] == expected
+    check_store(doc.store)
+}

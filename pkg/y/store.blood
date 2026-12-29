@@ -19,6 +19,10 @@ enum Content {
     String(Vec<u16>)
     /// The length is the item's.
     Deleted
+    /// A shared type, one unit, by its index in the store.
+    Type(u64)
+    /// Not an item but Yjs's `GC` struct: only its ID and length mean anything, and it is in no list.
+    Gc
 }
 
 struct Item {
@@ -56,8 +60,10 @@ pub struct TypeMismatch {}
 
 /// A shared type. Its index never changes.
 struct Ty {
-    /// The root's name.
+    /// The root's name; empty for a nested type.
     name: str
+    /// The unit that holds a nested type; none for a root.
+    item: Option<Id>
     kind: TypeKind
     /// The first item of the sequence, deleted or not.
     start: Option<std.SlotMap.Key<Item>>
@@ -82,6 +88,9 @@ struct Store {
     client_index: std.BTreeMap<u64, u64>
     types: Vec<Ty>
     roots: std.BTreeMap<str, u64>
+    /// What the open transaction found already deleted inside the types it deleted, which cleanup
+    /// joins with the splits.
+    revisit: Vec<Id>
 }
 
 /// Allocates nothing: each transaction makes two empty documents.
@@ -92,6 +101,7 @@ priv fn new_store() -> Store {
         client_index: std.BTreeMap.new(),
         types: [],
         roots: std.BTreeMap.new(),
+        revisit: [],
     }
 }
 
@@ -113,17 +123,32 @@ priv fn root_index(mut store: Store, name: str) -> u64 {
     if store.roots.get_cloned(name) is .Some(index) {
         return index
     }
+    let index = add_type(mut store, name, .Unfetched, .None)
+    store.roots.insert(name.clone(), index)
+    index
+}
+
+/// A new empty type, and its index.
+priv fn add_type(mut store: Store, name: str, kind: TypeKind, item: Option<Id>) -> u64 {
     let index = store.types.len()
     store.types.push(Ty {
         name: name.clone(),
-        kind: .Unfetched,
+        item,
+        kind,
         start: .None,
         root: .None,
         map: std.BTreeMap.new(),
         keys: [],
     })
-    store.roots.insert(name.clone(), index)
     index
+}
+
+/// Whether the item that holds `parent` is deleted, so that nothing written into it can show.
+priv fn parent_deleted(store: Store, parent: u64) -> bool {
+    match store.types[parent].item {
+        .Some(id) => item(store, struct_at(store, id)).deleted,
+        .None => false,
+    }
 }
 
 priv fn item(store: Store, key: std.SlotMap.Key<Item>) -> view Item {

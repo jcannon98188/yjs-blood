@@ -132,6 +132,7 @@ priv fn finish(
     let back = std.mem.replace(mut tx.doc, y.Doc.new(0, 0))
     let _placeholder = std.mem.replace(mut doc, move back)
     let done = std.mem.replace(mut doc.current, empty_pending())
+    done.split.append_move(std.mem.replace(mut doc.store.revisit, []))
     doc.queue.push(done)
     drain(mut doc, gc_filter, observe)
 }

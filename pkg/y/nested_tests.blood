@@ -1,0 +1,219 @@
+namespace y
+
+// Expected bytes come from Yjs 13.6.33 with `doc.clientID = 7` unless a test says otherwise.
+
+test "an empty map inserted into an array can be filled" {
+    let doc = Doc.new(7, 0)
+    let a = doc.array("a")?
+    let updates: Vec<Vec<u8>> = []
+    let inner: Option<y.Map> = .None
+    run_on(mut doc, mut updates, { mut tx => inner = .Some(a.insert_map(mut tx, 0)?) })?
+    let .Some(m) = inner else { assert false }
+    run_on(mut doc, mut updates, { mut tx => m.set(mut tx, "k", .Str("v"))? })?
+    assert updates[0].view_of() == [1, 1, 7, 0, 7, 1, 1, 97, 1, 0]
+    assert updates[1].view_of() == [1, 1, 7, 1, 40, 0, 7, 0, 1, 107, 1, 119, 1, 118, 0]
+    assert m.get(doc, "k") == Option.Some(y.Value.Str("v"))
+    check_store(doc.store)
+}
+
+/// An array holding a map, an array and a text, and a map holding a text and an array, all filled.
+priv fn nest(mut doc: y.Doc, mut updates: Vec<Vec<u8>>) fails { y.TypeMismatch, y.LengthExceeded, y.ValueError } {
+    let a = doc.array("a")?
+    let m = doc.map("m")?
+    let inner_map: Option<y.Map> = .None
+    let inner_array: Option<y.Array> = .None
+    let inner_text: Option<y.Text> = .None
+    run_on(mut doc, mut updates, { mut tx => inner_map = .Some(a.insert_map(mut tx, 0)?) })?
+    let .Some(k) = inner_map else { assert false }
+    run_on(mut doc, mut updates, { mut tx => k.set(mut tx, "k", .Str("v"))? })?
+    run_on(mut doc, mut updates, { mut tx =>
+        inner_array = .Some(a.push_array(mut tx))
+        inner_text = .Some(a.push_text(mut tx))
+    })
+    let .Some(numbered) = inner_array else { assert false }
+    let .Some(written) = inner_text else { assert false }
+    run_on(mut doc, mut updates, { mut tx => numbered.push(mut tx, numbers(1, 3))? })?
+    run_on(mut doc, mut updates, { mut tx => written.insert(mut tx, 0, "hi")? })?
+    run_on(mut doc, mut updates, { mut tx => let _t = m.set_text(mut tx, "t") })
+    run_on(mut doc, mut updates, { mut tx => let _a = m.set_array(mut tx, "a") })
+}
+
+test "arrays and maps hold empty shared types, which are then filled" {
+    let doc = Doc.new(7, 0)
+    let updates: Vec<Vec<u8>> = []
+    nest(mut doc, mut updates)?
+    let expected: Vec<Vec<u8>> = [
+        [1, 1, 7, 0, 7, 1, 1, 97, 1, 0],
+        [1, 1, 7, 1, 40, 0, 7, 0, 1, 107, 1, 119, 1, 118, 0],
+        [1, 2, 7, 2, 135, 7, 0, 0, 135, 7, 2, 2, 0],
+        [1, 1, 7, 4, 8, 0, 7, 2, 2, 125, 1, 125, 2, 0],
+        [1, 1, 7, 6, 4, 0, 7, 3, 2, 104, 105, 0],
+        [1, 1, 7, 8, 39, 1, 1, 109, 1, 116, 2, 0],
+        [1, 1, 7, 9, 39, 1, 1, 109, 1, 97, 0, 0],
+    ]
+    assert updates == expected
+    let full = doc.encode_state_as_update([0])?
+    assert full.view_of() == [1, 8, 7, 0, 7, 1, 1, 97, 1, 40, 0, 7, 0, 1, 107, 1, 119, 1, 118, 135, 7, 0, 0, 135, 7, 2, 2, 8, 0, 7, 2, 2, 125, 1, 125, 2, 4, 0, 7, 3, 2, 104, 105, 39, 1, 1, 109, 1, 116, 2, 39, 1, 1, 109, 1, 97, 0, 0]
+    check_store(doc.store)
+}
+
+test "a nested type is read through its handle, or as one value with everything in it" {
+    let doc = Doc.new(7, 0)
+    let updates: Vec<Vec<u8>> = []
+    nest(mut doc, mut updates)?
+    let a = doc.array("a")?
+    let m = doc.map("m")?
+    let .Some(shared) = a.get_shared(doc, 1) else { assert false }
+    let .Array(numbered) = shared else { assert false }
+    assert numbered.to_vec(doc) == [.Number(1.0), .Number(2.0)]
+    let .Some(other) = m.get_shared(doc, "t") else { assert false }
+    assert other is .Text(_)
+    assert a.get_shared(doc, 3).is_none()
+    assert m.get_shared(doc, "nothing").is_none()
+    // A type is not plain data, so the value reads leave it out.
+    assert a.get(doc, 0) == Option.Some(y.Value.Undefined)
+    assert m.get(doc, "a") == Option.Some(y.Value.Undefined)
+    let k = y.Object.new()
+    k.set("k", .Str("v"))
+    assert a.to_value(doc)? == .Array([.Object(move k), .Array([.Number(1.0), .Number(2.0)]), .Str("hi")])
+    let entries = y.Object.new()
+    entries.set("t", .Str(""))
+    entries.set("a", .Array([]))
+    assert m.to_value(doc)? == .Object(move entries)
+}
+
+test "deleting a nested type deletes everything in it and leaves GC structs" {
+    let doc = Doc.new(7, 0)
+    let updates: Vec<Vec<u8>> = []
+    nest(mut doc, mut updates)?
+    let a = doc.array("a")?
+    updates.clear()
+    run_on(mut doc, mut updates, { mut tx => a.delete(mut tx, 0, 3)? })?
+    assert updates[0].view_of() == [0, 1, 7, 1, 0, 8]
+    let full = doc.encode_state_as_update([0])?
+    assert full.view_of() == [1, 6, 7, 0, 1, 1, 1, 97, 1, 0, 1, 129, 7, 0, 2, 0, 4, 39, 1, 1, 109, 1, 116, 2, 39, 1, 1, 109, 1, 97, 0, 1, 7, 1, 0, 8]
+    assert a.to_vec(doc) == []
+    check_store(doc.store)
+}
+
+test "a type that loses its map entry is collected, and writes into it arrive deleted" {
+    let doc = Doc.new(7, 0)
+    let m = doc.map("m")?
+    let updates: Vec<Vec<u8>> = []
+    let held: Option<y.Array> = .None
+    let deeper: Option<y.Map> = .None
+    run_on(mut doc, mut updates, { mut tx => held = .Some(m.set_array(mut tx, "k")) })
+    let .Some(inner) = held else { assert false }
+    run_on(mut doc, mut updates, { mut tx => deeper = .Some(inner.insert_map(mut tx, 0)?) })?
+    let .Some(x) = deeper else { assert false }
+    run_on(mut doc, mut updates, { mut tx => x.set(mut tx, "x", .Number(1.0))? })?
+    run_on(mut doc, mut updates, { mut tx => x.set(mut tx, "x", .Number(2.0))? })?
+    run_on(mut doc, mut updates, { mut tx => m.set(mut tx, "k", .Number(3.0))? })?
+    assert updates[4].view_of() == [1, 1, 7, 4, 168, 7, 0, 1, 125, 3, 1, 7, 2, 0, 2, 3, 1]
+    run_on(mut doc, mut updates, { mut tx => inner.push(mut tx, [.Number(9.0)])? })?
+    assert updates[5].view_of() == [1, 1, 7, 5, 1, 0, 7, 0, 1, 1, 7, 1, 5, 1]
+    let full = doc.encode_state_as_update([0])?
+    assert full.view_of() == [1, 4, 7, 0, 33, 1, 1, 109, 1, 107, 1, 0, 3, 168, 7, 0, 1, 125, 3, 1, 0, 7, 0, 1, 1, 7, 2, 0, 4, 5, 1]
+    assert inner.len(doc) == 0
+    assert x.size(doc) == 0
+    check_store(doc.store)
+}
+
+priv fn take(mut doc: y.Doc, update: [u8], mut updates: Vec<Vec<u8>>) fails { y.Malformed, y.Missing } {
+    doc.apply_update(update, .{}, { mut d, event =>
+        if event == .Update { updates.push(d.update_v1()) }
+    })?
+}
+
+test "one peer deletes a type while another fills it, and they agree" {
+    // Clients 1 and 2. `p` puts a map in an array; `q` gets it; then `p` deletes it as `q` fills it.
+    let p = Doc.new(1, 0)
+    let q = Doc.new(2, 0)
+    let from_p: Vec<Vec<u8>> = []
+    let from_q: Vec<Vec<u8>> = []
+    let a = p.array("a")?
+    run_on(mut p, mut from_p, { mut tx => let _m = a.insert_map(mut tx, 0)? })?
+    take(mut q, from_p[0].view_of(), mut from_q)?
+    run_on(mut p, mut from_p, { mut tx => a.delete(mut tx, 0, 1)? })?
+    let theirs = q.array("a")?
+    let .Some(shared) = theirs.get_shared(q, 0) else { assert false }
+    let .Map(m) = shared else { assert false }
+    let held: Option<y.Array> = .None
+    run_on(mut q, mut from_q, { mut tx => m.set(mut tx, "k", .Number(1.0))? })?
+    run_on(mut q, mut from_q, { mut tx => held = .Some(m.set_array(mut tx, "t")) })
+    let .Some(t) = held else { assert false }
+    run_on(mut q, mut from_q, { mut tx => t.push(mut tx, [.Number(5.0)])? })?
+    let sent: Vec<Vec<u8>> = []
+    for i in 1..from_q.len() {
+        take(mut p, from_q[i].view_of(), mut sent)?
+    }
+    let expected: Vec<Vec<u8>> = [[1, 1, 2, 0, 0, 1, 0], [1, 1, 2, 1, 0, 1, 0], [1, 1, 2, 2, 0, 1, 0]]
+    assert sent == expected
+    let full = p.encode_state_as_update([0])?
+    assert full.view_of() == [2, 1, 2, 0, 0, 3, 1, 1, 0, 1, 1, 1, 97, 1, 2, 2, 1, 0, 3, 1, 1, 0, 1]
+    take(mut q, full.view_of(), mut sent)?
+    assert q.encode_state_as_update([0])?.view_of() == full.view_of()
+    let r = Doc.new(3, 0)
+    take(mut r, full.view_of(), mut sent)?
+    assert r.encode_state_as_update([0])?.view_of() == full.view_of()
+    check_store(p.store)
+    check_store(q.store)
+    check_store(r.store)
+}
+
+priv fn put_uint(mut bytes: Vec<u8>, n: u64) {
+    let rest = n
+    while rest >= 128 {
+        bytes.push((rest % 128).to_u8() + 128)
+        rest = rest / 128
+    }
+    bytes.push(rest.to_u8())
+}
+
+/// Client 5's arrays, `depth` of them, each inside the one before and the first in the root `a`.
+priv fn chain(depth: u64) -> Vec<u8> {
+    let update: Vec<u8> = [1]
+    put_uint(mut update, depth)
+    let head: [u8; 7] = [5, 0, 7, 1, 1, 97, 0]
+    for byte in head {
+        update.push(byte)
+    }
+    for clock in 1..depth {
+        update.push(7)
+        update.push(0)
+        update.push(5)
+        put_uint(mut update, clock - 1)
+        update.push(0)
+    }
+    update.push(0)
+    update
+}
+
+// Yjs recurses, and runs out of stack.
+test "types a peer nested 100000 deep are deleted and collected, and refused as one value" {
+    let doc = Doc.new(9, 0)
+    let sent: Vec<Vec<u8>> = []
+    take(mut doc, chain(100000).view_of(), mut sent)?
+    let a = doc.array("a")?
+    let read = try a.to_value(doc)
+    assert read.is_err()
+    run_on(mut doc, mut sent, { mut tx => a.delete(mut tx, 0, 1)? })?
+    // One deleted item, then one `GC` struct for the other 99999, all of them in the delete set.
+    let full = doc.encode_state_as_update([0])?
+    assert full.view_of() == [1, 2, 5, 0, 1, 1, 1, 97, 1, 0, 159, 141, 6, 1, 5, 1, 0, 160, 141, 6]
+    check_store(doc.store)
+}
+
+test "types nested 512 deep are one value, and 513 are not" {
+    let doc = Doc.new(9, 0)
+    let sent: Vec<Vec<u8>> = []
+    take(mut doc, chain(511).view_of(), mut sent)?
+    let a = doc.array("a")?
+    let read = try a.to_value(doc)
+    assert read.is_ok()
+    let deeper = Doc.new(9, 0)
+    take(mut deeper, chain(512).view_of(), mut sent)?
+    let b = deeper.array("a")?
+    let refused = try b.to_value(deeper)
+    assert refused.is_err()
+}

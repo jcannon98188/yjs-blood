@@ -7,7 +7,14 @@ namespace y
 const DELETED_REF: u8 = 1
 const BINARY_REF: u8 = 3
 const STRING_REF: u8 = 4
+const TYPE_REF: u8 = 7
 const ANY_REF: u8 = 8
+// A struct with no content at all: Yjs's `GC`.
+const GC_REF: u8 = 0
+// The type a `TYPE_REF` holds.
+const ARRAY_TYPE: u64 = 0
+const MAP_TYPE: u64 = 1
+const TEXT_TYPE: u64 = 2
 // The rest of the info byte.
 const HAS_ORIGIN: u8 = 0x80
 const HAS_RIGHT_ORIGIN: u8 = 0x40
@@ -43,6 +50,21 @@ priv fn UpdateEncoder.write_id(mut e: UpdateEncoder, id: Id) {
 priv fn UpdateEncoder.write_root_parent(mut e: UpdateEncoder, name: str) {
     e.rest.write_var_uint(1)
     e.rest.write_var_string(name)
+}
+
+/// The parent is a nested type, named by the ID of the item that holds it.
+priv fn UpdateEncoder.write_nested_parent(mut e: UpdateEncoder, id: Id) {
+    e.rest.write_var_uint(0)
+    e.write_id(id)
+}
+
+priv fn UpdateEncoder.write_type(mut e: UpdateEncoder, kind: TypeKind) {
+    e.rest.write_var_uint(match kind {
+        .Array => ARRAY_TYPE,
+        .Map => MAP_TYPE,
+        .Text => TEXT_TYPE,
+        .Unfetched => assert false,
+    })
 }
 
 priv fn UpdateEncoder.write_string(mut e: UpdateEncoder, s: str) {
@@ -113,6 +135,11 @@ priv fn UpdateEncoder.write_any_number(mut e: UpdateEncoder, x: f64) {
 /// Writes the item from unit `offset` on.
 priv fn write_item(mut e: UpdateEncoder, store: Store, key: std.SlotMap.Key<Item>, offset: u64) {
     let it = item(store, key)
+    if it.content is .Gc {
+        e.write_info(GC_REF)
+        e.write_len(it.len - offset)
+        return
+    }
     let origin: Option<Id> = if offset > 0 {
         .Some(Id { client: it.id.client, clock: it.id.clock + offset - 1 })
     } else {
@@ -123,6 +150,8 @@ priv fn write_item(mut e: UpdateEncoder, store: Store, key: std.SlotMap.Key<Item
         .Binary(_) => BINARY_REF,
         .String(_) => STRING_REF,
         .Deleted => DELETED_REF,
+        .Type(_) => TYPE_REF,
+        .Gc => assert false,
     }
     let info = kind
         | (if origin.is_some() { HAS_ORIGIN } else { 0 })
@@ -137,7 +166,10 @@ priv fn write_item(mut e: UpdateEncoder, store: Store, key: std.SlotMap.Key<Item
     }
     // With a neighbour to copy them from, a reader needs neither the parent nor the key.
     if origin.is_none() && it.right_origin.is_none() {
-        e.write_root_parent(store.types[it.parent].name)
+        match store.types[it.parent].item {
+            .Some(id) => e.write_nested_parent(id),
+            .None => e.write_root_parent(store.types[it.parent].name),
+        }
         if it.sub is .Some(sub) {
             e.write_string(sub)
         }
@@ -154,6 +186,8 @@ priv fn write_item(mut e: UpdateEncoder, store: Store, key: std.SlotMap.Key<Item
         // An offset inside a surrogate pair writes U+FFFD and leaves the document as it is.
         .String(units) => e.write_string(str_of(units.view_of()[offset..units.len()])),
         .Deleted => e.write_len(it.len - offset),
+        .Type(index) => e.write_type(store.types[index].kind),
+        .Gc => assert false,
     }
 }
 

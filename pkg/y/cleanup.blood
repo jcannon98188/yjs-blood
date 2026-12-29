@@ -11,6 +11,8 @@ pub enum ContentKind {
     String
     /// Only a length: collected before, or written that way.
     Deleted
+    /// A shared type, with everything in it.
+    Type
 }
 
 /// What a `gc_filter` is told about a deleted struct: the units from `clock` on that `client` wrote
@@ -19,7 +21,7 @@ pub struct ItemInfo {
     pub client: u64
     pub clock: u64
     pub len: u64
-    /// The name of the root that holds it.
+    /// The name of the root that holds it, or empty in a nested type.
     pub parent: str
     /// The map key, for an entry.
     pub key: Option<str>
@@ -38,6 +40,8 @@ priv fn info(store: Store, it: Item) -> y.ItemInfo {
             .Binary(_) => .Binary,
             .String(_) => .String,
             .Deleted => .Deleted,
+            .Type(_) => .Type,
+            .Gc => assert false,
         },
     }
 }
@@ -54,13 +58,55 @@ priv fn collect(mut store: Store, deleted: Vec<Range>, filter: (y.ItemInfo) -> b
             if it.id.clock >= range.clock + range.len {
                 break
             }
-            if it.deleted && filter(info(store, it)) {
+            if it.deleted && !(it.content is .Gc) && filter(info(store, it)) {
+                if it.content is .Type(index) {
+                    collect_children(mut store, index)
+                }
                 let slot = slot(store, key)
                 let items = store.items.values_mut()
                 items[slot].content = .Deleted
             }
         }
     }
+}
+
+/// Turns everything in a collected type, its history too and whatever the filter says, into `GC`
+/// structs, and empties the type. Ported from `ContentType.gc`, with a worklist for its recursion.
+priv fn collect_children(mut store: Store, holder: u64) {
+    let pending: Vec<u64> = [holder]
+    loop () {
+        let .Some(parent) = pop_last(mut pending) else { break }
+        let next = store.types[parent].start
+        while next is .Some(key) {
+            next = item(store, key).right
+            bury(mut store, mut pending, key)
+        }
+        for name in store.types[parent].keys {
+            next = store.types[parent].map.get_cloned(name)
+            while next is .Some(key) {
+                next = item(store, key).left
+                bury(mut store, mut pending, key)
+            }
+        }
+        store.types[parent].start = .None
+        store.types[parent].root = .None
+        store.types[parent].map = std.BTreeMap.new()
+        store.types[parent].keys = []
+    }
+}
+
+/// Makes a child of a collected type a `GC` struct, and queues the type it held.
+priv fn bury(mut store: Store, mut pending: Vec<u64>, key: std.SlotMap.Key<Item>) {
+    if item(store, key).content is .Type(index) {
+        pending.push(index)
+    }
+    let at = slot(store, key)
+    let items = store.items.values_mut()
+    items[at].left = .None
+    items[at].right = .None
+    items[at].sub = .None
+    items[at].content = .Gc
+    items[at].node = loose_node()
 }
 
 /// Joins the structs around everything in `deleted`.
@@ -143,11 +189,17 @@ priv fn merge_with_lefts(mut store: Store, client: u64, pos: u64) -> u64 {
 priv fn mergeable(store: Store, left_key: std.SlotMap.Key<Item>, right_key: std.SlotMap.Key<Item>) -> bool {
     let left = item(store, left_key)
     let right = item(store, right_key)
+    if left.content is .Gc {
+        // Yjs joins any two adjacent `GC` structs.
+        return right.content is .Gc && left.id.client == right.id.client && left.id.clock + left.len == right.id.clock
+    }
     let same_kind = match left.content {
         .Any(_) => right.content is .Any(_),
         .Binary(_) => false,
         .String(_) => right.content is .String(_),
         .Deleted => right.content is .Deleted,
+        .Type(_) => false,
+        .Gc => false,
     }
     same_kind
         && left.deleted == right.deleted
@@ -159,7 +211,8 @@ priv fn mergeable(store: Store, left_key: std.SlotMap.Key<Item>, right_key: std.
 }
 
 priv fn merge(mut store: Store, left: std.SlotMap.Key<Item>, right: std.SlotMap.Key<Item>) {
-    if item(store, right).sub.is_none() {
+    let linked = !(item(store, right).content is .Gc)
+    if linked && item(store, right).sub.is_none() {
         tree_remove(mut store, right)
     }
     let .Some(gone) = store.items.remove(right) else { assert false }
@@ -189,12 +242,14 @@ priv fn merge(mut store: Store, left: std.SlotMap.Key<Item>, right: std.SlotMap.
         }
         // Refused by `mergeable`.
         .Binary(_) => assert false,
+        .Type(_) => assert false,
         .Deleted => {}
+        .Gc => items[at].content = .Gc
     }
     if after is .Some(r) {
         set_left(mut store, r, .Some(left))
     }
-    if item(store, left).sub.is_none() {
+    if linked && item(store, left).sub.is_none() {
         refresh_up(mut store, .Some(left))
     }
 }

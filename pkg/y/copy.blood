@@ -1,0 +1,181 @@
+// Inserting a copy of a shared type: Yjs's `clone` followed by an insert. Ported from yjs 13.6.33,
+// the `clone` and `_integrate` methods of `types/YArray.js`, `YMap.js` and `YText.js` (MIT, (c)
+// Kevin Jahns and contributors).
+//
+// What is to be copied is read in full before anything is written, so the source may hold the place
+// the copy goes, or lose it. Reading and writing are both worklists, as peers choose how deep types
+// nest.
+//
+// A text's types are copied like any other. Yjs's `YText.clone` puts the type itself in the copy.
+namespace y
+
+/// Puts a copy of `source`, a type of this document, before the value at `index`, and answers it.
+///
+/// The copy holds what `source` shows now, in new structs. A value that the new type cannot take,
+/// which only a peer can have written, fails the call and keeps what was copied before it.
+pub fn Array.insert_copy(
+    a: y.Array,
+    mut tx: y.Txn,
+    index: u64,
+    source: y.Shared,
+) -> y.Shared fails { y.LengthExceeded, y.ValueError } {
+    let shots = snapshot(tx.doc.store, source.index(), true)
+    let left = left_of(mut tx.doc, a.index, index)?
+    write_copy(mut tx.doc, a.index, left, shots)?
+}
+
+/// `insert_copy` of a type of another document.
+pub fn Array.insert_copy_from(
+    a: y.Array,
+    mut tx: y.Txn,
+    index: u64,
+    from: y.Doc,
+    source: y.Shared,
+) -> y.Shared fails { y.LengthExceeded, y.ValueError } {
+    let shots = snapshot(from.store, source.index(), true)
+    let left = left_of(mut tx.doc, a.index, index)?
+    write_copy(mut tx.doc, a.index, left, shots)?
+}
+
+/// Puts a copy of `source` at the very end.
+pub fn Array.push_copy(a: y.Array, mut tx: y.Txn, source: y.Shared) -> y.Shared fails { y.ValueError } {
+    let shots = snapshot(tx.doc.store, source.index(), true)
+    let left = last_item(tx.doc.store, a.index)
+    write_copy(mut tx.doc, a.index, left, shots)?
+}
+
+/// `push_copy` of a type of another document.
+pub fn Array.push_copy_from(
+    a: y.Array,
+    mut tx: y.Txn,
+    from: y.Doc,
+    source: y.Shared,
+) -> y.Shared fails { y.ValueError } {
+    let shots = snapshot(from.store, source.index(), true)
+    let left = last_item(tx.doc.store, a.index)
+    write_copy(mut tx.doc, a.index, left, shots)?
+}
+
+/// Sets `key` to a copy of `source`, a type of this document, and answers it.
+pub fn Map.set_copy(m: y.Map, mut tx: y.Txn, key: str, source: y.Shared) -> y.Shared fails { y.ValueError } {
+    let shots = snapshot(tx.doc.store, source.index(), true)
+    write_entry_copy(mut tx.doc, m.index, key, shots)?
+}
+
+/// `set_copy` of a type of another document.
+pub fn Map.set_copy_from(
+    m: y.Map,
+    mut tx: y.Txn,
+    key: str,
+    from: y.Doc,
+    source: y.Shared,
+) -> y.Shared fails { y.ValueError } {
+    let shots = snapshot(from.store, source.index(), true)
+    write_entry_copy(mut tx.doc, m.index, key, shots)?
+}
+
+priv fn Shared.index(shared: y.Shared) -> u64 {
+    match shared {
+        .Array(a) => a.index,
+        .Map(m) => m.index,
+        .Text(t) => t.index,
+    }
+}
+
+priv fn write_copy(
+    mut doc: y.Doc,
+    parent: u64,
+    left: Option<std.SlotMap.Key<Item>>,
+    shots: Vec<Snapshot>,
+) -> y.Shared fails { y.ValueError } {
+    let held = type_after(mut doc, parent, left, shots[0].kind)
+    fill(mut doc, held, shots)?
+    shared_at(doc.store, held)
+}
+
+priv fn write_entry_copy(mut doc: y.Doc, parent: u64, key: str, shots: Vec<Snapshot>) -> y.Shared fails { y.ValueError } {
+    let held = set_type(mut doc, parent, key, shots[0].kind)
+    fill(mut doc, held, shots)?
+    shared_at(doc.store, held)
+}
+
+/// A new type that is being given the contents of one that was read.
+@derive(Copy)
+struct Filling {
+    /// The new type.
+    index: u64
+    /// What it is given, by its place in the snapshots.
+    shot: u64
+    /// The next part to write.
+    next: u64
+}
+
+/// Writes the snapshots into the new, empty type `held`, each type in full as soon as the item that
+/// holds it is in, which is the order Yjs's `_integrate` gives.
+priv fn fill(mut doc: y.Doc, held: u64, shots: Vec<Snapshot>) fails { y.ValueError } {
+    let open: Vec<Filling> = [Filling { index: held, shot: 0, next: 0 }]
+    loop () {
+        let .Some(at) = pop_last(mut open) else { break }
+        let kind = shots[at.shot].kind
+        let count = shots[at.shot].parts.len()
+        // An array's plain values, gathered to share structs.
+        let run: Vec<y.Value> = []
+        loop (next: u64 = at.next) {
+            if next == count {
+                append_values(mut doc, at.index, std.mem.replace(mut run, []))?
+                break
+            }
+            let part = shots[at.shot].parts[next]
+            match part.held {
+                .Value(value) => {
+                    if kind == .Map {
+                        let .Some(name) = part.key else { assert false }
+                        set_value(mut doc, at.index, name, value.clone())?
+                    } else if kind == .Text {
+                        let .Str(s) = value else { assert false }
+                        let left = last_item(doc.store, at.index)
+                        let _written = append(mut doc, at.index, left, .String(utf16_of(s)))
+                    } else {
+                        run.push(value.clone())
+                    }
+                    continue(next + 1)
+                }
+                .Type(inner) => {
+                    let child: u64 = 0
+                    if kind == .Map {
+                        let .Some(name) = part.key else { assert false }
+                        child = set_type(mut doc, at.index, name, shots[inner].kind)
+                    } else {
+                        append_values(mut doc, at.index, std.mem.replace(mut run, []))?
+                        let left = last_item(doc.store, at.index)
+                        child = type_after(mut doc, at.index, left, shots[inner].kind)
+                    }
+                    // Back here when the child is full.
+                    open.push(Filling { index: at.index, shot: at.shot, next: next + 1 })
+                    open.push(Filling { index: child, shot: inner, next: 0 })
+                    break
+                }
+            }
+        }
+    }
+}
+
+/// Puts plain values at the end of an array.
+priv fn append_values(mut doc: y.Doc, parent: u64, move values: Vec<y.Value>) fails { y.ValueError } {
+    let left = last_item(doc.store, parent)
+    insert_after(mut doc, parent, left, move values)?
+}
+
+/// Puts an item of `content` after `left`, or first.
+priv fn append(
+    mut doc: y.Doc,
+    parent: u64,
+    left: Option<std.SlotMap.Key<Item>>,
+    move content: Content,
+) -> Option<std.SlotMap.Key<Item>> {
+    let right = match left {
+        .Some(key) => item(doc.store, key).right,
+        .None => doc.store.types[parent].start,
+    }
+    place_item(mut doc, parent, left, right, move content)
+}

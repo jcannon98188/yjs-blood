@@ -10,7 +10,7 @@ priv fn check_store(store: Store) {
             assert it.id.client == client.id && it.len > 0
             assert i == 0 || it.id.clock == clock
             clock = it.id.clock + it.len
-            if it.sub.is_none() {
+            if it.sub.is_none() && !(it.content is .Gc) {
                 in_sequences += 1
             }
         }

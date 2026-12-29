@@ -76,8 +76,8 @@ priv fn integrate(mut store: Store, mut deleted: Vec<Range>, move new: NewItem) 
     let client = client_slot(mut store, id.client)
     assert client_state(store, client) == id.clock
     store.clients[client].structs.push(key)
-    // A set that lost to a later one.
-    if sub.is_some() && right.is_some() {
+    // Written into a deleted type, or a set that lost to a later one.
+    if parent_deleted(store, parent) || (sub.is_some() && right.is_some()) {
         delete_item(mut store, mut deleted, key)
     }
 }
@@ -141,12 +141,68 @@ priv fn struct_at(store: Store, id: Id) -> std.SlotMap.Key<Item> {
     store.clients[client].structs[find_index(store, client, id.clock)]
 }
 
-/// Marks an item deleted and notes it for the transaction. Its content goes at cleanup.
+/// Puts a `GC` struct at the end of its client's structs.
+priv fn integrate_gc(mut store: Store, id: Id, len: u64) {
+    let key = store.items.insert(Item {
+        id,
+        len,
+        origin: .None,
+        right_origin: .None,
+        left: .None,
+        right: .None,
+        parent: 0,
+        sub: .None,
+        deleted: true,
+        content: .Gc,
+        node: loose_node(),
+    })
+    let client = client_slot(mut store, id.client)
+    assert client_state(store, client) == id.clock
+    store.clients[client].structs.push(key)
+}
+
+/// Deletes an item and, if it holds a type, everything in it: a worklist, as peers choose how deep
+/// types nest. Ported from `Item.delete` and `ContentType.delete`.
 priv fn delete_item(mut store: Store, mut deleted: Vec<Range>, key: std.SlotMap.Key<Item>) {
+    if !mark_deleted(mut store, mut deleted, key) || !(item(store, key).content is .Type(_)) {
+        return
+    }
+    let pending: Vec<std.SlotMap.Key<Item>> = [key]
+    loop () {
+        let .Some(holder) = pop_last(mut pending) else { break }
+        let parent: u64 = match item(store, holder).content {
+            .Type(index) => index,
+            _ => continue,
+        }
+        let children: Vec<std.SlotMap.Key<Item>> = []
+        let next = store.types[parent].start
+        while next is .Some(child) {
+            children.push(child)
+            next = item(store, child).right
+        }
+        for name in store.types[parent].keys {
+            if store.types[parent].map.get_cloned(name) is .Some(current) {
+                children.push(current)
+            }
+        }
+        for child in children {
+            if mark_deleted(mut store, mut deleted, child) {
+                pending.push(child)
+            } else {
+                let id = item(store, child).id
+                store.revisit.push(id)
+            }
+        }
+    }
+}
+
+/// Marks an item deleted and notes it for the transaction, unless it is already. Its content goes at
+/// cleanup.
+priv fn mark_deleted(mut store: Store, mut deleted: Vec<Range>, key: std.SlotMap.Key<Item>) -> bool {
     let at = slot(store, key)
     let items = store.items.values_mut()
     if items[at].deleted {
-        return
+        return false
     }
     items[at].deleted = true
     let range = Range { client: items[at].id.client, clock: items[at].id.clock, len: items[at].len }
@@ -154,6 +210,7 @@ priv fn delete_item(mut store: Store, mut deleted: Vec<Range>, key: std.SlotMap.
     if items[at].sub.is_none() {
         refresh_up(mut store, .Some(key))
     }
+    true
 }
 
 /// Cuts an item of `len` units after its first `at`, and answers the right half and its ID.
@@ -178,6 +235,9 @@ priv fn split_item(mut store: Store, key: std.SlotMap.Key<Item>, at: u64) -> (st
         }
         // Its one unit is never cut.
         .Binary(_) => assert false,
+        .Type(_) => assert false,
+        // Never cut: Yjs cuts no `GC` struct.
+        .Gc => assert false,
         .Deleted => {}
     }
     items[place].len = at
@@ -234,7 +294,9 @@ priv fn content_len(content: Content) -> u64 {
         .Any(values) => values.len(),
         .Binary(_) => 1,
         .String(units) => units.len(),
+        .Type(_) => 1,
         .Deleted => assert false,
+        .Gc => assert false,
     }
 }
 

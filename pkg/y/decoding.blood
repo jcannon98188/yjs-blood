@@ -15,8 +15,12 @@ struct StructRef {
     right_origin: Option<Id>
     /// The root that holds it. Only a struct with neither origin says.
     parent: Option<str>
+    /// The unit that holds the nested type that holds it, said in the same case.
+    parent_id: Option<Id>
     sub: Option<str>
     content: Content
+    /// The kind of the type a `.Type` content holds. The type is made when the struct goes in.
+    holds: Option<TypeKind>
 }
 
 /// The structs of one client, the next one last.
@@ -58,23 +62,41 @@ priv fn read_structs(mut r: std.bytes.Reader) -> std.BTreeMap<u64, Vec<StructRef
 /// One struct. A struct of no units fails, and so does one that would end past the largest clock.
 priv fn read_struct(mut r: std.bytes.Reader, id: Id) -> StructRef fails { lib0.Malformed } {
     let info = lib0.read_u8(mut r)?
+    let kind = info & 0x1f
+    if kind == GC_REF {
+        // Nothing but a length, whatever the other bits say.
+        let len = lib0.read_var_uint(mut r)?
+        check_end(id, len)?
+        return StructRef {
+            id,
+            len,
+            origin: .None,
+            right_origin: .None,
+            parent: .None,
+            parent_id: .None,
+            sub: .None,
+            content: .Gc,
+            holds: .None,
+        }
+    }
     let origin: Option<Id> = if info & HAS_ORIGIN != 0 { .Some(read_id(mut r)?) } else { .None }
     let right_origin: Option<Id> = if info & HAS_RIGHT_ORIGIN != 0 { .Some(read_id(mut r)?) } else { .None }
     let parent: Option<str> = .None
+    let parent_id: Option<Id> = .None
     let sub: Option<str> = .None
     if origin.is_none() && right_origin.is_none() {
-        // A nested type as parent is not held yet.
-        if lib0.read_var_uint(mut r)? != 1 {
-            fail lib0.Malformed {}
+        if lib0.read_var_uint(mut r)? == 1 {
+            parent = .Some(lib0.read_var_string(mut r)?)
+        } else {
+            parent_id = .Some(read_id(mut r)?)
         }
-        parent = .Some(lib0.read_var_string(mut r)?)
         if info & HAS_SUB != 0 {
             sub = .Some(lib0.read_var_string(mut r)?)
         }
     }
-    let kind = info & 0x1f
     let len: u64 = 1
     let content: Content = .Deleted
+    let holds: Option<TypeKind> = .None
     if kind == DELETED_REF {
         len = lib0.read_var_uint(mut r)?
     } else if kind == BINARY_REF {
@@ -90,14 +112,32 @@ priv fn read_struct(mut r: std.bytes.Reader, id: Id) -> StructRef fails { lib0.M
             values.push(read_any(mut r)?)
         }
         content = .Any(move values)
+    } else if kind == TYPE_REF {
+        let type_ref = lib0.read_var_uint(mut r)?
+        holds = if type_ref == ARRAY_TYPE {
+            .Some(.Array)
+        } else if type_ref == MAP_TYPE {
+            .Some(.Map)
+        } else if type_ref == TEXT_TYPE {
+            .Some(.Text)
+        } else {
+            // The XML types are not held yet.
+            fail lib0.Malformed {}
+        }
+        content = .Type(0)
     } else {
         fail lib0.Malformed {}
     }
-    // Both are at most 2^53 - 1, so the sum cannot overflow. The clock after the struct must be one too.
-    if len == 0 || id.clock + len >= MAX_SAFE {
+    check_end(id, len)?
+    StructRef { id, len, origin, right_origin, parent, parent_id, sub, content, holds }
+}
+
+/// A struct has units, and the clock after it is at most 2^53 - 1.
+priv fn check_end(id: Id, len: u64) fails { lib0.Malformed } {
+    // The clock is below 2^53, and the length is checked before it is added.
+    if len == 0 || len >= MAX_SAFE || id.clock + len >= MAX_SAFE {
         fail lib0.Malformed {}
     }
-    StructRef { id, len, origin, right_origin, parent, sub, content }
 }
 
 /// An array or an object still being read.
