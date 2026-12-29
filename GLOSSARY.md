@@ -12,6 +12,10 @@ _Avoid_: the original, upstream (when Yjs itself is meant)
 Plain data that a document holds in a shared type or an attribute: undefined, null, boolean, number, bigint, string, binary, array or object. A shared type or a subdocument is not a value.
 _Avoid_: any, JSON value
 
+**XML node**:
+An XML element, XML text or XML hook. A peer can put other things among an XML element's children, and those are not XML nodes.
+_Avoid_: DOM node
+
 **Transaction**:
 A batch of changes to one document that observers are told about together. In the Blood implementation every write happens in one.
 

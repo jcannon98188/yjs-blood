@@ -46,6 +46,7 @@ A spec and architecture for a wire-compatible implementation of Yjs 13 in Blood,
 - [How a transaction owns the document](tickets/14-how-a-transaction-owns-the-document.md): `transact` moves the document into the `Txn` and a `defer` moves it back and runs cleanup; the body may fail, the observer may not (ADR 0006), and the document inside `Txn` is private.
 - [Keeping the position tree balanced against hostile edit orders](tickets/15-keeping-the-position-tree-balanced-against-hostile-edit-orde.md): The position tree is a deterministically balanced AVL tree, not a treap, so no peer's edit order can unbalance it and there is no seed to keep secret.
 - [Which hostile-input costs the port defends against](tickets/16-which-hostile-input-costs-the-port-defends-against.md): Peers are assumed hostile; the port is never asymptotically worse than Yjs (bar a log factor), fixes shared slowness only where bytes and behaviour are unchanged, keys peer data through `BTreeMap`, caps what one update may decode to, and does not promise to survive memory exhaustion.
+- [Shape of the XML types](tickets/17-shape-of-the-xml-types.md): Four `Copy` handles with no inheritance; the API inserts only XML nodes but reads whatever a peer sent; traversal, query and `toString` follow Yjs (Unicode case table included); only `toDOM` is omitted; every shared type gets "insert a copy" in place of `clone`.
 
 ## Not yet specified
 
