@@ -1,0 +1,14 @@
+namespace y
+
+// Expected bytes come from Yjs 13.6.33 on `new Y.Doc()`.
+test "an empty document's state vector names no clients" {
+    let doc = Doc.new(1, 0)
+    let sv = doc.encode_state_vector()
+    assert sv.view_of() == [0]
+}
+
+test "an empty document's update holds no structs and no deletes" {
+    let doc = Doc.new(1, 0)
+    let update = doc.encode_state_as_update()
+    assert update.view_of() == [0, 0]
+}

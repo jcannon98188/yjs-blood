@@ -2,4 +2,23 @@
 
 # yjs-blood
 
+A Blood implementation of the Yjs CRDT. The spec is `.tasklog/yjs-port/spec.md`.
+
+## Setup
+
+On Linux (WSL on Windows), with Clang 16+ and Node 26+. `workspace.blood` pins the one supported Blood version.
+
+```sh
+blood toolchain install 0.0.26
+(cd oracle && npm ci)
+```
+
+## Checks
+
+| Command | What it does |
+| --- | --- |
+| `node oracle/src/run.ts` | Builds the port and compares it byte for byte with Yjs on the saved scripts |
+| `(cd oracle && npm test && npm run typecheck)` | Tests of the driver and the harness protocol |
+| `blood test && blood check && blood lint` | The Blood packages |
+
 Created in [T3 Code](https://t3.codes).

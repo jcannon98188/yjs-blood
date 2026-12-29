@@ -1,0 +1,5 @@
+[
+  { "op": "newDoc", "clientID": 1 },
+  { "op": "updateV1", "doc": 0 },
+  { "op": "stateVector", "doc": 0 }
+]

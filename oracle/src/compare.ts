@@ -1,0 +1,48 @@
+import { inspect, isDeepStrictEqual } from 'node:util'
+import type { Result, Script, Step } from './script.ts'
+
+export type Report = { matches: boolean; lines: string[] }
+
+function name(step: Step): string {
+  switch (step.op) {
+    case 'newDoc':
+      return `new document, client ${step.clientID}`
+    case 'stateVector':
+      return `state vector of doc ${step.doc}`
+    case 'updateV1':
+      return `v1 update of doc ${step.doc}`
+    case 'echo':
+      return 'echo'
+  }
+}
+
+function show(result: Result): string {
+  switch (result.kind) {
+    case 'nothing':
+      return 'nothing'
+    case 'bytes':
+      return Buffer.from(result.bytes).toString('hex')
+    case 'value':
+      return inspect(result.value, { depth: null, breakLength: Infinity })
+  }
+}
+
+/** One line for each step that answered something or differs. */
+export function compare(script: Script, yjs: Result[], port: Result[]): Report {
+  let matches = true
+  const lines: string[] = []
+  script.forEach((step, i) => {
+    // Node's Buffer and Uint8Array are not deep-equal, so bytes are compared as text.
+    const same =
+      yjs[i].kind === 'bytes' || port[i].kind === 'bytes'
+        ? yjs[i].kind === port[i].kind && show(yjs[i]) === show(port[i])
+        : isDeepStrictEqual(yjs[i], port[i])
+    if (!same) {
+      matches = false
+      lines.push(`DIFFER  ${name(step)}: Yjs ${show(yjs[i])}, port ${show(port[i])}`)
+    } else if (yjs[i].kind !== 'nothing') {
+      lines.push(`match   ${name(step)}: ${show(yjs[i])}`)
+    }
+  })
+  return { matches, lines }
+}

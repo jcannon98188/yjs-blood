@@ -1,0 +1,19 @@
+namespace lib0
+
+// Expected bytes come from lib0 0.2.121 `encoding.writeVarUint`.
+test "var uint takes seven bits a byte, least significant first" {
+    let e = Encoder.new()
+    e.write_var_uint(0)
+    e.write_var_uint(127)
+    e.write_var_uint(128)
+    e.write_var_uint(300)
+    let bytes = e.into_bytes()
+    assert bytes.view_of() == [0, 127, 128, 1, 172, 2]
+}
+
+test "var uint holds the largest client ID" {
+    let e = Encoder.new()
+    e.write_var_uint(9_007_199_254_740_991)
+    let bytes = e.into_bytes()
+    assert bytes.view_of() == [255, 255, 255, 255, 255, 255, 255, 15]
+}
