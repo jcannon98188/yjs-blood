@@ -1,0 +1,228 @@
+namespace y
+
+// Expected bytes come from Yjs 13.6.33 with `doc.clientID = 7`, on the text `doc.getText('t')`.
+
+priv fn typed(mut doc: y.Doc, mut updates: Vec<Vec<u8>>, body: (mut y.Txn) -> () fails E) fails E {
+    doc.transact(.{}, body, { mut d, event =>
+        if event == .Update { updates.push(d.update_v1()) }
+    })?
+}
+
+test "inserted strings are held in UTF-16 units" {
+    let doc = Doc.new(7, 0)
+    let t = doc.text("t")?
+    let updates: Vec<Vec<u8>> = []
+    typed(mut doc, mut updates, { mut tx => t.insert(mut tx, 0, "ab")? })?
+    typed(mut doc, mut updates, { mut tx => t.insert(mut tx, 2, "c")? })?
+    typed(mut doc, mut updates, { mut tx => t.insert(mut tx, 1, "é😀")? })?
+    assert updates.len() == 3
+    assert updates[0].view_of() == [1, 1, 7, 0, 4, 1, 1, 116, 2, 97, 98, 0]
+    assert updates[1].view_of() == [1, 1, 7, 2, 132, 7, 1, 1, 99, 0]
+    assert updates[2].view_of() == [1, 1, 7, 3, 196, 7, 0, 7, 1, 6, 195, 169, 240, 159, 152, 128, 0]
+    let full = doc.encode_state_as_update([0])?
+    assert full.view_of() == [1, 3, 7, 0, 4, 1, 1, 116, 1, 97, 132, 7, 0, 2, 98, 99, 196, 7, 0, 7, 1, 6, 195, 169, 240, 159, 152, 128, 0]
+    assert t.to_str(doc) == "aé😀bc"
+    assert t.len(doc) == 6
+    check_store(doc.store)
+}
+
+test "an insert goes after what was deleted before its place" {
+    let doc = Doc.new(7, 0)
+    let t = doc.text("t")?
+    let updates: Vec<Vec<u8>> = []
+    typed(mut doc, mut updates, { mut tx => t.insert(mut tx, 0, "abcd")? })?
+    typed(mut doc, mut updates, { mut tx => t.delete(mut tx, 1, 2)? })?
+    typed(mut doc, mut updates, { mut tx => t.insert(mut tx, 1, "x")? })?
+    typed(mut doc, mut updates, { mut tx => t.delete(mut tx, 0, 1)? })?
+    typed(mut doc, mut updates, { mut tx => t.insert(mut tx, 0, "y")? })?
+    assert updates.len() == 5
+    assert updates[1].view_of() == [0, 1, 7, 1, 1, 2]
+    assert updates[2].view_of() == [1, 1, 7, 4, 196, 7, 2, 7, 3, 1, 120, 0]
+    assert updates[3].view_of() == [0, 1, 7, 1, 0, 1]
+    assert updates[4].view_of() == [1, 1, 7, 5, 196, 7, 2, 7, 4, 1, 121, 0]
+    let full = doc.encode_state_as_update([0])?
+    assert full.view_of() == [1, 4, 7, 0, 1, 1, 1, 116, 3, 132, 7, 2, 1, 100, 196, 7, 2, 7, 3, 1, 120, 196, 7, 2, 7, 4, 1, 121, 1, 7, 1, 0, 3]
+    assert t.to_str(doc) == "yxd"
+    check_store(doc.store)
+
+    // At the end too, though an array inserts before what was deleted there.
+    let tail = Doc.new(7, 0)
+    let end = tail.text("t")?
+    let later: Vec<Vec<u8>> = []
+    typed(mut tail, mut later, { mut tx => end.insert(mut tx, 0, "abc")? })?
+    typed(mut tail, mut later, { mut tx => end.delete(mut tx, 2, 1)? })?
+    typed(mut tail, mut later, { mut tx => end.insert(mut tx, 2, "z")? })?
+    assert later[2].view_of() == [1, 1, 7, 3, 132, 7, 2, 1, 122, 0]
+    let bytes = tail.encode_state_as_update([0])?
+    assert bytes.view_of() == [1, 3, 7, 0, 4, 1, 1, 116, 2, 97, 98, 129, 7, 1, 1, 132, 7, 2, 1, 122, 1, 7, 1, 2, 1]
+    assert end.to_str(tail) == "abz"
+    check_store(tail.store)
+}
+
+// Yjs applies the delete and truncates silently; here the same part is applied and the call fails.
+test "a text delete past the end removes what there is and then fails" {
+    let doc = Doc.new(7, 0)
+    let t = doc.text("t")?
+    let updates: Vec<Vec<u8>> = []
+    typed(mut doc, mut updates, { mut tx => t.insert(mut tx, 0, "abc")? })?
+    let failed = try typed(mut doc, mut updates, { mut tx => t.delete(mut tx, 1, 9)? })
+    assert failed.is_err()
+    assert updates.len() == 2
+    assert updates[1].view_of() == [0, 1, 7, 1, 1, 2]
+    assert t.to_str(doc) == "a"
+    let full = doc.encode_state_as_update([0])?
+    assert full.view_of() == [1, 2, 7, 0, 4, 1, 1, 116, 1, 97, 129, 7, 0, 2, 1, 7, 1, 1, 2]
+    // Starting at or past the end removes nothing, and length 0 is no call at all.
+    let at_end = try typed(mut doc, mut updates, { mut tx => t.delete(mut tx, 1, 1)? })
+    let beyond = try typed(mut doc, mut updates, { mut tx => t.delete(mut tx, 9, 1)? })
+    assert at_end.is_err() && beyond.is_err()
+    typed(mut doc, mut updates, { mut tx => t.delete(mut tx, 9, 0)? })?
+    assert updates.len() == 2
+    check_store(doc.store)
+}
+
+// Yjs appends the string, or for an empty text writes it as the first thing there is.
+test "a text insert past the end fails and writes nothing" {
+    let doc = Doc.new(7, 0)
+    let t = doc.text("t")?
+    let updates: Vec<Vec<u8>> = []
+    let empty = try typed(mut doc, mut updates, { mut tx => t.insert(mut tx, 1, "x")? })
+    let deleted = try typed(mut doc, mut updates, { mut tx => t.delete(mut tx, 0, 1)? })
+    assert empty.is_err() && deleted.is_err()
+    typed(mut doc, mut updates, { mut tx => t.insert(mut tx, 0, "ab")? })?
+    let failed = try typed(mut doc, mut updates, { mut tx => t.insert(mut tx, 3, "x")? })
+    assert failed.is_err()
+    typed(mut doc, mut updates, { mut tx => t.insert(mut tx, 3, "")? })?
+    assert updates.len() == 1
+    assert t.to_str(doc) == "ab"
+    check_store(doc.store)
+}
+
+test "cutting a surrogate pair replaces both halves with U+FFFD" {
+    let doc = Doc.new(7, 0)
+    let t = doc.text("t")?
+    let updates: Vec<Vec<u8>> = []
+    typed(mut doc, mut updates, { mut tx => t.insert(mut tx, 0, "a😀b")? })?
+    typed(mut doc, mut updates, { mut tx => t.insert(mut tx, 2, "x")? })?
+    assert updates[1].view_of() == [1, 1, 7, 4, 196, 7, 1, 7, 2, 1, 120, 0]
+    assert t.to_str(doc) == "a�x�b"
+    assert t.len(doc) == 5
+    let full = doc.encode_state_as_update([0])?
+    assert full.view_of() == [1, 3, 7, 0, 4, 1, 1, 116, 4, 97, 239, 191, 189, 132, 7, 1, 4, 239, 191, 189, 98, 196, 7, 1, 7, 2, 1, 120, 0]
+    check_store(doc.store)
+
+    let other = Doc.new(7, 0)
+    let cut = other.text("t")?
+    let later: Vec<Vec<u8>> = []
+    typed(mut other, mut later, { mut tx => cut.insert(mut tx, 0, "😀😀")? })?
+    typed(mut other, mut later, { mut tx => cut.delete(mut tx, 1, 2)? })?
+    assert later[1].view_of() == [0, 1, 7, 1, 1, 2]
+    assert cut.to_str(other) == "��"
+    let bytes = other.encode_state_as_update([0])?
+    assert bytes.view_of() == [1, 3, 7, 0, 4, 1, 1, 116, 3, 239, 191, 189, 129, 7, 0, 2, 132, 7, 2, 3, 239, 191, 189, 1, 7, 1, 1, 2]
+    check_store(other.store)
+}
+
+test "writing from a clock inside a surrogate pair leaves the document alone" {
+    let doc = Doc.new(7, 0)
+    let t = doc.text("t")?
+    let updates: Vec<Vec<u8>> = []
+    typed(mut doc, mut updates, { mut tx => t.insert(mut tx, 0, "a😀b")? })?
+    let part = doc.encode_state_as_update([1, 7, 2])?
+    assert part.view_of() == [1, 1, 7, 2, 132, 7, 1, 4, 239, 191, 189, 98, 0]
+    assert t.to_str(doc) == "a😀b"
+}
+
+priv fn taken(mut doc: y.Doc, update: [u8]) fails { y.Malformed } {
+    doc.apply_update(update, .{}, { _, _ => })?
+}
+
+test "a peer reads the text it is sent" {
+    let doc = Doc.new(7, 0)
+    let t = doc.text("t")?
+    let updates: Vec<Vec<u8>> = []
+    typed(mut doc, mut updates, { mut tx => t.insert(mut tx, 0, "abcd")? })?
+    typed(mut doc, mut updates, { mut tx => t.delete(mut tx, 1, 2)? })?
+    typed(mut doc, mut updates, { mut tx => t.insert(mut tx, 1, "é😀")? })?
+    let peer = Doc.new(8, 0)
+    let theirs = peer.text("t")?
+    for update in updates {
+        taken(mut peer, update.view_of())?
+    }
+    assert theirs.to_str(peer) == "aé😀d"
+    let sent = doc.encode_state_as_update([0])?
+    let echoed = peer.encode_state_as_update([0])?
+    assert sent.view_of() == echoed.view_of()
+    check_store(peer.store)
+}
+
+// The first peer is sent "a" and half a pair, then the whole of "a😀b" by the same client.
+test "an update that overlaps a text partway through a pair is cut as Yjs cuts it" {
+    let peer = Doc.new(8, 0)
+    let t = peer.text("t")?
+    taken(mut peer, [1, 1, 7, 0, 4, 1, 1, 116, 4, 97, 239, 191, 189, 0])?
+    taken(mut peer, [1, 1, 7, 0, 4, 1, 1, 116, 6, 97, 240, 159, 152, 128, 98, 0])?
+    assert t.to_str(peer) == "a��b"
+    let echoed = peer.encode_state_as_update([0])?
+    assert echoed.view_of() == [1, 1, 7, 0, 4, 1, 1, 116, 8, 97, 239, 191, 189, 239, 191, 189, 98, 0]
+    check_store(peer.store)
+}
+
+test "a text struct that is cut short or is no UTF-8 is refused" {
+    let doc = Doc.new(8, 0)
+    let whole: Vec<u8> = [1, 1, 7, 0, 4, 1, 1, 116, 2, 195, 169, 0]
+    for len in 0..whole.len() {
+        let cut: Option<()> = try taken(mut doc, whole.view_of()[0..len])
+        assert cut.is_none()
+    }
+    let not_utf8: Option<()> = try taken(mut doc, [1, 1, 7, 0, 4, 1, 1, 116, 2, 195, 195, 0])
+    let empty: Option<()> = try taken(mut doc, [1, 1, 7, 0, 4, 1, 1, 116, 0, 0])
+    assert not_utf8.is_none() && empty.is_none()
+}
+
+test "byte offsets in the string and UTF-16 positions convert both ways" {
+    let doc = Doc.new(7, 0)
+    let t = doc.text("t")?
+    assert t.utf16_index(doc, 0) == .Some(0) && t.byte_offset(doc, 0) == .Some(0)
+    let updates: Vec<Vec<u8>> = []
+    // Two items, one deleted between them: neither counts.
+    typed(mut doc, mut updates, { mut tx => t.insert(mut tx, 0, "aé?b")? })?
+    typed(mut doc, mut updates, { mut tx => t.delete(mut tx, 2, 1)? })?
+    typed(mut doc, mut updates, { mut tx => t.insert(mut tx, 2, "😀")? })?
+    assert t.to_str(doc) == "aé😀b"
+    let index: Vec<Option<u64>> = []
+    for byte in 0..10 {
+        index.push(t.utf16_index(doc, byte))
+    }
+    assert index.view_of() == [.Some(0), .Some(1), .None, .Some(2), .None, .None, .None, .Some(4), .Some(5), .None]
+    let bytes: Vec<Option<u64>> = []
+    for at in 0..7 {
+        bytes.push(t.byte_offset(doc, at))
+    }
+    assert bytes.view_of() == [.Some(0), .Some(1), .Some(3), .None, .Some(7), .Some(8), .None]
+}
+
+// A peer can put values into a root this document reads as text. Yjs counts them in positions,
+// leaves them out of the string, and does not delete them.
+test "values a peer put in a text count as positions and stay" {
+    let doc = Doc.new(8, 0)
+    let t = doc.text("t")?
+    taken(mut doc, [1, 1, 7, 0, 8, 1, 1, 116, 2, 125, 1, 125, 2, 0])?
+    let updates: Vec<Vec<u8>> = []
+    typed(mut doc, mut updates, { mut tx => t.insert(mut tx, 1, "ab")? })?
+    assert t.len(doc) == 4 && t.to_str(doc) == "ab"
+    assert t.byte_offset(doc, 0) == .Some(0) && t.byte_offset(doc, 1) == .Some(0)
+    assert t.byte_offset(doc, 3) == .Some(2) && t.byte_offset(doc, 4) == .Some(2)
+    assert t.utf16_index(doc, 0) == .Some(0) && t.utf16_index(doc, 2) == .Some(3)
+    typed(mut doc, mut updates, { mut tx => t.delete(mut tx, 0, 2)? })?
+    assert t.len(doc) == 2 && t.to_str(doc) == ""
+    check_store(doc.store)
+}
+
+// Yjs hands an array half a surrogate pair, which a UTF-8 string cannot hold.
+test "a peer's text read as an array gives U+FFFD for each half of a pair" {
+    let doc = Doc.new(8, 0)
+    let a = doc.array("t")?
+    taken(mut doc, [1, 1, 7, 0, 4, 1, 1, 116, 5, 97, 240, 159, 152, 128, 0])?
+    assert a.to_vec(doc) == [.Str("a"), .Str("\u{fffd}"), .Str("\u{fffd}")]
+}

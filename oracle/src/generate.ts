@@ -130,6 +130,34 @@ const arrays: Family = {
   finalReads: ['x', 'y'].map((array): Step => ({ op: 'arrayToVec', doc: 0, array })),
 }
 
+// Mostly roots of their own. 'x' is also an array's name and 'm' a map's, so that a peer's values
+// land in a text, and its characters in an array.
+const textRoot = fc.oneof(
+  { weight: 6, arbitrary: fc.constantFrom('t', 'u') },
+  { weight: 1, arbitrary: fc.constantFrom('x', 'm') },
+)
+// Surrogate pairs often, so that positions cut them.
+const inserted = fc.oneof(
+  { weight: 2, arbitrary: fc.constantFrom('a', 'bc', '😀', 'a😀b', '😀😀', 'é€') },
+  { weight: 1, arbitrary: text },
+)
+
+const textOperation: fc.Arbitrary<Operation> = fc.oneof(
+  { weight: 3, arbitrary: fc.record({ op: fc.constant('textInsert' as const), text: textRoot, string: inserted, pick }) },
+  { weight: 2, arbitrary: fc.record({ op: fc.constant('textDelete' as const), text: textRoot, pick }) },
+)
+
+const texts: Family = {
+  operations: [{ weight: 10, arbitrary: textOperation }],
+  reads: [
+    { weight: 1, arbitrary: fc.record({ op: fc.constant('textLen' as const), doc, text: textRoot }) },
+    { weight: 1, arbitrary: fc.record({ op: fc.constant('textToString' as const), doc, text: textRoot }) },
+    { weight: 1, arbitrary: fc.record({ op: fc.constant('textByteOffset' as const), doc, text: textRoot, index: fc.nat(12) }) },
+    { weight: 1, arbitrary: fc.record({ op: fc.constant('textUtf16Index' as const), doc, text: textRoot, byte: fc.nat(20) }) },
+  ],
+  finalReads: ['t', 'u'].map((text): Step => ({ op: 'textToString', doc: 0, text })),
+}
+
 /** Values on their own, in no shared type. */
 const json: Family = {
   operations: [],
@@ -140,7 +168,7 @@ const json: Family = {
   finalReads: [],
 }
 
-const families = [maps, arrays, json]
+const families = [maps, arrays, texts, json]
 
 const { operations } = fc.letrec<{ operation: Operation; operations: Operation[] }>((tie) => ({
   operation: fc.oneof(

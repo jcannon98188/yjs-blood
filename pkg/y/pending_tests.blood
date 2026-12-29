@@ -119,3 +119,20 @@ test "two writers' pending structs and deletes join, and apply as the gaps fill"
     assert doc.encode_state_vector().view_of() == [2, 7, 2, 5, 3]
     assert doc.store.pending_structs.is_none()
 }
+
+// Client 7 types "z", "x😀y" and "é" into the text `t`, and the last two arrive first. A peer that
+// has the half of the pair is then sent the pending text from inside it.
+test "pending text is held, sent on and cut inside a surrogate pair as Yjs does" {
+    let doc = Doc.new(8, 0)
+    assert applied(mut doc, [1, 1, 7, 5, 132, 7, 4, 2, 195, 169, 0])?.len() == 0
+    assert applied(mut doc, [1, 1, 7, 1, 132, 7, 0, 6, 120, 240, 159, 152, 128, 121, 0])?.len() == 0
+    assert pending_structs(doc).view_of() == [0, 0, 2, 71, 1, 2, 0, 8, 0, 1, 132, 11, 8, 120, 240, 159, 152, 128, 121, 195, 169, 4, 1, 0, 0, 0, 1, 2, 1, 0]
+    assert full(doc)?.view_of() == [1, 2, 7, 1, 132, 7, 0, 6, 120, 240, 159, 152, 128, 121, 132, 7, 4, 2, 195, 169, 0]
+    let cut = doc.encode_state_as_update([1, 7, 3])?
+    assert cut.view_of() == [1, 2, 7, 3, 132, 7, 2, 4, 239, 191, 189, 121, 132, 7, 4, 2, 195, 169, 0]
+
+    let filled = applied(mut doc, [1, 1, 7, 0, 4, 1, 1, 116, 1, 122, 0])?
+    assert filled.len() == 1
+    assert doc.text("t")?.to_str(doc) == "zx😀yé"
+    assert full(doc)?.view_of() == [1, 1, 7, 0, 4, 1, 1, 116, 9, 122, 120, 240, 159, 152, 128, 121, 195, 169, 0]
+}

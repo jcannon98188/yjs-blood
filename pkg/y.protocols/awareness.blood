@@ -289,14 +289,19 @@ priv fn same_state(a: y.protocols.Awareness, client: u64, value: y.Value) -> boo
 }
 
 /// lib0's `equalityDeep`. NaN is unequal to itself, and an object is compared key by key from the
-/// first side, so a key the second lacks reads as undefined. A `constructor` property changes what
-/// lib0 takes the object to be.
+/// first side. lib0 takes what an object is from its `constructor` property: on the first side only
+/// an undefined one leaves it a plain object, and on the second any falsy one does.
 priv fn deep_equal(a: y.Value, b: y.Value) -> bool {
     match a {
         .Object(left) => {
             let .Object(right) = b else { return false }
-            if left.contains("constructor") || left.len() != right.len() {
+            if left.len() != right.len() {
                 return false
+            }
+            if left.get("constructor") is .Some(constructor) {
+                if !(constructor is .Undefined) {
+                    return false
+                }
             }
             if right.get("constructor") is .Some(constructor) {
                 if !is_falsy(constructor) {
@@ -305,7 +310,11 @@ priv fn deep_equal(a: y.Value, b: y.Value) -> bool {
             }
             for key in left.keys() {
                 let .Some(x) = left.get(key) else { assert false }
-                if !deep_equal(x, right.get(key) ?? .Undefined) {
+                let equal = match right.get(key) {
+                    .Some(other) => deep_equal(x, other),
+                    .None => equals_inherited(key, x),
+                }
+                if !equal {
                     return false
                 }
             }
@@ -324,6 +333,19 @@ priv fn deep_equal(a: y.Value, b: y.Value) -> bool {
             true
         }
         _ => a == b,
+    }
+}
+
+/// Whether `value` equals what a JavaScript object without the key `key` gives for it: undefined,
+/// unless `Object.prototype` has one. All of those are functions, which no value equals, but for
+/// `__proto__`, an object with no keys.
+priv fn equals_inherited(key: str, value: y.Value) -> bool {
+    match key {
+        "__proto__" => value is .Object(o) && o.len() == 0,
+        "constructor" | "__defineGetter__" | "__defineSetter__" | "hasOwnProperty" => false,
+        "__lookupGetter__" | "__lookupSetter__" | "isPrototypeOf" => false,
+        "propertyIsEnumerable" | "toString" | "valueOf" | "toLocaleString" => false,
+        _ => value is .Undefined,
     }
 }
 

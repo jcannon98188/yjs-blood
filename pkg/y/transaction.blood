@@ -42,6 +42,11 @@ pub fn Txn.array(mut tx: y.Txn, name: str) -> y.Array fails { y.TypeMismatch } {
     tx.doc.array(name)?
 }
 
+/// The root text called `name`, created if missing.
+pub fn Txn.text(mut tx: y.Txn, name: str) -> y.Text fails { y.TypeMismatch } {
+    tx.doc.text(name)?
+}
+
 /// What one transaction has to say at cleanup.
 struct Pending {
     origin: y.Origin

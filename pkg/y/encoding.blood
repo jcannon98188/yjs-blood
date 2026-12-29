@@ -1,5 +1,5 @@
 // Writing updates and state vectors. Ported from yjs 13.6.33, `utils/encoding.js` and the `write`
-// methods of `structs/Item.js`, `Skip.js`, `ContentAny.js` and `ContentDeleted.js` (MIT, (c) Kevin
+// methods of `structs/Item.js`, `Skip.js`, `ContentAny.js`, `ContentString.js` and `ContentDeleted.js` (MIT, (c) Kevin
 // Jahns and contributors).
 namespace y
 
@@ -7,6 +7,7 @@ namespace y
 const SKIP_REF: u8 = 10
 const DELETED_REF: u8 = 1
 const BINARY_REF: u8 = 3
+const STRING_REF: u8 = 4
 const ANY_REF: u8 = 8
 // The rest of the info byte.
 const HAS_ORIGIN: u8 = 0x80
@@ -115,6 +116,7 @@ priv fn write_head(
     let kind = match content {
         .Any(_) => ANY_REF,
         .Binary(_) => BINARY_REF,
+        .String(_) => STRING_REF,
         .Deleted => DELETED_REF,
     }
     let info = kind
@@ -141,6 +143,8 @@ priv fn write_content(mut e: UpdateEncoder, content: Content, len: u64, offset: 
         }
         // One unit, so there is never an offset into it.
         .Binary(bytes) => e.write_binary(bytes),
+        // An offset inside a surrogate pair writes U+FFFD and leaves the document as it is.
+        .String(units) => e.write_string(str_of(units.view_of()[offset..units.len()])),
         .Deleted => e.write_len(len - offset),
     }
 }

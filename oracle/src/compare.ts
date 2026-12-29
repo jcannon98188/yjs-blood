@@ -41,6 +41,13 @@ function name(step: Step): string {
     case 'arrayToVec':
     case 'arrayToValue':
       return `${step.op} ${inspect(step.array)} of doc ${step.doc}`
+    case 'textLen':
+    case 'textToString':
+      return `${step.op} ${inspect(step.text)} of doc ${step.doc}`
+    case 'textByteOffset':
+      return `${step.op} ${inspect(step.text)} ${step.index} of doc ${step.doc}`
+    case 'textUtf16Index':
+      return `${step.op} ${inspect(step.text)} ${step.byte} of doc ${step.doc}`
     case 'newAwareness':
       return `new awareness, client ${step.clientID}`
     case 'awarenessModify':

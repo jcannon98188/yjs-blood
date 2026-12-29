@@ -73,11 +73,9 @@ test "a pending struct that turns out wrong fails the update that reaches it" {
 }
 
 // Later tickets add these.
-test "collected structs, strings and nested parents are refused" {
+test "collected structs and nested parents are refused" {
     // A GC struct.
     assert fresh([1, 1, 5, 0, 0, 1, 0]) == REFUSED
-    // Text content.
-    assert fresh([1, 1, 5, 0, 4, 1, 1, 97, 1, 120, 0]) == REFUSED
     // A parent named by ID.
     assert fresh([1, 1, 5, 0, 8, 0, 1, 0, 1, 126, 0]) == REFUSED
 }

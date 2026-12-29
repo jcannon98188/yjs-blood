@@ -101,6 +101,10 @@ priv fn read_struct(mut d: UpdateDecoder, mut r: std.bytes.Reader, id: Id) -> St
         len = d.read_len(mut r)?
     } else if kind == BINARY_REF {
         content = .Binary(lib0.read_var_bytes(mut r)?)
+    } else if kind == STRING_REF {
+        let units = utf16_of(d.read_string(mut r)?)
+        len = units.len()
+        content = .String(move units)
     } else if kind == ANY_REF {
         len = d.read_len(mut r)?
         let values: Vec<y.Value> = []

@@ -102,6 +102,7 @@ priv fn slice_struct(move ref: StructRef, diff: u64) -> StructRef {
         let content = std.mem.replace(mut cut.content, .Deleted)
         match move content {
             .Any(values) => cut.content = .Any(values.slice(diff, values.len())),
+            .String(units) => cut.content = .String(split_units(mut units, diff)),
             other => cut.content = move other,
         }
     }
