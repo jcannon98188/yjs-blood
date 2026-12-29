@@ -59,6 +59,16 @@ for (const method of ['insert', 'delete'] as const) {
   }
 }
 
+// A fetch that turns an unfetched root into an XML fragment or element runs an empty transaction
+// while the type still holds its preliminary list of children, so to that transaction's observers it
+// has none, and a `push` goes in front. The port appends, which a Blood test covers.
+const fragmentLength = Object.getOwnPropertyDescriptor(Y.XmlFragment.prototype, 'length')!
+Object.defineProperty(Y.XmlFragment.prototype, 'length', {
+  get(this: any) {
+    return this.doc === null ? fragmentLength.get!.call(this) : this._length
+  },
+})
+
 /**
  * What Yjs throws for a call the script is meant to make and see fail. A map refuses a plain object
  * with a `constructor` property of its own. An array refuses that, a bigint and undefined.

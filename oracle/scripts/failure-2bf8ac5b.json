@@ -1,0 +1,18 @@
+[
+  { "op": "newDoc", "clientID": 18 },
+  { "op": "newDoc", "clientID": 25 },
+  {
+    "op": "react",
+    "doc": 0,
+    "reactions": [
+      { "on": "beforeTransaction", "ops": [] },
+      { "on": "beforeTransaction", "ops": [{ "op": "xmlPush", "fragment": "f", "node": "element", "name": "p" }] },
+      { "on": "beforeObserverCalls", "fragment": "f" }
+    ]
+  },
+  {
+    "op": "syncRead",
+    "doc": 0,
+    "message": { "$": "binary", "value": [1, 12, 1, 1, 25, 0, 7, 1, 1, 102, 3, 1, 112, 0] }
+  }
+]

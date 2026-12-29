@@ -315,6 +315,7 @@ The one-hour deep run is not a condition for each milestone. It is run once, on 
 - The empty transaction's `BeforeTransaction` is told when the observer returns, or before the next transaction it starts, not inside the fetch.
 - Fetching a new root array, XML fragment or XML element outside any transaction or observer runs no empty transaction.
 - An observer of that empty transaction that fetches the same name gets the same type (Yjs makes a second one, and encoding throws once it is written to).
+- An observer of that empty transaction finds in a fragment or element what a peer wrote there, and pushes after it (Yjs reads its length as 0 there, and pushes in front).
 - An observer passed to a transaction started from an observer while a transaction is being cleaned up is told only `BeforeTransaction`; the outermost call's observer is told the rest.
 - The outermost call's `gc_filter` also serves the queued transactions.
 
