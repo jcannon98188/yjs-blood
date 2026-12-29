@@ -94,10 +94,11 @@ test "a pending struct that turns out wrong fails the update that reaches it" {
     assert outcome(mut doc, [1, 1, 5, 0, 8, 1, 1, 97, 1, 126, 0]) == APPLIED
 }
 
-// Later tickets add these.
-test "XML types are refused" {
-    // An XML element in the root `a`.
-    assert fresh([1, 1, 5, 0, 7, 1, 1, 97, 3, 1, 112, 0]) == REFUSED
+// Yjs has seven kinds of types, and fails on any other.
+test "an unknown kind of type is refused, and so is an element with no name" {
+    assert fresh([1, 1, 5, 0, 7, 1, 1, 97, 7, 0]) == REFUSED
+    assert fresh([1, 1, 5, 0, 7, 1, 1, 97, 3, 1, 112, 0]) == APPLIED
+    assert fresh([1, 1, 5, 0, 7, 1, 1, 97, 3]) == REFUSED
 }
 
 test "a GC struct of no units, or one that ends past the largest clock, is refused" {

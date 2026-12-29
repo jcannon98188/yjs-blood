@@ -29,6 +29,8 @@ function name(step: Step): string {
       return `events of doc ${step.doc}`
     case 'nestedRead':
       return `nestedRead ${inspect(step.at, { breakLength: Infinity })} of doc ${step.doc}`
+    case 'xmlRead':
+      return `xmlRead ${inspect(step.at, { breakLength: Infinity })} ${inspect(step.selector)} of doc ${step.doc}`
     case 'deliver':
       return `delivery of ${step.count} ${step.v2 ? 'v2 ' : ''}updates to doc ${step.to}`
     case 'apply':

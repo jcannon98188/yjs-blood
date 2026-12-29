@@ -5,7 +5,9 @@ import * as Y from 'yjs'
 import { observerOracle } from './observe.ts'
 import { syncOracle } from './sync.ts'
 import { positionOracle } from './positions.ts'
-import type { ArrayOperation, GcFilter, NestedOperation, Operation, Pick, Place, Result, Script, Source, Step, TextOperation, TypeKind, Value } from './script.ts'
+import { isShared, kindIndex, kindOf, newType, rootType, type Shared } from './kinds.ts'
+import { isNode, readXml } from './xml.ts'
+import type { ArrayOperation, GcFilter, NestedOperation, Operation, Pick, Place, Result, Script, Source, Step, TextOperation, Value, XmlOperation } from './script.ts'
 
 class ScriptFailed extends Error {}
 
@@ -37,7 +39,7 @@ function expected(error: unknown): boolean {
 }
 
 /** Turns a position left open into one in an array or text of `length` units. */
-function resolve(operation: (ArrayOperation | TextOperation | NestedOperation) & { pick?: Pick }, length: number) {
+function resolve(operation: (ArrayOperation | TextOperation | NestedOperation | XmlOperation) & { pick?: Pick }, length: number) {
   const { pick } = operation
   if (!pick) return
   delete operation.pick
@@ -48,10 +50,17 @@ function resolve(operation: (ArrayOperation | TextOperation | NestedOperation) &
     operation.op === 'textEmbed' ||
     operation.op === 'textInsertInto' ||
     operation.op === 'insertType' ||
-    operation.op === 'insertCopy'
+    operation.op === 'insertCopy' ||
+    operation.op === 'xmlInsert' ||
+    operation.op === 'xmlInsertCopy'
   ) {
     operation.index = pick.over ? length + 1 + (pick.at % 2) : pick.at % (length + 1)
-  } else if (operation.op === 'remove' || operation.op === 'textDelete' || operation.op === 'textFormat') {
+  } else if (
+    operation.op === 'remove' ||
+    operation.op === 'textDelete' ||
+    operation.op === 'textFormat' ||
+    operation.op === 'xmlDelete'
+  ) {
     const index = pick.at % (length + 1)
     operation.index = index
     const rest = length - index
@@ -153,7 +162,7 @@ function applyText(text: Y.Text, operation: TextOperation) {
       break
     case 'textInsertInto':
       checkFormatted(...Object.values(operation.attributes))
-      insert(new KINDS[operation.type](), own(operation.attributes))
+      insert(newType(operation.type), own(operation.attributes))
       break
     case 'textApplyDelta': {
       // Yjs throws on a delete while the text has no items at all, where the port does nothing,
@@ -223,7 +232,7 @@ function readText(text: Y.Text, step: TextRead): unknown {
     case 'textToDelta':
       return text.toDelta().map(({ insert, attributes = {} }: { insert: unknown; attributes?: object }) =>
         insert instanceof Y.AbstractType
-          ? [1, ['array', 'map', 'text'].indexOf(kindOf(insert as Shared)), deepWellFormed(attributes)]
+          ? [1, kindIndex(insert), deepWellFormed(attributes)]
           : [0, deepWellFormed(insert), deepWellFormed(attributes)],
       )
     case 'textAttributes':
@@ -281,23 +290,28 @@ function read(value: () => unknown): Result {
   }
 }
 
-type Shared = Y.Array<unknown> | Y.Map<unknown> | Y.Text
-
-const KINDS = { array: Y.Array, map: Y.Map, text: Y.Text }
-
-const kindOf = (type: Shared): TypeKind => (type instanceof Y.Array ? 'array' : type instanceof Y.Map ? 'map' : 'text')
-
-const isShared = (value: unknown): value is Shared => Object.values(KINDS).some((kind) => value instanceof kind)
-
 /** The index or key of each type directly inside `type`. */
 function children(type: Shared): [number | string, Shared][] {
   const found: [number | string, Shared][] = []
-  if (type instanceof Y.Array) {
-    type.toArray().forEach((value, index) => isShared(value) && found.push([index, value]))
-  } else if (type instanceof Y.Map) {
-    for (const [key, value] of type.entries()) if (isShared(value)) found.push([key, value])
+  const add = (segment: number | string, value: unknown) => isShared(value) && found.push([segment, value])
+  if (type instanceof Y.Array || type instanceof Y.XmlFragment) {
+    type.toArray().forEach((value, index) => add(index, value))
+  }
+  if (type instanceof Y.Map) {
+    for (const [key, value] of type.entries()) add(key, value)
+  } else if (type instanceof Y.XmlElement || type instanceof Y.XmlText) {
+    for (const [key, value] of Object.entries(type.getAttributes())) add(key, value)
   }
   return found
+}
+
+/** What is directly inside `type` at an index or a key. */
+function child(type: Shared, segment: number | string): unknown {
+  if (typeof segment === 'number') {
+    return type instanceof Y.Array || type instanceof Y.XmlFragment ? type.get(segment) : undefined
+  }
+  if (type instanceof Y.Map) return type.get(segment)
+  return type instanceof Y.XmlElement || type instanceof Y.XmlText ? type.getAttribute(segment) : undefined
 }
 
 /**
@@ -305,28 +319,23 @@ function children(type: Shared): [number | string, Shared][] {
  * throws, as does a path that leads nowhere.
  */
 function find(doc: Y.Doc, place: Place): Shared {
-  let type: Shared =
-    place.kind === 'array' ? doc.getArray(place.root) : place.kind === 'map' ? doc.getMap(place.root) : doc.getText(place.root)
+  if (place.kind === 'hook') throw new ScriptFailed()
+  let type: Shared = rootType(doc, place.kind, place.root)
   if (place.path === undefined) {
     const path: (number | string)[] = []
     for (const pick of place.picks ?? []) {
       const found = children(type)
       if (found.length === 0) break
-      const [segment, child] = found[pick % found.length]
+      const [segment, next] = found[pick % found.length]
       path.push(segment)
-      type = child
+      type = next
     }
     place.path = path
     delete place.picks
     return type
   }
   for (const segment of place.path) {
-    const next: unknown =
-      type instanceof Y.Array && typeof segment === 'number'
-        ? type.get(segment)
-        : type instanceof Y.Map && typeof segment === 'string'
-          ? type.get(segment)
-          : undefined
+    const next = child(type, segment)
     if (!isShared(next)) throw new ScriptFailed()
     type = next
   }
@@ -348,6 +357,31 @@ function apply(docs: Docs, operations: Operation[]) {
   for (const operation of operations) applyOne(docs, operation)
 }
 
+type MapWrites = { set(key: string, value: unknown): unknown; delete(key: string): unknown; clear(): unknown }
+
+/** A map, or the attributes of an XML element or text written as one. */
+function asMap(target: Shared): MapWrites {
+  if (target instanceof Y.Map) return target
+  if (!(target instanceof Y.XmlElement || target instanceof Y.XmlText)) throw new ScriptFailed()
+  return {
+    set: (key: string, value: unknown) => (target.setAttribute(key, value as string), value),
+    delete: (key: string) => target.removeAttribute(key),
+    clear: () =>
+      target.doc!.transact(() => {
+        for (const [key, item] of target._map) if (!item.deleted) target.removeAttribute(key)
+      }),
+  }
+}
+
+/** A node to copy into an XML tree, which nothing else is. */
+function cloneNode(docs: Docs, operation: Operation & { from: Source }): Y.XmlElement {
+  const source = operation.from
+  source.doc = (source.doc ?? docs.current) % docs.all.length
+  const found = find(docs.all[source.doc], source)
+  if (!isNode(found)) throw new ScriptFailed()
+  return found.clone() as Y.XmlElement
+}
+
 /** `target` is the type a `within` around the operation named. */
 function applyOne(docs: Docs, operation: Operation, target?: Shared) {
   const doc = docs.all[docs.current]
@@ -356,7 +390,8 @@ function applyOne(docs: Docs, operation: Operation, target?: Shared) {
     if (!(target instanceof kind)) throw new ScriptFailed()
     return target
   }
-  const map = (name: string) => to<Y.Map<unknown>>(Y.Map, () => doc.getMap(name))
+  const map = (name: string) => (target === undefined ? doc.getMap(name) : asMap(target))
+  const fragment = (name: string) => to<Y.XmlFragment>(Y.XmlFragment, () => doc.getXmlFragment(name))
   const array = (name: string) => to<Y.Array<unknown>>(Y.Array, () => doc.getArray(name))
   switch (operation.op) {
     case 'set':
@@ -396,14 +431,14 @@ function applyOne(docs: Docs, operation: Operation, target?: Shared) {
     case 'insertType': {
       const into = array(operation.array)
       resolve(operation, into.length)
-      forget(into, () => into.insert(operation.index!, [new KINDS[operation.type]()]))
+      forget(into, () => into.insert(operation.index!, [newType(operation.type, operation.name)]))
       break
     }
     case 'pushType':
-      array(operation.array).push([new KINDS[operation.type]()])
+      array(operation.array).push([newType(operation.type, operation.name)])
       break
     case 'setType':
-      map(operation.map).set(operation.key, new KINDS[operation.type]())
+      map(operation.map).set(operation.key, newType(operation.type, operation.name))
       break
     case 'insertCopy': {
       const into = array(operation.array)
@@ -420,6 +455,33 @@ function applyOne(docs: Docs, operation: Operation, target?: Shared) {
     case 'setCopy': {
       const into = map(operation.map)
       into.set(operation.key, clone(docs, operation))
+      break
+    }
+    case 'xmlInsert': {
+      const into = fragment(operation.fragment)
+      resolve(operation, into.length)
+      into.insert(operation.index!, [newType(operation.node, operation.name) as Y.XmlElement])
+      break
+    }
+    case 'xmlPush':
+      fragment(operation.fragment).push([newType(operation.node, operation.name) as Y.XmlElement])
+      break
+    case 'xmlDelete': {
+      const from = fragment(operation.fragment)
+      resolve(operation, from.length)
+      from.delete(operation.index!, operation.length!)
+      break
+    }
+    case 'xmlInsertCopy': {
+      const into = fragment(operation.fragment)
+      resolve(operation, into.length)
+      const copy = cloneNode(docs, operation)
+      into.insert(operation.index!, [copy])
+      break
+    }
+    case 'xmlPushCopy': {
+      const into = fragment(operation.fragment)
+      into.push([cloneNode(docs, operation)])
       break
     }
     default:
@@ -640,7 +702,16 @@ export function runKeeping(script: Script, docs: Y.Doc[]): Result[] {
       case 'nestedRead':
         return read(() => {
           const found = find(docs[step.doc], step.at)
-          return [['array', 'map', 'text'].indexOf(kindOf(found)), deepWellFormed(found.toJSON())]
+          return [kindIndex(found), deepWellFormed(found.toJSON())]
+        })
+      case 'xmlRead':
+        return read(() => {
+          try {
+            return readXml(find(docs[step.doc], step.at), step.selector)
+          } catch (error) {
+            if (!expected(error)) throw error
+            return false
+          }
         })
       case 'arrayGet':
       case 'arrayLen':

@@ -2,6 +2,7 @@
 // is not made, a form that names nothing or holds what is no safe integer, where Yjs rounds the
 // binary one, is refused, the JSON form keeps a root name of "", and resolving creates no root.
 import * as Y from 'yjs'
+import { kindIndex, type Shared } from './kinds.ts'
 import type { Place, PositionPick, PositionStep, Result, Value } from './script.ts'
 
 type Made = { bytes: Uint8Array; text: string }
@@ -91,8 +92,6 @@ function toText(position: Y.RelativePosition): string {
   return JSON.stringify({ type, tname: '', item, assoc })
 }
 
-type Shared = Y.Array<unknown> | Y.Map<unknown> | Y.Text
-
 /** `find` is the oracle's way to the type at a place, and `plain` its value as the port has it. */
 export function positionOracle(docs: Y.Doc[], find: (doc: Y.Doc, place: Place) => Shared, plain: (value: unknown) => unknown) {
   const made: Made[] = []
@@ -125,8 +124,7 @@ export function positionOracle(docs: Y.Doc[], find: (doc: Y.Doc, place: Place) =
       // Yjs creates the root it is asked about, and the port does not.
       if (!roots.has(root)) doc.share.delete(root)
     } else {
-      const kind = type instanceof Y.Array ? 0 : type instanceof Y.Map ? 1 : 2
-      nested = [kind, plain(type.toJSON()) as Value]
+      nested = [kindIndex(type), plain(type.toJSON()) as Value]
     }
     // A number has no -0 once the port holds it as an integer.
     return [root, nested, found.index, found.assoc + 0]

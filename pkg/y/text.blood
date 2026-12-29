@@ -188,10 +188,14 @@ pub fn Text.len(t: y.Text, doc: y.Doc) -> u64 {
 
 /// The characters. Anything else the text holds is left out.
 pub fn Text.to_str(t: y.Text, doc: y.Doc) -> str {
+    characters(doc.store, t.index)
+}
+
+priv fn characters(store: Store, parent: u64) -> str {
     let units: Vec<u16> = []
-    let next = doc.store.types[t.index].start
+    let next = store.types[parent].start
     while next is .Some(key) {
-        let it = item(doc.store, key)
+        let it = item(store, key)
         if !it.deleted {
             if it.content is .String(run) {
                 for unit in run {

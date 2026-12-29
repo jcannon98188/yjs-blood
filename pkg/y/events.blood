@@ -324,6 +324,37 @@ pub fn Array.deleted(a: y.Array, doc: y.Doc) -> Vec<y.Element> {
     found
 }
 
+/// Whether the reported transaction inserted or deleted a child.
+pub fn XmlFragment.child_list_changed(f: y.XmlFragment, doc: y.Doc) -> bool {
+    sequence_changed(doc.reporting, f.index)
+}
+
+/// What the reported transaction did to the children, as `Array.delta`.
+pub fn XmlFragment.delta(f: y.XmlFragment, doc: y.Doc) -> Vec<y.ArrayStep> {
+    y.Array { index: f.index }.delta(doc)
+}
+
+/// Whether the reported transaction inserted or deleted a child.
+pub fn XmlElement.child_list_changed(e: y.XmlElement, doc: y.Doc) -> bool {
+    sequence_changed(doc.reporting, e.index)
+}
+
+/// What the reported transaction did to the children, as `Array.delta`.
+pub fn XmlElement.delta(e: y.XmlElement, doc: y.Doc) -> Vec<y.ArrayStep> {
+    y.Array { index: e.index }.delta(doc)
+}
+
+/// The names of the attributes the reported transaction wrote to, in the order it first did. Unlike
+/// `attributes().changes`, one it both added and deleted is among them.
+pub fn XmlElement.changed_attributes(e: y.XmlElement, doc: y.Doc) -> Vec<str> {
+    let names: Vec<str> = []
+    let .Some(at) = doc.reporting.changed.at.get_cloned(e.index) else { return names }
+    for name in doc.reporting.changed.types[at].keys {
+        names.push(name.clone())
+    }
+    names
+}
+
 /// One step down from a type to one inside it.
 @derive(Eq)
 pub enum PathStep {
@@ -337,6 +368,10 @@ priv fn index_of_shared(shared: y.Shared) -> u64 {
         .Array(a) => a.index,
         .Map(m) => m.index,
         .Text(t) => t.index,
+        .XmlFragment(f) => f.index,
+        .XmlElement(e) => e.index,
+        .XmlText(t) => t.index,
+        .XmlHook(h) => h.index,
     }
 }
 
