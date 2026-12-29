@@ -58,9 +58,9 @@ test "a struct of no length is refused, where Yjs reads it" {
 }
 
 test "content the port does not yet decode is refused, where Yjs converts it" {
-    // One ContentJSON struct in the root "a".
-    let json: [u8; 12] = [1, 1, 1, 0, 2, 1, 1, 97, 1, 1, 49, 0]
-    assert refuses_v1(json[0..12], .{})
+    // One subdocument entry in the root "a": the GUID "g" and no options.
+    let subdoc: [u8; 13] = [1, 1, 1, 0, 9, 1, 1, 97, 1, 103, 118, 0, 0]
+    assert refuses_v1(subdoc[0..13], .{})
 }
 
 test "from 64 updates on, which of a GC struct and an item under one ID is kept may differ from Yjs" {
@@ -80,6 +80,7 @@ test "no damage to an update makes a function trap" {
         owned(PRIVATE_V1[0..PRIVATE_V1.len()]),
         owned(LATE[0..LATE.len()]),
         owned(SPLIT[0..SPLIT.len()]),
+        owned(JSON_GIVEN[0..JSON_GIVEN.len()]),
     ]
     let limits: y.Limits = .{ decode_cap: 1000 }
     for sample in samples {

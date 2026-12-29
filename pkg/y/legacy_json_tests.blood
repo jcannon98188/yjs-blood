@@ -1,0 +1,122 @@
+namespace y
+
+// Legacy `ContentJSON`, which Yjs reads and no longer writes, so the updates here are built by
+// hand. Expected bytes and values come from Yjs 13.6.33.
+
+/// Client 1's one struct in the root array `a`: `1`, `undefined`,
+/// `{ "b":1.50, "__proto__":2 }` and `"x"`, each as text.
+const JSON_GIVEN: [u8; 54] = [1, 1, 1, 0, 2, 1, 1, 97, 4, 1, 49, 9, 117, 110, 100, 101, 102, 105, 110, 101, 100, 27, 123, 32, 34, 98, 34, 58, 49, 46, 53, 48, 44, 32, 34, 95, 95, 112, 114, 111, 116, 111, 95, 95, 34, 58, 50, 32, 125, 3, 34, 120, 34, 0]
+
+/// What Yjs writes for it: the object's text is written again.
+const JSON_WRITTEN: [u8; 50] = [1, 1, 1, 0, 2, 1, 1, 97, 4, 1, 49, 9, 117, 110, 100, 101, 102, 105, 110, 101, 100, 23, 123, 34, 98, 34, 58, 49, 46, 53, 44, 34, 95, 95, 112, 114, 111, 116, 111, 95, 95, 34, 58, 50, 125, 3, 34, 120, 34, 0]
+
+priv fn given() -> Vec<y.Value> fails { y.JsonError } {
+    [.Number(1.0), .Undefined, y.Value.from_json("{\"b\":1.5,\"__proto__\":2}")?, .Str("x")]
+}
+
+test "a ContentJSON struct applies, reads and is written again as Yjs does" {
+    let doc = Doc.new(9, 0)
+    let a = doc.array("a")?
+    doc.apply_update(JSON_GIVEN[0..JSON_GIVEN.len()], .{}, { _, _ => })?
+    assert a.to_vec(doc) == given()?
+    assert doc.encode_state_as_update([0])?.view_of() == JSON_WRITTEN
+    check_store(doc.store)
+}
+
+/// `JSON_GIVEN` in v2.
+const JSON_V2: [u8; 61] = [0, 0, 1, 1, 0, 0, 1, 2, 43, 37, 97, 49, 117, 110, 100, 101, 102, 105, 110, 101, 100, 123, 34, 98, 34, 58, 49, 46, 53, 44, 34, 95, 95, 112, 114, 111, 116, 111, 95, 95, 34, 58, 50, 125, 34, 120, 34, 65, 0, 9, 23, 3, 1, 1, 0, 1, 4, 1, 1, 0, 0]
+
+test "a ContentJSON struct is read from and written to v2" {
+    let doc = Doc.new(9, 0)
+    let a = doc.array("a")?
+    doc.apply_update_v2(JSON_V2[0..JSON_V2.len()], .{}, { _, _ => })?
+    assert a.to_vec(doc) == given()?
+    assert doc.encode_state_as_update_v2([0])?.view_of() == JSON_V2
+    assert doc.encode_state_as_update([0])?.view_of() == JSON_WRITTEN
+    check_store(doc.store)
+}
+
+/// Deleting the second value cuts the struct in three.
+const JSON_CUT: [u8; 52] = [1, 3, 1, 0, 2, 1, 1, 97, 1, 1, 49, 129, 1, 0, 1, 130, 1, 1, 2, 23, 123, 34, 98, 34, 58, 49, 46, 53, 44, 34, 95, 95, 112, 114, 111, 116, 111, 95, 95, 34, 58, 50, 125, 3, 34, 120, 34, 1, 1, 1, 1, 1]
+
+test "a ContentJSON struct is cut, and collected as a kind of its own" {
+    let doc = Doc.new(9, 0)
+    let a = doc.array("a")?
+    doc.apply_update(JSON_GIVEN[0..JSON_GIVEN.len()], .{}, { _, _ => })?
+    doc.transact_filtered(.{}, { info => info.content == .Json }, { mut tx => a.delete(mut tx, 1, 1)? }, { _, _ => })?
+    assert doc.encode_state_as_update([0])?.view_of() == JSON_CUT
+    check_store(doc.store)
+}
+
+/// Client 1's clocks 4 to 6: ContentJSON `2` and `null`, then ContentAny `7`.
+const JSON_LATER: [u8; 22] = [1, 2, 1, 4, 130, 1, 3, 2, 1, 50, 4, 110, 117, 108, 108, 136, 1, 5, 1, 125, 7, 0]
+
+/// The two applied: the JSON structs are one, and the `Any` struct is not part of it.
+const JSON_JOINED: [u8; 63] = [1, 2, 1, 0, 2, 1, 1, 97, 6, 1, 49, 9, 117, 110, 100, 101, 102, 105, 110, 101, 100, 23, 123, 34, 98, 34, 58, 49, 46, 53, 44, 34, 95, 95, 112, 114, 111, 116, 111, 95, 95, 34, 58, 50, 125, 3, 34, 120, 34, 1, 50, 4, 110, 117, 108, 108, 136, 1, 5, 1, 125, 7, 0]
+
+test "ContentJSON structs join each other, and wait as pending data" {
+    let doc = Doc.new(9, 0)
+    let a = doc.array("a")?
+    doc.apply_update(JSON_LATER[0..JSON_LATER.len()], .{}, { _, _ => })?
+    assert doc.encode_state_as_update([0])?.view_of() == JSON_LATER
+    doc.apply_update(JSON_GIVEN[0..JSON_GIVEN.len()], .{}, { _, _ => })?
+    let all = given()?
+    all.push(.Number(2.0))
+    all.push(.Null)
+    all.push(.Number(7.0))
+    assert a.to_vec(doc) == all
+    assert doc.encode_state_as_update([0])?.view_of() == JSON_JOINED
+    check_store(doc.store)
+}
+
+/// Yjs's `mergeUpdates`, which leaves the structs apart.
+const JSON_MERGED: [u8; 67] = [1, 3, 1, 0, 2, 1, 1, 97, 4, 1, 49, 9, 117, 110, 100, 101, 102, 105, 110, 101, 100, 23, 123, 34, 98, 34, 58, 49, 46, 53, 44, 34, 95, 95, 112, 114, 111, 116, 111, 95, 95, 34, 58, 50, 125, 3, 34, 120, 34, 130, 1, 3, 2, 1, 50, 4, 110, 117, 108, 108, 136, 1, 5, 1, 125, 7, 0]
+/// From the third value on.
+const JSON_DIFFED: [u8; 37] = [1, 1, 1, 2, 130, 1, 1, 2, 23, 123, 34, 98, 34, 58, 49, 46, 53, 44, 34, 95, 95, 112, 114, 111, 116, 111, 95, 95, 34, 58, 50, 125, 3, 34, 120, 34, 0]
+/// Each value is the number of the item, 0.
+const JSON_HIDDEN: [u8; 18] = [1, 1, 1, 0, 2, 1, 1, 97, 4, 1, 48, 1, 48, 1, 48, 1, 48, 0]
+
+test "the tools without a document take ContentJSON" {
+    let given: [u8] = JSON_GIVEN[0..JSON_GIVEN.len()]
+    let v2 = convert_update_v1_to_v2(given, .{})?
+    assert v2.view_of() == JSON_V2
+    assert convert_update_v2_to_v1(v2.view_of(), .{})?.view_of() == JSON_WRITTEN
+    let later: [u8] = JSON_LATER[0..JSON_LATER.len()]
+    let both: [Vec<u8>; 2] = [copy_of(given), copy_of(later)]
+    assert merge_updates(both[0..2], .{})?.view_of() == JSON_MERGED
+    let both_v2: [Vec<u8>; 2] = [convert_update_v1_to_v2(given, .{})?, convert_update_v1_to_v2(later, .{})?]
+    let merged_v2 = merge_updates_v2(both_v2[0..2], .{})?
+    assert convert_update_v2_to_v1(merged_v2.view_of(), .{})?.view_of() == JSON_MERGED
+    assert diff_update(given, [1, 1, 2], .{})?.view_of() == JSON_DIFFED
+    assert obfuscate_update(given, .{})?.view_of() == JSON_HIDDEN
+}
+
+test "ContentJSON in a map reads as a value, and in a text is counted but not shown" {
+    let doc = Doc.new(9, 0)
+    let m = doc.map("m")?
+    let t = doc.text("t")?
+    // Key `k` of `m`: `1` and `"v"`, of which the last is the entry's value. Then `"q"` in `t`.
+    let update: [u8; 27] = [1, 2, 1, 0, 34, 1, 1, 109, 1, 107, 2, 1, 49, 3, 34, 118, 34, 2, 1, 1, 116, 1, 3, 34, 113, 34, 0]
+    doc.apply_update(update[0..update.len()], .{}, { _, _ => })?
+    assert m.get(doc, "k") == Option.Some(y.Value.Str("v"))
+    assert t.len(doc) == 1
+    assert t.to_str(doc) == ""
+    assert t.to_delta(doc).is_empty()
+    assert doc.encode_state_as_update([0])?.len() == update.len()
+    check_store(doc.store)
+}
+
+// Yjs's `JSON.parse` throws on the first two.
+test "text that is not JSON, and more values than the bytes hold, are refused" {
+    let bad: [u8; 12] = [1, 1, 1, 0, 2, 1, 1, 97, 1, 1, 123, 0]
+    let empty: [u8; 11] = [1, 1, 1, 0, 2, 1, 1, 97, 1, 0, 0]
+    let short: [u8; 13] = [1, 1, 1, 0, 2, 1, 1, 97, 255, 255, 255, 127, 0]
+    for update in [copy_of(bad[0..bad.len()]), copy_of(empty[0..empty.len()]), copy_of(short[0..short.len()])] {
+        let doc = Doc.new(9, 0)
+        let applied = try doc.apply_update(update.view_of(), .{}, { _, _ => })
+        assert applied.is_err()
+        let converted = try convert_update_v1_to_v2(update.view_of(), .{})
+        assert converted.is_err()
+        check_store(doc.store)
+    }
+}
