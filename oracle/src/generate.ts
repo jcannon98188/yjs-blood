@@ -168,7 +168,7 @@ const json: Family = {
   finalReads: [],
 }
 
-const families = [maps, arrays, texts, json]
+export const families = [maps, arrays, texts, json]
 
 const { operations } = fc.letrec<{ operation: Operation; operations: Operation[] }>((tie) => ({
   operation: fc.oneof(
@@ -180,13 +180,13 @@ const { operations } = fc.letrec<{ operation: Operation; operations: Operation[]
   operations: fc.array(tie('operation'), { maxLength: 6 }),
 }))
 
-const step: fc.Arbitrary<Step> = fc.oneof(
+export const step: fc.Arbitrary<Step> = fc.oneof(
   { weight: 6, arbitrary: fc.record({ op: fc.constant('transact' as const), doc, ops: operations }) },
   ...families.flatMap((family) => family.reads),
 )
 
 /** Mostly Yjs's defaults. */
-const options = fc.oneof(
+export const options = fc.oneof(
   { weight: 4, arbitrary: fc.constant({}) },
   { weight: 2, arbitrary: fc.constant({ gc: false }) },
   { weight: 3, arbitrary: fc.record({ gcFilter: fc.constantFrom(...GC_FILTERS) }) },
@@ -208,7 +208,7 @@ const onePeer: fc.Arbitrary<Script> = fc
  * peer that received one holds no plain data, and cannot write it again if it was bytes. The port
  * drops the key, which a Blood test covers.
  */
-function withoutProto<T>(value: T): T {
+export function withoutProto<T>(value: T): T {
   if (typeof value !== 'object' || value === null || value instanceof Uint8Array) return value
   if (Array.isArray(value)) return value.map(withoutProto) as T
   return Object.fromEntries(

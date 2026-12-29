@@ -40,6 +40,9 @@ const OP = {
   awarenessEncode: 71,
   awarenessModify: 72,
   awarenessStates: 73,
+  syncStep1: 80,
+  syncUpdate: 81,
+  syncRead: 82,
 } as const
 const MODIFICATION = { keep: 0, wrap: 1, null: 2, zero: 3, forget: 4 } as const
 const OPERATION = { set: 1, delete: 2, transact: 3, fail: 4, clear: 5, insert: 16, push: 17, unshift: 18, remove: 19, textInsert: 32, textDelete: 33 } as const
@@ -265,6 +268,17 @@ class Writer {
         this.u32(step.doc)
         this.string(step.text)
         this.u64(BigInt(step.byte))
+        break
+      case 'syncStep1':
+        this.u32(step.doc)
+        break
+      case 'syncUpdate':
+        this.u32(step.at)
+        break
+      case 'syncRead':
+        this.u32(step.doc)
+        // A message still open belongs to a script that has not been run on Yjs.
+        this.bytes(step.message!)
         break
       case 'newAwareness':
         this.u64(BigInt(step.clientID))

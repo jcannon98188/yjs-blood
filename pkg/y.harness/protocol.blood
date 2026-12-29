@@ -156,6 +156,8 @@ priv fn step(
     } else if op == TEXT_UTF16_INDEX {
         let doc = read_doc(mut r, docs)?
         text_utf16_index_step(mut r, mut docs[doc], mut response)?
+    } else if op >= SYNC_STEP1 && op <= SYNC_READ {
+        push_value_result(mut response, sync_message_step(op, mut r, mut docs, filters, peers)?)
     } else {
         awareness_step(op, mut r, mut awareness, mut response)?
     }

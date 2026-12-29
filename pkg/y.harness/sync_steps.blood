@@ -1,0 +1,67 @@
+// The sync steps. A message is answered as it is written. A read answers the type it found, or null
+// for a refused message, then the reply, empty if there is none, and the updates the document
+// reported.
+namespace y.harness
+
+const SYNC_STEP1: u8 = 80 // doc:u32
+const SYNC_UPDATE: u8 = 81 // at:u32, into the log of updates; null if it is empty
+const SYNC_READ: u8 = 82 // doc:u32, len:u32, u8*
+
+priv fn sync_message_step(
+    op: u8,
+    mut r: std.bytes.Reader,
+    mut docs: Vec<y.Doc>,
+    filters: Vec<u8>,
+    peers: Peers,
+) -> Wire fails { BadRequest } {
+    if op == SYNC_STEP1 {
+        let doc = read_doc(mut r, docs)?
+        let e = lib0.Encoder.new()
+        y.protocols.write_sync_step_1(mut e, docs[doc])
+        .Binary(lib0.Encoder.into_bytes(move e))
+    } else if op == SYNC_UPDATE {
+        let at = read_u32(mut r)?.to_u64()
+        if peers.log.is_empty() {
+            return .Null
+        }
+        let e = lib0.Encoder.new()
+        y.protocols.write_sync_update(mut e, peers.log[at % peers.log.len()].view_of())
+        .Binary(lib0.Encoder.into_bytes(move e))
+    } else {
+        let doc = read_doc(mut r, docs)?
+        let message = read_update_bytes(mut r)?
+        sync_read_step(mut docs[doc], filters[doc], message.view_of())
+    }
+}
+
+priv fn sync_read_step(mut doc: y.Doc, filter: u8, message: [u8]) -> Wire {
+    let input = std.bytes.Reader.new(message)
+    let reply = lib0.Encoder.new()
+    let updates: Vec<Wire> = []
+    let found: Wire = try {
+        let message_type = y.protocols.read_sync_message_filtered(
+            mut input,
+            mut reply,
+            mut doc,
+            .{},
+            { item => collects(filter, item) },
+            { mut d, event =>
+                if event == .Update { updates.push(.Binary(d.update_v1())) }
+            },
+        )?
+        let type_number: f64 = match message_type {
+            .Step1 => 0.0,
+            .Step2 => 1.0,
+            .Update => 2.0,
+        }
+        .Number(type_number.to_bits())
+    } catch {
+        y.Malformed { .. } => .Null,
+        y.protocols.UnknownSyncMessage { .. } => .Null,
+    }
+    let results: Vec<Wire> = [found, .Binary(lib0.Encoder.into_bytes(move reply))]
+    for update in updates {
+        results.push(update.clone())
+    }
+    .Array(results)
+}
