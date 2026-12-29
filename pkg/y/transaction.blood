@@ -10,13 +10,6 @@ pub struct Origin {
     pub id: u64 = 0
 }
 
-/// What an observer is told about. Details are read from the document while the observer runs.
-@derive(Copy, Eq)
-pub enum Event {
-    /// The transaction changed the document: `doc.update_v1()` holds the change.
-    Update
-}
-
 /// The open transaction. Only `transact` makes one, so a write cannot happen outside it.
 pub struct Txn {
     priv doc: y.Doc
@@ -50,6 +43,10 @@ pub fn Txn.text(mut tx: y.Txn, name: str) -> y.Text fails { y.TypeMismatch } {
 /// What one transaction has to say at cleanup.
 struct Pending {
     origin: y.Origin
+    /// Whether it was made here, not by a peer's update.
+    local: bool
+    meta: Vec<(str, y.Value)>
+    changed: Changes
     /// The state of each client in the store when the transaction began, by client index.
     before: Vec<u64>
     deleted: Vec<Range>
@@ -82,8 +79,15 @@ pub fn Doc.transact_filtered(
     body: (mut y.Txn) -> () fails E,
     observe: (mut y.Doc, y.Event) -> (),
 ) fails E {
+    if doc.open {
+        // From an observer of this transaction's start: the body joins it.
+        let joined = y.Txn { doc: std.mem.replace(mut doc, y.Doc.new(0, 0)) }
+        defer put_back(mut doc, mut joined)
+        body(mut joined)?
+        return
+    }
+    begin(mut doc, origin, true, observe)
     let tx = y.Txn { doc: std.mem.replace(mut doc, y.Doc.new(0, 0)) }
-    begin(mut tx.doc, origin)
     defer finish(mut doc, mut tx, gc_filter, observe)
     body(mut tx)?
 }
@@ -110,18 +114,53 @@ pub fn Doc.apply_update_filtered(
     gc_filter: (y.ItemInfo) -> bool,
     observe: (mut y.Doc, y.Event) -> (),
 ) fails { y.Malformed } {
+    if doc.open {
+        apply(mut doc, update)?
+        return
+    }
+    begin(mut doc, origin, false, observe)
     let tx = y.Txn { doc: std.mem.replace(mut doc, y.Doc.new(0, 0)) }
-    begin(mut tx.doc, origin)
     defer finish(mut doc, mut tx, gc_filter, observe)
     apply(mut tx.doc, update)?
 }
 
-priv fn begin(mut doc: y.Doc, origin: y.Origin) {
-    let before: Vec<u64> = []
-    for client in 0..doc.store.clients.len() {
-        before.push(client_state(doc.store, client))
+/// Opens a transaction and tells `observe` so. What the observer writes now is part of it.
+priv fn begin(mut doc: y.Doc, origin: y.Origin, local: bool, observe: (mut y.Doc, y.Event) -> ()) {
+    // Yjs writes the v2 update before it calls the observer that could write more.
+    keep_update_v2(mut doc)
+    let first = doc.queue.is_empty()
+    let before = states(doc.store)
+    doc.current = empty_pending()
+    doc.current.origin = origin.clone()
+    doc.current.local = local
+    doc.current.before = before
+    doc.open = true
+    let header = empty_pending()
+    header.origin = origin.clone()
+    header.local = local
+    let outer = std.mem.replace(mut doc.reporting, header)
+    if first {
+        observe(mut doc, .BeforeAllTransactions)
     }
-    doc.current = Pending { origin: origin.clone(), before, deleted: [], split: [] }
+    observe(mut doc, .BeforeTransaction)
+    let seen = std.mem.replace(mut doc.reporting, outer)
+    for (key, value) in seen.meta {
+        set_note(mut doc.current.meta, key, value.clone())
+    }
+}
+
+priv fn put_back(mut doc: y.Doc, mut tx: y.Txn) {
+    let back = std.mem.replace(mut tx.doc, y.Doc.new(0, 0))
+    let _placeholder = std.mem.replace(mut doc, move back)
+}
+
+/// The next clock of each client in the store, by client index.
+priv fn states(store: Store) -> Vec<u64> {
+    let states: Vec<u64> = []
+    for client in 0..store.clients.len() {
+        states.push(client_state(store, client))
+    }
+    states
 }
 
 priv fn finish(
@@ -130,16 +169,25 @@ priv fn finish(
     gc_filter: (y.ItemInfo) -> bool,
     observe: (mut y.Doc, y.Event) -> (),
 ) {
-    let back = std.mem.replace(mut tx.doc, y.Doc.new(0, 0))
-    let _placeholder = std.mem.replace(mut doc, move back)
+    put_back(mut doc, mut tx)
+    doc.open = false
     let done = std.mem.replace(mut doc.current, empty_pending())
     done.split.append_move(std.mem.replace(mut doc.store.revisit, []))
+    done.changed = std.mem.replace(mut doc.store.changed, no_changes())
     doc.queue.push(done)
     drain(mut doc, gc_filter, observe)
 }
 
 priv fn empty_pending() -> Pending {
-    Pending { origin: .{}, before: [], deleted: [], split: [] }
+    Pending {
+        origin: .{},
+        local: true,
+        meta: [],
+        changed: no_changes(),
+        before: [],
+        deleted: [],
+        split: [],
+    }
 }
 
 /// Cleans up every queued transaction in turn, unless a caller further out is doing so.
@@ -156,6 +204,7 @@ priv fn drain(mut doc: y.Doc, gc_filter: (y.ItemInfo) -> bool, observe: (mut y.D
     }
     doc.queue.clear()
     doc.cleaning = false
+    observe(mut doc, .AfterAllTransactions)
 }
 
 priv fn clean_up(
@@ -165,39 +214,120 @@ priv fn clean_up(
     observe: (mut y.Doc, y.Event) -> (),
 ) {
     sort_and_merge(mut done.deleted)
-    // Both asked now: the store holds what later transactions wrote, as Yjs's does.
-    let report = !done.deleted.is_empty() || changed(doc.store, done.before)
-    if doc.gc {
-        collect(mut doc.store, done.deleted, gc_filter)
+    // All asked now: the observers below may write, and the store then holds that too.
+    let after = states(doc.store)
+    let report = !done.deleted.is_empty() || grown(after, done.before)
+    let types = changed_types(doc.store, done)
+    doc.reporting = move done
+    observe(mut doc, .BeforeObserverCalls)
+    for index in types {
+        // An observer before this one may have deleted it.
+        if !parent_deleted(doc.store, index) {
+            let shared = shared_at(doc.store, index)
+            observe(mut doc, .Changed(shared))
+        }
     }
-    merge_deleted(mut doc.store, done.deleted)
-    merge_new(mut doc.store, done.before)
-    merge_split(mut doc.store, done.split)
+    observe(mut doc, .AfterTransaction)
+    if doc.gc {
+        collect(mut doc.store, doc.reporting.deleted, gc_filter)
+    }
+    merge_deleted(mut doc.store, doc.reporting.deleted)
+    merge_new(mut doc.store, doc.reporting.before, after)
+    merge_split(mut doc.store, doc.reporting.split)
+    observe(mut doc, .AfterTransactionCleanup)
     if report {
-        doc.origin = done.origin.clone()
-        doc.update = encode_transaction(doc.store, done.before, done.deleted)
+        doc.update = encode_transaction(doc.store, doc.reporting.before, doc.reporting.deleted, false)
         observe(mut doc, .Update)
         doc.update = []
-        doc.origin = .{}
+        doc.in_update_v2 = true
+        observe(mut doc, .UpdateV2)
+        doc.in_update_v2 = false
+        doc.update_v2 = .None
     }
+    doc.reporting = empty_pending()
 }
 
-priv fn changed(store: Store, before: Vec<u64>) -> bool {
-    for client in 0..store.clients.len() {
+/// Whether any client has written since `before`.
+priv fn grown(after: Vec<u64>, before: Vec<u64>) -> bool {
+    for client in 0..after.len() {
         let was = if client < before.len() { before[client] } else { 0 }
-        if client_state(store, client) != was {
+        if after[client] != was {
             return true
         }
     }
     false
 }
 
+/// Encodes the v2 update of the transaction being reported, if it can still be asked for and has
+/// not been.
+priv fn keep_update_v2(mut doc: y.Doc) {
+    if doc.in_update_v2 && doc.update_v2.is_none() {
+        doc.update_v2 = .Some(encode_transaction(doc.store, doc.reporting.before, doc.reporting.deleted, true))
+    }
+}
+
 /// The origin of the transaction being reported.
 pub fn Doc.origin(doc: y.Doc) -> y.Origin {
-    doc.origin.clone()
+    doc.reporting.origin.clone()
+}
+
+/// Whether the transaction being reported was made here, not by a peer's update.
+pub fn Doc.is_local(doc: y.Doc) -> bool {
+    doc.reporting.local
+}
+
+/// What the transaction being reported carries under `key`.
+pub fn Doc.meta(doc: y.Doc, key: str) -> Option<y.Value> {
+    note(doc.reporting.meta, key)
+}
+
+/// Puts a note on the transaction being reported, for the observer calls that follow.
+pub fn Doc.set_meta(mut doc: y.Doc, key: str, move value: y.Value) {
+    set_note(mut doc.reporting.meta, key, move value)
+}
+
+/// Puts a note on the open transaction, for its observer.
+pub fn Txn.set_meta(mut tx: y.Txn, key: str, move value: y.Value) {
+    set_note(mut tx.doc.current.meta, key, move value)
+}
+
+/// What the open transaction carries under `key`.
+pub fn Txn.meta(tx: y.Txn, key: str) -> Option<y.Value> {
+    note(tx.doc.current.meta, key)
 }
 
 /// The reported transaction's change in the v1 format; empty outside an `Update` event.
 pub fn Doc.update_v1(doc: y.Doc) -> Vec<u8> {
     doc.update.clone()
+}
+
+/// The reported transaction's change in the v2 format; empty outside an `UpdateV2` event.
+pub fn Doc.v2_update(doc: y.Doc) -> Vec<u8> {
+    if !doc.in_update_v2 {
+        return []
+    }
+    match doc.update_v2 {
+        .Some(update) => update.clone(),
+        .None => encode_transaction(doc.store, doc.reporting.before, doc.reporting.deleted, true),
+    }
+}
+
+priv fn note(notes: Vec<(str, y.Value)>, key: str) -> Option<y.Value> {
+    for (name, value) in notes {
+        if name == key {
+            return .Some(value.clone())
+        }
+    }
+    .None
+}
+
+/// Only the app writes notes, so there are few.
+priv fn set_note(mut notes: Vec<(str, y.Value)>, key: str, move value: y.Value) {
+    for i in 0..notes.len() {
+        if notes[i].0 == key {
+            notes[i].1 = value
+            return
+        }
+    }
+    notes.push((key.clone(), value))
 }

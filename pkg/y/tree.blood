@@ -71,6 +71,20 @@ priv fn find_position(store: Store, parent: u64, index: u64) -> (std.SlotMap.Key
     }
 }
 
+/// The visible units before an item of a sequence.
+priv fn units_before(store: Store, key: std.SlotMap.Key<Item>) -> u64 {
+    let before = sum_of(store, node(store, key).left)
+    let at = key
+    loop () {
+        let .Some(above) = node(store, at).parent else { break }
+        if node(store, above).right == Option.Some(at) {
+            before += sum_of(store, node(store, above).left) + weight(item(store, above))
+        }
+        at = above
+    }
+    before
+}
+
 /// The last item of a sequence, deleted or not.
 priv fn last_item(store: Store, parent: u64) -> Option<std.SlotMap.Key<Item>> {
     let .Some(root) = store.types[parent].root else { return .None }

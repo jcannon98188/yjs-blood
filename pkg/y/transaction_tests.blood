@@ -35,10 +35,12 @@ test "transact inside a body joins the open transaction, whose origin stands" {
         m.set(mut tx, "a", .Number(1.0))?
         tx.transact({ mut inner => m.set(mut inner, "b", .Number(2.0))? })?
         m.set(mut tx, "c", .Number(3.0))?
-    }, { mut d, _ =>
-        updates.push(d.update_v1())
-        let origin = d.origin()
-        origins.push("${origin.kind} ${origin.id}")
+    }, { mut d, event =>
+        if event == .Update {
+            updates.push(d.update_v1())
+            let origin = d.origin()
+            origins.push("${origin.kind} ${origin.id}")
+        }
     })?
     assert updates.len() == 1 && origins[0] == "outer 4"
     assert updates[0].view_of() == [1, 3, 7, 0, 40, 1, 1, 109, 1, 97, 1, 125, 1, 40, 1, 1, 109, 1, 98, 1, 125, 2, 40, 1, 1, 109, 1, 99, 1, 125, 3, 0]
@@ -54,7 +56,10 @@ test "a transaction started by an observer runs at once and is reported after th
     let m = doc.map("m")?
     let updates: Vec<Vec<u8>> = []
     let origins: Vec<str> = []
-    doc.transact(.{ kind: "first" }, { mut tx => m.set(mut tx, "a", .Number(1.0))? }, { mut d, _ =>
+    doc.transact(.{ kind: "first" }, { mut tx => m.set(mut tx, "a", .Number(1.0))? }, { mut d, event =>
+        if event != .Update {
+            return
+        }
         updates.push(d.update_v1())
         let origin = d.origin()
         origins.push(origin.kind.clone())
@@ -78,7 +83,10 @@ test "a root can be fetched inside a body and from an observer" {
     doc.transact(.{}, { mut tx =>
         let m = tx.map("m")?
         m.set(mut tx, "a", .Null)?
-    }, { mut d, _ =>
+    }, { mut d, event =>
+        if event != .Update {
+            return
+        }
         let .Ok(again) = try d.map("m") else { assert false }
         assert again.has(d, "a")
     })?

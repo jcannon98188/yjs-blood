@@ -76,6 +76,7 @@ priv fn integrate(mut store: Store, mut deleted: Vec<Range>, move new: NewItem) 
     let client = client_slot(mut store, id.client)
     assert client_state(store, client) == id.clock
     store.clients[client].structs.push(key)
+    note_changed(mut store, parent, sub)
     // Written into a deleted type, or a set that lost to a later one.
     if parent_deleted(store, parent) || (sub.is_some() && right.is_some()) {
         delete_item(mut store, mut deleted, key)
@@ -174,6 +175,7 @@ priv fn delete_item(mut store: Store, mut deleted: Vec<Range>, key: std.SlotMap.
             .Type(index) => index,
             _ => continue,
         }
+        forget_changed(mut store, parent)
         let children: Vec<std.SlotMap.Key<Item>> = []
         let next = store.types[parent].start
         while next is .Some(child) {
@@ -207,9 +209,12 @@ priv fn mark_deleted(mut store: Store, mut deleted: Vec<Range>, key: std.SlotMap
     items[at].deleted = true
     let range = Range { client: items[at].id.client, clock: items[at].id.clock, len: items[at].len }
     deleted.push(range)
-    if items[at].sub.is_none() {
+    let parent = items[at].parent
+    let sub = items[at].sub.clone()
+    if sub.is_none() {
         refresh_up(mut store, .Some(key))
     }
+    note_changed(mut store, parent, sub)
     true
 }
 

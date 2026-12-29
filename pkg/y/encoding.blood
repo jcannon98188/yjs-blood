@@ -247,8 +247,8 @@ priv fn write_structs(mut e: UpdateEncoder, store: Store, since: Vec<u64>) {
 }
 
 /// What a transaction added since `before`.
-priv fn encode_transaction(store: Store, before: Vec<u64>, deleted: Vec<Range>) -> Vec<u8> {
-    let e = update_encoder(false)
+priv fn encode_transaction(store: Store, before: Vec<u64>, deleted: Vec<Range>, v2: bool) -> Vec<u8> {
+    let e = update_encoder(v2)
     write_structs(mut e, store, before)
     write_delete_set(mut e, deleted)
     e.into_bytes()
