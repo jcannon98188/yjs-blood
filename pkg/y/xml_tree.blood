@@ -1,0 +1,223 @@
+// Moving about an XML tree. Ported from yjs 13.6.33, `types/YXmlFragment.js` (its `firstChild`,
+// `YXmlTreeWalker` and `querySelector`) and the `nextSibling` and `prevSibling` of the node types
+// (MIT, (c) Kevin Jahns and contributors).
+//
+// A child that is no XML node, which only a peer can have put there, is passed over. Yjs answers it
+// from a sibling and throws on it in a walk.
+namespace y
+
+/// An XML node: what the tree functions answer. A fragment is one only where a peer or a copy put it
+/// in another node.
+@derive(Copy, Eq)
+pub enum XmlNode {
+    Fragment(y.XmlFragment)
+    Element(y.XmlElement)
+    Text(y.XmlText)
+    Hook(y.XmlHook)
+}
+
+/// Steps through the nodes under a fragment or an element, depth first. It holds no borrow of the
+/// document and is stepped with the one it was made from, which may change between two steps.
+@derive(Copy)
+pub struct XmlWalker {
+    /// The type walked.
+    priv root: u64
+    /// A unit of the item it is at; none if there was no child when it was made.
+    priv at: Option<Id>
+    /// Whether nothing has been asked for yet, so that the item it is at has not been answered.
+    priv first: bool
+}
+
+/// The node as a shared type.
+pub fn XmlNode.shared(node: y.XmlNode) -> y.Shared {
+    match node {
+        .Fragment(f) => .XmlFragment(f),
+        .Element(e) => .XmlElement(e),
+        .Text(t) => .XmlText(t),
+        .Hook(h) => .XmlHook(h),
+    }
+}
+
+/// The node after this one in its parent.
+pub fn XmlNode.next_sibling(node: y.XmlNode, doc: y.Doc) -> Option<y.XmlNode> {
+    sibling(doc.store, index_of_shared(node.shared()), true)
+}
+
+/// The node before this one in its parent.
+pub fn XmlNode.prev_sibling(node: y.XmlNode, doc: y.Doc) -> Option<y.XmlNode> {
+    sibling(doc.store, index_of_shared(node.shared()), false)
+}
+
+pub fn XmlElement.next_sibling(e: y.XmlElement, doc: y.Doc) -> Option<y.XmlNode> {
+    sibling(doc.store, e.index, true)
+}
+
+pub fn XmlElement.prev_sibling(e: y.XmlElement, doc: y.Doc) -> Option<y.XmlNode> {
+    sibling(doc.store, e.index, false)
+}
+
+pub fn XmlText.next_sibling(t: y.XmlText, doc: y.Doc) -> Option<y.XmlNode> {
+    sibling(doc.store, t.index, true)
+}
+
+pub fn XmlText.prev_sibling(t: y.XmlText, doc: y.Doc) -> Option<y.XmlNode> {
+    sibling(doc.store, t.index, false)
+}
+
+/// The first node among the children.
+pub fn XmlFragment.first_child(f: y.XmlFragment, doc: y.Doc) -> Option<y.XmlNode> {
+    node_from(doc.store, doc.store.types[f.index].start, true)
+}
+
+/// The first node among the children.
+pub fn XmlElement.first_child(e: y.XmlElement, doc: y.Doc) -> Option<y.XmlNode> {
+    node_from(doc.store, doc.store.types[e.index].start, true)
+}
+
+/// A walk of the nodes under the fragment.
+pub fn XmlFragment.walk(f: y.XmlFragment, doc: y.Doc) -> y.XmlWalker {
+    walker(doc.store, f.index)
+}
+
+/// A walk of the nodes under the element.
+pub fn XmlElement.walk(e: y.XmlElement, doc: y.Doc) -> y.XmlWalker {
+    walker(doc.store, e.index)
+}
+
+/// The next node, if there is one. After the last, a later call answers what has since been put
+/// further on.
+pub fn XmlWalker.next(mut w: y.XmlWalker, doc: y.Doc) -> Option<y.XmlNode> {
+    w.next_where(doc, { _ => true })
+}
+
+/// The next node that `filter` takes. The nodes under one it does not take are walked all the same.
+pub fn XmlWalker.next_where(mut w: y.XmlWalker, doc: y.Doc, filter: (y.XmlNode) -> bool) -> Option<y.XmlNode> {
+    let .Some(at) = w.at else { return .None }
+    let start = struct_at(doc.store, at)
+    let skip_first = !w.first || item(doc.store, start).deleted
+    w.first = false
+    let next: Option<std.SlotMap.Key<Item>> = .Some(start)
+    let advance = skip_first
+    while next is .Some(key) {
+        if !advance {
+            let it = item(doc.store, key)
+            if !it.deleted && node_of(doc.store, it) is .Some(node) && filter(node) {
+                w.at = .Some(it.id)
+                return .Some(node)
+            }
+        }
+        advance = false
+        next = step(doc.store, w.root, key)
+    }
+    .None
+}
+
+/// The first element under the fragment with this node name, ignoring case.
+pub fn XmlFragment.query_selector(f: y.XmlFragment, doc: y.Doc, name: str) -> Option<y.XmlElement> {
+    first_named(doc, walker(doc.store, f.index), name)
+}
+
+/// Every element under the fragment with this node name, ignoring case, in the walk's order.
+pub fn XmlFragment.query_selector_all(f: y.XmlFragment, doc: y.Doc, name: str) -> Vec<y.XmlElement> {
+    all_named(doc, walker(doc.store, f.index), name)
+}
+
+pub fn XmlElement.query_selector(e: y.XmlElement, doc: y.Doc, name: str) -> Option<y.XmlElement> {
+    first_named(doc, walker(doc.store, e.index), name)
+}
+
+pub fn XmlElement.query_selector_all(e: y.XmlElement, doc: y.Doc, name: str) -> Vec<y.XmlElement> {
+    all_named(doc, walker(doc.store, e.index), name)
+}
+
+priv fn walker(store: Store, root: u64) -> y.XmlWalker {
+    let at: Option<Id> = match store.types[root].start {
+        .Some(key) => .Some(item(store, key).id),
+        .None => .None,
+    }
+    y.XmlWalker { root, at, first: true }
+}
+
+/// The item a walk of `root` comes to after `key`: into a live element or fragment, else on to the
+/// right, going up as needed.
+priv fn step(store: Store, root: u64, key: std.SlotMap.Key<Item>) -> Option<std.SlotMap.Key<Item>> {
+    let it = item(store, key)
+    if !it.deleted && it.content is .Type(inner) {
+        let kind = store.types[inner].kind
+        if (kind == .XmlElement || kind == .XmlFragment) && store.types[inner].start.is_some() {
+            return store.types[inner].start
+        }
+    }
+    let at = key
+    loop () {
+        let here = item(store, at)
+        // A collected struct no longer says where it was.
+        if here.content is .Gc {
+            return .None
+        }
+        if here.right.is_some() {
+            return here.right
+        }
+        if here.parent == root {
+            return .None
+        }
+        let .Some(holder) = holder_of(store, here.parent) else { return .None }
+        at = holder
+    }
+}
+
+priv fn name_matches(doc: y.Doc, node: y.XmlNode, upper: str) -> bool {
+    match node {
+        .Element(e) => upper_case(doc.store.types[e.index].tag) == upper,
+        _ => false,
+    }
+}
+
+priv fn first_named(doc: y.Doc, move w: y.XmlWalker, name: str) -> Option<y.XmlElement> {
+    let upper = upper_case(name)
+    let .Some(node) = w.next_where(doc, { node => name_matches(doc, node, upper) }) else { return .None }
+    let .Element(e) = node else { assert false }
+    .Some(e)
+}
+
+priv fn all_named(doc: y.Doc, move w: y.XmlWalker, name: str) -> Vec<y.XmlElement> {
+    let upper = upper_case(name)
+    let found: Vec<y.XmlElement> = []
+    while w.next_where(doc, { node => name_matches(doc, node, upper) }) is .Some(node) {
+        let .Element(e) = node else { assert false }
+        found.push(e)
+    }
+    found
+}
+
+/// The nearest live node to one side of the item that holds the type; none for a root.
+priv fn sibling(store: Store, index: u64, after: bool) -> Option<y.XmlNode> {
+    let .Some(holder) = holder_of(store, index) else { return .None }
+    let it = item(store, holder)
+    node_from(store, if after { it.right } else { it.left }, after)
+}
+
+/// The first live node from `from` on, going right or left.
+priv fn node_from(store: Store, from: Option<std.SlotMap.Key<Item>>, rightwards: bool) -> Option<y.XmlNode> {
+    let next = from
+    while next is .Some(key) {
+        let it = item(store, key)
+        if !it.deleted && node_of(store, it) is .Some(node) {
+            return .Some(node)
+        }
+        next = if rightwards { it.right } else { it.left }
+    }
+    .None
+}
+
+/// The XML node an item holds, if it holds one.
+priv fn node_of(store: Store, it: Item) -> Option<y.XmlNode> {
+    let .Type(index) = it.content else { return .None }
+    match store.types[index].kind {
+        .XmlFragment => .Some(.Fragment(y.XmlFragment { index })),
+        .XmlElement => .Some(.Element(y.XmlElement { index })),
+        .XmlText => .Some(.Text(y.XmlText { index })),
+        .XmlHook => .Some(.Hook(y.XmlHook { index })),
+        _ => .None,
+    }
+}

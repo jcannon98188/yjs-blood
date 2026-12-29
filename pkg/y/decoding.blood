@@ -41,6 +41,8 @@ struct StructRef {
     content: Content
     /// The kind of the type a `.Type` content holds. The type is made when the struct goes in.
     holds: Option<TypeKind>
+    /// The node name or hook name of the type, if its kind has one.
+    tag: str
     /// A Skip struct: a gap in its client's structs, which says nothing about them.
     skip: bool
 }
@@ -130,6 +132,7 @@ priv fn read_struct(
             sub: .None,
             content: .Gc,
             holds: .None,
+            tag: "",
             skip: false,
         }
     }
@@ -151,6 +154,7 @@ priv fn read_struct(
     let len: u64 = 1
     let content: Content = .Deleted
     let holds: Option<TypeKind> = .None
+    let tag = ""
     if kind == DELETED_REF {
         len = d.read_len(mut r)?
     } else if kind == BINARY_REF {
@@ -179,8 +183,17 @@ priv fn read_struct(
             .Some(.Map)
         } else if type_ref == TEXT_TYPE {
             .Some(.Text)
+        } else if type_ref == XML_ELEMENT_TYPE {
+            tag = d.read_key(mut r)?
+            .Some(.XmlElement)
+        } else if type_ref == XML_FRAGMENT_TYPE {
+            .Some(.XmlFragment)
+        } else if type_ref == XML_HOOK_TYPE {
+            tag = d.read_key(mut r)?
+            .Some(.XmlHook)
+        } else if type_ref == XML_TEXT_TYPE {
+            .Some(.XmlText)
         } else {
-            // The XML types are not held yet.
             fail lib0.Malformed {}
         }
         content = .Type(0)
@@ -188,7 +201,7 @@ priv fn read_struct(
         fail lib0.Malformed {}
     }
     checked_end(id.clock, len)?
-    StructRef { id, len, origin, right_origin, parent, parent_id, sub, content, holds, skip: false }
+    StructRef { id, len, origin, right_origin, parent, parent_id, sub, content, holds, tag, skip: false }
 }
 
 /// What `UpdateEncoder.write_json` writes.

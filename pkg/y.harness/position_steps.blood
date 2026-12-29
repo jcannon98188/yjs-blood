@@ -33,7 +33,14 @@ priv fn relative_position_step(mut r: std.bytes.Reader, mut doc: y.Doc, mut resp
         .Some(shared) => match shared {
             .Array(a) => try a.relative_position(doc, index, assoc),
             .Text(t) => try t.relative_position(doc, index, assoc),
+            .XmlFragment(f) => try f.relative_position(doc, index, assoc),
+            .XmlElement(e) => try e.relative_position(doc, index, assoc),
+            .XmlText(t) => try t.as_text().relative_position(doc, index, assoc),
             .Map(_) => {
+                response.push_byte(ERROR)
+                return
+            }
+            .XmlHook(_) => {
                 response.push_byte(ERROR)
                 return
             }
@@ -92,11 +99,7 @@ priv fn absolute_wire(doc: y.Doc, position: y.AbsolutePosition) -> Wire {
     match position.target {
         .Root(name) => root = string_wire(name),
         .Nested(shared) => {
-            let kind = match shared {
-                .Array(_) => ARRAY_KIND,
-                .Map(_) => MAP_KIND,
-                .Text(_) => TEXT_KIND,
-            }
+            let kind = kind_of(shared)
             // A type too deep for a value is compared by its kind alone.
             let value: Wire = match try shared.to_value(doc) {
                 .Ok(value) => value_wire(value),

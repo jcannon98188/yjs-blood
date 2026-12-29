@@ -40,6 +40,21 @@ pub fn Txn.text(mut tx: y.Txn, name: str) -> y.Text fails { y.TypeMismatch } {
     tx.doc.text(name)?
 }
 
+/// The root XML fragment called `name`, created if missing.
+pub fn Txn.xml_fragment(mut tx: y.Txn, name: str) -> y.XmlFragment fails { y.TypeMismatch } {
+    tx.doc.xml_fragment(name)?
+}
+
+/// The root XML element called `name`, created if missing.
+pub fn Txn.xml_element(mut tx: y.Txn, name: str) -> y.XmlElement fails { y.TypeMismatch } {
+    tx.doc.xml_element(name)?
+}
+
+/// The root XML text called `name`, created if missing.
+pub fn Txn.xml_text(mut tx: y.Txn, name: str) -> y.XmlText fails { y.TypeMismatch } {
+    tx.doc.xml_text(name)?
+}
+
 /// What one transaction has to say at cleanup.
 struct Pending {
     origin: y.Origin

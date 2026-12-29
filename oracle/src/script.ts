@@ -18,7 +18,10 @@ export type Value =
  */
 export type Pick = { at: number; count: number; over: boolean }
 
-export type TypeKind = 'array' | 'map' | 'text'
+export type BasicKind = 'array' | 'map' | 'text'
+/** A kind that can be a child in an XML tree, besides the fragment itself. */
+export type NodeKind = 'element' | 'xmltext' | 'hook'
+export type TypeKind = BasicKind | 'fragment' | NodeKind
 
 /**
  * A shared type: a root, then the index or key of each type on the way down. The generator leaves
@@ -31,9 +34,10 @@ export type Source = Place & { doc?: number }
 
 /** Shared types written into an array or a map. */
 export type NestedOperation =
-  | { op: 'insertType'; array: string; index?: number; type: TypeKind; pick?: Pick }
-  | { op: 'pushType'; array: string; type: TypeKind }
-  | { op: 'setType'; map: string; key: string; type: TypeKind }
+  /** `name` is an element's node name or a hook's name. */
+  | { op: 'insertType'; array: string; index?: number; type: TypeKind; name?: string; pick?: Pick }
+  | { op: 'pushType'; array: string; type: TypeKind; name?: string }
+  | { op: 'setType'; map: string; key: string; type: TypeKind; name?: string }
   | { op: 'insertCopy'; array: string; index?: number; from: Source; pick?: Pick }
   | { op: 'pushCopy'; array: string; from: Source }
   | { op: 'setCopy'; map: string; key: string; from: Source }
@@ -44,6 +48,14 @@ export type ArrayOperation =
   | { op: 'push'; array: string; values: Value[] }
   | { op: 'unshift'; array: string; values: Value[] }
   | { op: 'remove'; array: string; index?: number; length?: number; pick?: Pick }
+
+/** Writes the children of an XML fragment or element. `fragment` is the name of a root fragment. */
+export type XmlOperation =
+  | { op: 'xmlInsert'; fragment: string; index?: number; node: NodeKind; name?: string; pick?: Pick }
+  | { op: 'xmlPush'; fragment: string; node: NodeKind; name?: string }
+  | { op: 'xmlDelete'; fragment: string; index?: number; length?: number; pick?: Pick }
+  | { op: 'xmlInsertCopy'; fragment: string; index?: number; from: Source; pick?: Pick }
+  | { op: 'xmlPushCopy'; fragment: string; from: Source }
 
 /** The formats of a call. A null value removes one. */
 export type Attributes = { [name: string]: Value }
@@ -66,13 +78,14 @@ export type TextOperation =
   | { op: 'textSetAttribute'; text: string; name: string; value: Value }
   | { op: 'textRemoveAttribute'; text: string; name: string }
   /** An empty shared type at a position, as an embed. */
-  | { op: 'textInsertInto'; text: string; index?: number; type: TypeKind; attributes: Attributes; pick?: Pick }
+  | { op: 'textInsertInto'; text: string; index?: number; type: BasicKind; attributes: Attributes; pick?: Pick }
 
 /** What a transaction's body does. `map` is the name of a root map. */
 export type Operation =
   | ArrayOperation
   | TextOperation
   | NestedOperation
+  | XmlOperation
   /**
    * `inner` on the type at `at`, whose root name it then ignores. The generator offers `choices`,
    * and running the script on Yjs takes the one for the kind of type it finds.
@@ -184,8 +197,13 @@ export type Step =
   | { op: 'arraySlice'; doc: number; array: string; start: number; end: number }
   | { op: 'arrayToVec'; doc: number; array: string }
   | { op: 'arrayToValue'; doc: number; array: string }
-  /** The kind of the type at a place, as 0 array, 1 map or 2 text, and its value. */
+  /**
+   * The kind of the type at a place, as 0 array, 1 map, 2 text, 3 XML fragment, 4 XML element,
+   * 5 XML text or 6 XML hook, and its value.
+   */
   | { op: 'nestedRead'; doc: number; at: Place }
+  /** Everything read of the XML type at a place, or false where there is none. */
+  | { op: 'xmlRead'; doc: number; at: Place; selector: string }
   | { op: 'textLen'; doc: number; text: string }
   | { op: 'textToString'; doc: number; text: string }
   /** Each insert as [0, content, attributes], or [1, kind, attributes] for a shared type. */
