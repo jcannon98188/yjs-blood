@@ -21,6 +21,8 @@ function name(step: Step): string {
       return 'trap'
     case 'deliver':
       return `delivery of ${step.count} updates to doc ${step.to}`
+    case 'apply':
+      return `update applied to doc ${step.doc}`
     case 'redeliver':
       return `redelivery to doc ${step.to} of update ${step.at}`
     case 'sync':

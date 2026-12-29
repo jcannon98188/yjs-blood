@@ -2,7 +2,9 @@
 import assert from 'node:assert/strict'
 import { before, describe, test } from 'node:test'
 import { buildPort, TARGETS, type Port } from '../src/port.ts'
-import type { Value } from '../src/script.ts'
+import type { Script, Value } from '../src/script.ts'
+import { runOnYjs } from '../src/yjs.ts'
+import * as Y from 'yjs'
 
 for (const target of TARGETS) {
   describe(target, () => {
@@ -46,6 +48,23 @@ for (const target of TARGETS) {
 
     test('a trap fails the run', () => {
       assert.throws(() => port([[{ op: 'trap' }]]), /the port (failed|trapped)/)
+    })
+
+    test('an update given in the script is applied as Yjs applies it', () => {
+      const doc = new Y.Doc()
+      doc.clientID = 7
+      doc.getArray('array').insert(0, [1, 'two', null])
+      doc.getMap('map').set('key', new Uint8Array([3]))
+      doc.getArray('array').delete(1, 1)
+      const script: Script = [
+        { op: 'newDoc', clientID: 1 },
+        { op: 'apply', doc: 0, update: Y.encodeStateAsUpdate(doc) },
+        { op: 'updateV1', doc: 0 },
+        { op: 'apply', doc: 0, update: new Uint8Array([1]) },
+      ]
+      const [results] = port([script])
+      assert.deepStrictEqual(results.slice(0, 3), runOnYjs(script.slice(0, 3)))
+      assert.deepStrictEqual(results[3], { kind: 'value', value: [null] })
     })
 
     test('a failed run leaves nothing behind for the next', () => {

@@ -26,6 +26,7 @@ const OP = {
   arrayToVec: 19,
   arrayToValue: 20,
   redeliver: 21,
+  apply: 22,
   textLen: 32,
   textToString: 33,
   textByteOffset: 34,
@@ -206,6 +207,10 @@ class Writer {
         this.value(step.value)
         break
       case 'trap':
+        break
+      case 'apply':
+        this.u32(step.doc)
+        this.bytes(step.update)
         break
       case 'deliver':
         this.u32(step.to)

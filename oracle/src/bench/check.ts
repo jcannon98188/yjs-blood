@@ -4,7 +4,7 @@ import type { Measured } from './measure.ts'
 import { ENCODES } from './workloads.ts'
 
 export const TARGET_NAMES = ['native', 'wasm'] as const
-export const QUANTITIES = ['apply', 'encode', 'memory'] as const
+export const QUANTITIES = ['apply', 'encode', 'load', 'memory'] as const
 
 export type Verdict = Growth & {
   target: (typeof TARGET_NAMES)[number]
@@ -21,7 +21,10 @@ function floor(quantity: Verdict['quantity'], big: Measured[Verdict['target']]):
     case 'apply':
       return Math.max(5, 0.05 * big.replay)
     case 'encode':
-      return Math.max(1, (0.05 * big.apply) / ENCODES)
+      return Math.max(1, (0.05 * big.load) / ENCODES)
+    case 'load':
+      // Timed over many loads, so that even a short one is far above what the runs are out by.
+      return 0.25
     case 'memory':
       return 4 << 20
   }

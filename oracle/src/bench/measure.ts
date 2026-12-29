@@ -5,15 +5,20 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { fileURLToPath } from 'node:url'
+import { serialize } from 'node:v8'
+// Sets the clock before lib0 loads, so it comes before anything that loads lib0.
+import { runKeeping } from '../yjs.ts'
+import * as Y from 'yjs'
+import { compare } from '../compare.ts'
 import { build } from '../port.ts'
-import { encodeRequest } from '../protocol.ts'
-import type { Script } from '../script.ts'
-import { ENCODES, scriptFor, type Phase, type Workload } from './workloads.ts'
+import { decodeResponses, encodeRequest } from '../protocol.ts'
+import type { Script, Step } from '../script.ts'
+import { emptied, ENCODES, type Workload } from './workloads.ts'
 
 const child = fileURLToPath(new URL('child.ts', import.meta.url))
 
 /** Times in milliseconds, memory in bytes. */
-export type Port = { apply: number; encode: number; memory: number; replay: number }
+export type Port = { apply: number; encode: number; load: number; memory: number; replay: number }
 export type Yjs = { apply: number; encode: number; load: number; memory: number }
 export type Measured = { yjs: Yjs; native: Port; wasm: Port }
 
@@ -44,20 +49,20 @@ function run(command: string, args: string[], input?: Buffer): { stderr: string;
   return { stdout: done.stdout.toString('latin1'), stderr: done.stderr.toString(), time }
 }
 
-const inChild = <T>(...args: string[]): T =>
-  JSON.parse(run(process.execPath, [child, ...args]).stdout) as T
+const inChild = <T>(flags: string[], ...args: string[]): T =>
+  JSON.parse(run(process.execPath, [...flags, child, ...args]).stdout) as T
 
 /** The whole process, timed from outside, and its peak resident memory as `time` reports it. */
 function native(binary: string, script: Script) {
   const done = run('/usr/bin/time', ['-f', '%M', binary], encodeRequest(script))
-  return { time: done.time, memory: Number(done.stderr.trim().split('\n').at(-1)) * 1024 }
+  return { time: done.time, memory: Number(done.stderr.trim().split('\n').at(-1)) * 1024, stdout: done.stdout }
 }
 
 /** The export takes a request without the length that frames it on stdin. */
 function wasm(builds: Builds, script: Script) {
   const request = join(builds.directory, 'request')
   writeFileSync(request, encodeRequest(script).subarray(4))
-  return inChild<{ time: number; memory: number }>('wasm', builds.wasm, request)
+  return inChild<{ time: number; memory: number }>([], 'wasm', builds.wasm, request)
 }
 
 export function median(values: number[]): number {
@@ -76,6 +81,33 @@ function medians<T extends Record<string, number>>(samples: T[]): T {
  */
 export type Plant = (script: Script) => Script
 
+/** A load is timed over as many new documents as take Yjs about this long, up to `MOST_LOADS`. */
+const LOAD_TIME = 100
+const MOST_LOADS = 50
+
+/** `count` new documents, each loaded from the one update. */
+function loading(update: Uint8Array, count: number): Script {
+  // Clients of their own: Yjs gives a document that hears from its own client ID another one.
+  return Array.from({ length: count }, (_, doc): Step[] => [
+    { op: 'newDoc', clientID: 1_000_000 + doc },
+    { op: 'apply', doc, update },
+  ]).flat()
+}
+
+/** What Yjs answers, and the whole of document 0 afterwards as one update. */
+function expected(steps: Script) {
+  const docs: Y.Doc[] = []
+  const results = runKeeping(steps, docs)
+  return { results, update: Y.encodeStateAsUpdate(docs[0]) }
+}
+
+/** A figure from a port that answers wrongly means nothing. */
+function checkAnswers(binary: string, steps: Script) {
+  const [answers] = decodeResponses(Buffer.from(native(binary, steps).stdout, 'latin1'))
+  const report = compare(steps, expected(steps).results, answers)
+  if (!report.matches) throw new Error(`the port differs from Yjs: ${report.lines.find((l) => l.startsWith('DIFFER'))?.slice(0, 500)}`)
+}
+
 export function measure(
   builds: Builds,
   workload: Workload,
@@ -83,27 +115,53 @@ export function measure(
   reps: number,
   plant: Plant = (script) => script,
 ): Measured {
-  const script = (phase: Phase) => (phase === 'empty' ? scriptFor(workload, n, phase) : plant(scriptFor(workload, n, phase)))
-  const scripts = { empty: script('empty'), apply: script('apply'), encode: script('encode') }
+  const steps = workload.steps(n)
+  const { update } = expected(steps)
+  const given = join(builds.directory, 'script')
+  writeFileSync(given, serialize({ steps, update }))
+
+  // The port's load is a difference of two runs, a millisecond or so out, and most loads are
+  // shorter than that: many of them are timed together.
+  const yjsLoad = inChild<Yjs>([], 'yjs-time', given).load
+  const loads = Math.min(MOST_LOADS, Math.ceil(LOAD_TIME / yjsLoad))
+  // The whole document is encoded as loaded from one update: the load is far cheaper than the
+  // apply, so what is left of the difference is not noise.
+  const load = loading(update, 1)
+  const many = loading(update, loads)
+  const scripts = {
+    empty: emptied(steps),
+    apply: plant(steps),
+    load,
+    manyEmpty: emptied(many),
+    many,
+    encode: [...load, ...Array.from({ length: ENCODES }, (): Step => ({ op: 'updateV1', doc: 0 }))],
+  }
+  checkAnswers(builds.native, steps)
+  checkAnswers(builds.native, scripts.encode)
 
   const port = (on: (script: Script) => { time: number; memory: number }, memory: (run: number, empty: number) => number): Port => {
     const empty = on(scripts.empty)
     const apply = on(scripts.apply)
+    const load = on(scripts.load)
+    const manyEmpty = on(scripts.manyEmpty)
+    const many = on(scripts.many)
     const encode = on(scripts.encode)
     return {
       apply: apply.time - empty.time,
-      encode: (encode.time - apply.time) / ENCODES,
+      encode: (encode.time - load.time) / ENCODES,
+      load: (many.time - manyEmpty.time) / loads,
       memory: memory(apply.memory, empty.memory),
       replay: empty.time,
     }
   }
 
   const samples = Array.from({ length: reps }, () => {
-    const memory = (phase: string) =>
-      inChild<{ memory: number }>('yjs-memory', workload.name, String(n), phase).memory
+    // A young generation of a fixed, small size. V8 otherwise lets it grow to tens of MiB in any run
+    // that allocates for long enough, which flattens the growth of a small document.
+    const flags = ['--expose-gc', '--max-semi-space-size=1']
     const yjs: Yjs = {
-      ...inChild<Omit<Yjs, 'memory'>>('yjs-time', workload.name, String(n)),
-      memory: memory('apply') - memory('empty'),
+      ...inChild<Omit<Yjs, 'memory'>>([], 'yjs-time', given),
+      memory: inChild<{ memory: number }>(flags, 'yjs-memory', given).memory,
     }
     return {
       yjs,

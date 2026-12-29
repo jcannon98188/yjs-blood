@@ -129,6 +129,11 @@ export type Step =
   | { op: 'redeliver'; to: number; at: number }
   /** Applies to `to` what `from` says its state vector lacks. Answers that update, then the reports. */
   | { op: 'sync'; from: number; to: number }
+  /**
+   * Applies `update` to `doc`, as a benchmark does with updates made beforehand. Answers the updates
+   * `doc` reported, then null if the port refused it.
+   */
+  | { op: 'apply'; doc: number; update: Uint8Array }
   | AwarenessStep
   | SyncStep
   /** Only the port: it traps, which tests the driver. */

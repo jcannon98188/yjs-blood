@@ -1,0 +1,7 @@
+[
+  { "op": "newAwareness", "clientID": 0 },
+  { "op": "newAwareness", "clientID": 0 },
+  { "op": "newAwareness", "clientID": 0 },
+  { "op": "awarenessSetField", "awareness": 2, "field": "constructor", "value": { "$": "undefined" } },
+  { "op": "awarenessSetState", "awareness": 2, "state": { "n": 1 } }
+]

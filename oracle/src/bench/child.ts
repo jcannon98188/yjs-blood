@@ -1,17 +1,18 @@
 // One measurement in a process of its own, so that neither the JIT, the garbage collector nor the
 // peak memory of one carries into another. Prints one line of JSON.
 //
-//   node child.ts yjs-time <workload> <n>
-//   node child.ts yjs-memory <workload> <n> <apply|empty>
+//   node child.ts yjs-time <script file>
+//   node --expose-gc child.ts yjs-memory <script file>
 //   node child.ts wasm <module.wasm> <request file>
 // First, as the oracle sets its clock before lib0 loads.
 import '../clock.ts'
-import { readFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { performance } from 'node:perf_hooks'
+import { deserialize } from 'node:v8'
 import * as Y from 'yjs'
 import type { Script } from '../script.ts'
-import { runKeeping, runOnYjs } from '../yjs.ts'
-import { ENCODES, scriptFor, WORKLOADS } from './workloads.ts'
+import { runOnYjs } from '../yjs.ts'
+import { ENCODES } from './workloads.ts'
 
 function timed(run: () => void): number {
   const start = performance.now()
@@ -19,30 +20,66 @@ function timed(run: () => void): number {
   return performance.now() - start
 }
 
-function script(name: string, n: string): Script {
-  const workload = WORKLOADS.find((workload) => workload.name === name)
-  if (!workload) throw new Error(`no workload called ${name}`)
-  return scriptFor(workload, Number(n), 'apply')
-}
+/** What the parent made: the steps, and the whole document they leave as one update. */
+const given = (path: string): { steps: Script; update: Uint8Array } => deserialize(readFileSync(path))
 
-/** Times applying, encoding and loading on Yjs, after one run that lets the JIT compile. */
-function yjsTime(steps: Script) {
+/** How often a load is run before it is timed, and then timed over. */
+const LOADS = 5
+/** How long loads are run for before the ones that are timed. */
+const WARM_UP = 200
+
+/** Times applying, loading and encoding on Yjs, each after runs that let the JIT compile it. */
+function yjsTime({ steps, update }: { steps: Script; update: Uint8Array }) {
   runOnYjs(steps)
-  const docs: Y.Doc[] = []
-  const apply = timed(() => runKeeping(steps, docs))
-  let update: Uint8Array = new Uint8Array()
+  const apply = timed(() => runOnYjs(steps))
+  const fresh = () => {
+    const doc = new Y.Doc()
+    // With a listener, so that Yjs writes the update of the transaction, as the port always does.
+    doc.on('update', () => {})
+    return doc
+  }
+  // A load is often a few milliseconds, most of them the JIT's until it has run some dozens of times:
+  // timed sooner, a small document's load looks dear and its growth slow.
+  const warm = performance.now()
+  do Y.applyUpdate(fresh(), update)
+  while (performance.now() - warm < WARM_UP)
+  const docs = Array.from({ length: LOADS }, fresh)
+  const load =
+    timed(() => {
+      for (const doc of docs) Y.applyUpdate(doc, update)
+    }) / LOADS
+  const doc = docs[0]
+  Y.encodeStateAsUpdate(doc)
   const encode = timed(() => {
-    for (let i = 0; i < ENCODES; i++) update = Y.encodeStateAsUpdate(docs[0])
+    for (let i = 0; i < ENCODES; i++) Y.encodeStateAsUpdate(doc)
   })
-  const load = timed(() => Y.applyUpdate(new Y.Doc(), update))
-  return { apply, encode: encode / ENCODES, load }
+  return { apply, load, encode: encode / ENCODES }
 }
 
-/** The peak resident memory, in bytes. An empty run makes the script and applies none of it. */
-function yjsMemory(steps: Script, phase: string) {
-  const results = phase === 'apply' ? runOnYjs(steps) : runOnYjs(steps.slice(0, 1))
+/** A line of `/proc/self/status`, in bytes. */
+function status(key: 'VmRSS' | 'VmHWM'): number {
+  const line = new RegExp(`^${key}:\\s*(\\d+) kB`, 'm').exec(readFileSync('/proc/self/status', 'utf8'))
+  if (!line) throw new Error(`/proc/self/status gives no ${key}`)
+  return Number(line[1]) * 1024
+}
+
+/**
+ * What the script adds to the peak resident memory, over what the process holds with the script read.
+ * The kernel's high-water mark is set back first: the peak of starting up and reading the script
+ * would otherwise hide a small run, and `process.resourceUsage().maxRSS` starts from what the parent
+ * held.
+ */
+function yjsMemory({ steps }: { steps: Script }) {
+  if (!globalThis.gc) throw new Error('yjs-memory needs --expose-gc')
+  // Compiled beforehand, so that what the JIT sets aside is not counted.
+  runOnYjs(steps.slice(0, 1000))
+  // As hard as V8 can, so that it gives back what reading the script left free.
+  globalThis.gc({ type: 'major', execution: 'sync', flavor: 'last-resort' })
+  writeFileSync('/proc/self/clear_refs', '5')
+  const before = status('VmRSS')
+  const results = runOnYjs(steps)
   // The answers are still held here, as they are in the port when it peaks.
-  return { memory: process.resourceUsage().maxRSS * 1024, results: results.length }
+  return { memory: status('VmHWM') - before, results: results.length }
 }
 
 type Exports = {
@@ -73,8 +110,8 @@ function wasm(path: string, requestPath: string) {
 const [mode, ...args] = process.argv.slice(2)
 const answer =
   mode === 'yjs-time'
-    ? yjsTime(script(args[0], args[1]))
+    ? yjsTime(given(args[0]))
     : mode === 'yjs-memory'
-      ? yjsMemory(script(args[0], args[1]), args[2])
+      ? yjsMemory(given(args[0]))
       : wasm(args[0], args[1])
 console.log(JSON.stringify(answer))
