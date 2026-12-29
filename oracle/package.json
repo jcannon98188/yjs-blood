@@ -5,6 +5,7 @@
   "engines": { "node": ">=26" },
   "scripts": {
     "oracle": "node src/run.ts",
+    "bench": "node src/bench.ts",
     "deep": "node src/deep.ts",
     "test": "node --test",
     "typecheck": "tsc --noEmit"
@@ -13,6 +14,7 @@
     "fast-check": "5.0.1",
     "istanbul-lib-instrument": "6.0.3",
     "lib0": "0.2.121",
+    "y-protocols": "1.0.7",
     "yjs": "13.6.33"
   },
   "overrides": {

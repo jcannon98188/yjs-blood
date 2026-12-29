@@ -17,12 +17,12 @@ export type Target = (typeof TARGETS)[number]
 export type Port = (scripts: Script[]) => Result[][]
 
 /** `$BLOOD`, else the installer's, else whatever `PATH` finds. */
-function blood(): string {
+export function blood(): string {
   const installed = join(homedir(), '.blood/bin/blood')
   return process.env.BLOOD ?? (existsSync(installed) ? installed : 'blood')
 }
 
-function build(output: string, ...flags: string[]): string {
+export function build(output: string, ...flags: string[]): string {
   const path = join(root, 'oracle/build', output)
   execFileSync(blood(), ['build', 'y.harness.main', ...flags, '-o', path], {
     cwd: root,

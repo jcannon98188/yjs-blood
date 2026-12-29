@@ -25,7 +25,18 @@ const OP = {
   arraySlice: 18,
   arrayToVec: 19,
   arrayToValue: 20,
+  newAwareness: 64,
+  awarenessSetTime: 65,
+  awarenessTick: 66,
+  awarenessSetState: 67,
+  awarenessSetField: 68,
+  awarenessRemove: 69,
+  awarenessApply: 70,
+  awarenessEncode: 71,
+  awarenessModify: 72,
+  awarenessStates: 73,
 } as const
+const MODIFICATION = { keep: 0, wrap: 1, null: 2, zero: 3, forget: 4 } as const
 const OPERATION = { set: 1, delete: 2, transact: 3, fail: 4, clear: 5, insert: 16, push: 17, unshift: 18, remove: 19 } as const
 const KIND = { nothing: 0, bytes: 1, value: 2, error: 3 } as const
 const TAG = {
@@ -109,6 +120,10 @@ class Writer {
   /** A position. One still open belongs to an operation after a failure, which neither side reaches. */
   position(n = 0) {
     this.u64(BigInt(n))
+  }
+  clients(clients: number[]) {
+    this.u32(clients.length)
+    for (const client of clients) this.u64(BigInt(client))
   }
   operations(operations: Operation[]) {
     this.u32(operations.length)
@@ -216,6 +231,51 @@ class Writer {
         this.string(step.array)
         this.u64(BigInt.asUintN(64, BigInt(step.start)))
         this.u64(BigInt.asUintN(64, BigInt(step.end)))
+        break
+      case 'newAwareness':
+        this.u64(BigInt(step.clientID))
+        break
+      case 'awarenessSetTime':
+        this.u32(step.awareness)
+        this.u64(BigInt(step.ms))
+        break
+      case 'awarenessTick':
+        this.u32(step.awareness)
+        break
+      case 'awarenessSetState':
+        this.u32(step.awareness)
+        this.value(step.state)
+        break
+      case 'awarenessSetField':
+        this.u32(step.awareness)
+        this.string(step.field)
+        this.value(step.value)
+        break
+      case 'awarenessRemove':
+      case 'awarenessStates':
+        this.u32(step.awareness)
+        this.clients(step.clients)
+        break
+      case 'awarenessApply':
+        this.u32(step.awareness)
+        // An update still open belongs to a script that has not been run on Yjs.
+        this.bytes(step.update!)
+        break
+      case 'awarenessEncode':
+        this.u32(step.awareness)
+        this.clients(step.clients)
+        this.u8(step.others ? 1 : 0)
+        if (step.others) {
+          this.u32(step.others.length)
+          for (const [client, state] of step.others) {
+            this.u64(BigInt(client))
+            this.value(state)
+          }
+        }
+        break
+      case 'awarenessModify':
+        this.bytes(step.update!)
+        this.u8(MODIFICATION[step.how])
         break
     }
   }

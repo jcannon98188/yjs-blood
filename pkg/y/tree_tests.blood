@@ -1,0 +1,64 @@
+// Microbenchmarks of the position tree, the one part measured without Yjs:
+//
+//   blood bench -k avl pkg/y/tree_tests.blood
+namespace y
+
+const BENCH_ITEMS: u64 = 100_000
+
+/// A sequence of `BENCH_ITEMS` items of one unit each: what is put first never merges.
+priv fn bench_doc() -> Doc {
+    let doc = Doc.new(1, 0)
+    let fetched: Option<Array> = try doc.array("a")
+    let .Some(a) = fetched else { assert false }
+    doc.transact(
+        .{},
+        { mut tx =>
+            for _ in 0..BENCH_ITEMS {
+                let written: Option<()> = try a.unshift(mut tx, [.Null])
+                assert written.is_some()
+            }
+        },
+        { mut _d, _event => {} },
+    )
+    doc
+}
+
+/// A step through every index in an order that has nothing to do with the tree's.
+priv fn scattered(index: u64) -> u64 {
+    (index + 61_803) % BENCH_ITEMS
+}
+
+/// Finding the item that holds a position.
+pub fn bench_avl_find(mut b: std.perf.Bencher) -> u64 {
+    let doc = bench_doc()
+    let index: u64 = 0
+    let found: u64 = 0
+    while b.step() {
+        index = scattered(index)
+        let (_key, offset) = find_position(doc.store, 0, index)
+        found += offset + 1
+    }
+    found
+}
+
+/// Taking the item at a position out of the tree and putting it back, rebalancing both times.
+pub fn bench_avl_remove_insert(mut b: std.perf.Bencher) -> u64 {
+    let doc = bench_doc()
+    let index: u64 = 0
+    while b.step() {
+        index = scattered(index)
+        let (key, _offset) = find_position(doc.store, 0, index)
+        let left = item(doc.store, key).left
+        tree_remove(mut doc.store, key)
+        set_node(mut doc.store, key, loose_node())
+        tree_insert(mut doc.store, key, left)
+    }
+    check_store(doc.store)
+    visible_len(doc.store, 0)
+}
+
+test "the benchmark's sequence has one item a unit, and survives taking items out and back" {
+    let doc = bench_doc()
+    assert visible_len(doc.store, 0) == BENCH_ITEMS
+    assert doc.store.clients[0].structs.len() == BENCH_ITEMS
+}

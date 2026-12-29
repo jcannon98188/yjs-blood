@@ -361,6 +361,19 @@ Each is a thin vertical slice (local edit, encoding, harness). The v1/v2 encoder
 - `AbstractConnector` (provider scaffolding).
 - Internals: `decodeUpdate`, `Item`, `GC`, `Skip`, `Content*`, the encoder and decoder objects, and delete-set and ID helpers.
 
+### Arrays
+
+- After an out-of-range `Array.delete` throws, Yjs leaves its search markers stale and can then insert at the wrong position. The port follows the list. The oracle clears Yjs's markers after that throw (found in "Array insert and delete").
+
+### Blood workarounds
+
+- `gcFilter` is not a document option: it is passed per call (`Doc.transact_filtered`), because Blood 0.0.26 refuses valid programs once `Doc` holds a function field. A plain `transact` therefore collects everything. Recheck at each upgrade; the upstream issue is not filed yet (needs the user's approval).
+
+### Awareness (found in "Awareness")
+
+- An update with a client ID or clock above 2^53-1 is rejected as malformed (Yjs rounds it).
+- States are compared by value. Yjs can report "unchanged" for states that share a nested object by reference where equal copies count as changed (only visible with a nested `constructor` key or NaN).
+
 ## Out of scope
 
 - A JavaScript package wrapping the wasm build to replace `yjs` in apps.

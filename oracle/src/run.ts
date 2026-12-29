@@ -7,7 +7,7 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { compare } from './compare.ts'
-import { PER_SEED, runSeeds } from './generated.ts'
+import { KINDS, PER_SEED, runSeeds } from './generated.ts'
 import { buildPort, TARGETS } from './port.ts'
 import { parseScript, savedScripts } from './saved.ts'
 import type { Result } from './script.ts'
@@ -47,7 +47,7 @@ for (const target of TARGETS) {
 
 let generated = 0
 if (named.length === 0 && builds.length > 0) {
-  if (await runSeeds(builds, SEEDS)) generated = SEEDS.length * PER_SEED
+  if (await runSeeds(builds, SEEDS)) generated = SEEDS.length * PER_SEED * KINDS.length
   else failed = true
 }
 

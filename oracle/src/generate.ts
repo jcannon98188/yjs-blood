@@ -40,7 +40,7 @@ const property = fc.oneof(
   { weight: 1, arbitrary: text },
 )
 
-const { value } = fc.letrec<{ value: Value }>((tie) => ({
+export const { value } = fc.letrec<{ value: Value }>((tie) => ({
   value: fc.oneof(
     { depthSize: 'small', withCrossShrink: true },
     { weight: 8, arbitrary: scalar },

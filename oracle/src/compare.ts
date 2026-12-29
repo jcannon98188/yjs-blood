@@ -39,6 +39,19 @@ function name(step: Step): string {
     case 'arrayToVec':
     case 'arrayToValue':
       return `${step.op} ${inspect(step.array)} of doc ${step.doc}`
+    case 'newAwareness':
+      return `new awareness, client ${step.clientID}`
+    case 'awarenessModify':
+      return `${step.op} ${step.how}`
+    case 'awarenessSetTime':
+    case 'awarenessTick':
+    case 'awarenessSetState':
+    case 'awarenessSetField':
+    case 'awarenessRemove':
+    case 'awarenessApply':
+    case 'awarenessEncode':
+    case 'awarenessStates':
+      return `${step.op} of awareness ${step.awareness}`
   }
 }
 

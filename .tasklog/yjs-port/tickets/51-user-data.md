@@ -22,3 +22,7 @@ Milestone 7. Read the spec (`yjs-port/spec`): "User data".
 - [ ] #2 Both lookups agree and are current when the observer runs.
 - [ ] #3 `blood test` cases cover skipped malformed data and a removed user entry.
 - [ ] #4 The operations are in the script generator; `blood check` and `blood lint` are clean.
+
+## Comments
+
+From ticket 29: Blood 0.0.26 refused valid programs once `Doc` held a function field. The user data filter is planned as a stored function, so check this first.

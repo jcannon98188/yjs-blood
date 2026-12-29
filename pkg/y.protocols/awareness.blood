@@ -1,0 +1,495 @@
+// Awareness. Ported from y-protocols 1.0.7, `awareness.js` (MIT, (c) Kevin Jahns).
+namespace y.protocols
+
+const RENEW_AFTER: u64 = 15_000
+const OUTDATED_AFTER: u64 = 30_000
+
+/// What the clients of a document tell each other about themselves, as one of them has it. It holds
+/// no link to a document and reads no clock: every call that can change it returns what changed,
+/// for the app to act on.
+pub struct Awareness {
+    priv client_id: u64
+    /// The time the app last gave, in milliseconds.
+    priv time: u64
+    /// The states, by client: client IDs are peer data.
+    priv states: std.BTreeMap<u64, y.protocols.Held>
+    /// The clients that have a state, in the order Yjs's `states` keeps them: by when each was last
+    /// given a state after having none.
+    priv order: std.BTreeMap<u64, u64>
+    priv next_position: u64
+    /// Every client ever heard of, for good: its clock and when it last moved.
+    priv meta: std.BTreeMap<u64, y.protocols.Meta>
+    /// The clients of `meta`, in the order first heard of.
+    priv seen: Vec<u64>
+}
+
+priv struct Held {
+    value: y.Value
+    /// Its key in `order`.
+    position: u64
+}
+
+@derive(Copy)
+priv struct Meta {
+    clock: u64
+    updated_at: u64
+}
+
+/// The clients a call added, updated and removed.
+pub struct AwarenessChange {
+    pub added: Vec<u64>
+    /// Clients whose clock moved and that still have a state.
+    pub updated: Vec<u64>
+    pub removed: Vec<u64>
+    /// Those of `updated` whose state is not the one they had.
+    pub changed: Vec<u64>
+}
+
+/// Bytes that are not an awareness update, or one with a state JSON cannot be read as.
+@derive(Copy)
+pub struct MalformedAwarenessUpdate {}
+
+/// A client that no state was ever heard of has no clock to encode.
+@derive(Copy)
+pub struct UnknownClient {
+    pub client_id: u64
+}
+
+/// An awareness for the client of a document, whose state is an empty object at clock 0.
+pub fn Awareness.new(client_id: u64) -> y.protocols.Awareness {
+    let a = y.protocols.Awareness {
+        client_id,
+        time: 0,
+        states: std.BTreeMap.new(),
+        order: std.BTreeMap.new(),
+        next_position: 0,
+        meta: std.BTreeMap.new(),
+        seen: [],
+    }
+    set_meta(mut a, client_id, 0)
+    store(mut a, client_id, .Object(y.Object.new()))
+    a
+}
+
+/// Replaces the local state; `.None`, like `null`, takes this client offline. The state has to be
+/// one JSON can hold.
+pub fn Awareness.set_local_state(
+    mut a: y.protocols.Awareness,
+    move state: Option<y.Value>,
+) -> y.protocols.AwarenessChange fails { y.JsonError } {
+    if state is .Some(value) {
+        let _ = value.to_json()?
+    }
+    replace_local(mut a, state)
+}
+
+/// Sets one property of a copy of the local state, or nothing if there is none or it is falsy. A
+/// state that is not an object gives its indexed parts, as JavaScript's spread does.
+pub fn Awareness.set_local_state_field(
+    mut a: y.protocols.Awareness,
+    field: str,
+    move value: y.Value,
+) -> y.protocols.AwarenessChange fails { y.JsonError } {
+    let .Some(state) = a.local_state() else { return no_change() }
+    let object = spread(state)
+    object.set(field, value)
+    a.set_local_state(.Some(.Object(object)))?
+}
+
+/// The properties `{ ...value }` copies.
+priv fn spread(value: y.Value) -> y.Object {
+    let object = y.Object.new()
+    match value {
+        .Object(o) => {
+            for key in o.keys() {
+                let .Some(property) = o.get(key) else { assert false }
+                object.set(key, property)
+            }
+        }
+        .Array(items) => {
+            for i in 0..items.len() {
+                object.set("$i", items[i].clone())
+            }
+        }
+        .Binary(bytes) => {
+            for i in 0..bytes.len() {
+                object.set("$i", .Number(bytes[i].to_u64().to_f64()))
+            }
+        }
+        // A string is indexed by UTF-16 unit, and each half of a pair is U+FFFD here.
+        .Str(s) => {
+            let i: u64 = 0
+            for c in s.chars() {
+                if c < 0x10000 {
+                    let character = ""
+                    std.text.push_char(mut character, c)
+                    object.set("$i", .Str(character))
+                    i += 1
+                } else {
+                    object.set("$i", .Str("\u{fffd}"))
+                    object.set("${i + 1}", .Str("\u{fffd}"))
+                    i += 2
+                }
+            }
+        }
+        _ => {}
+    }
+    object
+}
+
+/// The local state, unless there is none or it is falsy.
+pub fn Awareness.local_state(a: y.protocols.Awareness) -> Option<y.Value> {
+    let .Some(held) = a.states.get_view(a.client_id) else { return .None }
+    if is_falsy(held.value) { .None } else { .Some(held.value.clone()) }
+}
+
+/// The time now, in milliseconds. It starts at 0.
+pub fn Awareness.set_time(mut a: y.protocols.Awareness, ms: u64) {
+    a.time = ms
+}
+
+/// Does what is due at the time last set: renews a local state 15 s old, and removes the states of
+/// other clients not heard from for 30 s. Call it every few seconds and send what it returns.
+pub fn Awareness.tick(mut a: y.protocols.Awareness) -> y.protocols.AwarenessChange {
+    let change = no_change()
+    if a.local_state().is_some() && age(a, a.client_id) >= RENEW_AFTER {
+        let state = a.local_state()
+        let renewed = replace_local(mut a, state)
+        // Yjs compares the state with itself here, so it has not changed.
+        change.updated = renewed.updated.clone()
+    }
+    let outdated: Vec<u64> = []
+    for client in a.seen {
+        if client != a.client_id && a.states.contains(client) && age(a, client) >= OUTDATED_AFTER {
+            outdated.push(client)
+        }
+    }
+    change.removed = a.remove_states(outdated).removed.clone()
+    change
+}
+
+/// How long since `client` moved.
+priv fn age(a: y.protocols.Awareness, client: u64) -> u64 {
+    let .Some(meta) = a.meta.get_cloned(client) else { return 0 }
+    if a.time < meta.updated_at { 0 } else { a.time - meta.updated_at }
+}
+
+/// Takes the states of `clients` away, those that have one. The local clock goes up with it, so that
+/// peers take the removal.
+pub fn Awareness.remove_states(mut a: y.protocols.Awareness, clients: [u64]) -> y.protocols.AwarenessChange {
+    let change = no_change()
+    for client in clients {
+        if drop_state(mut a, client) {
+            if client == a.client_id {
+                let .Some(meta) = a.meta.get_cloned(client) else { assert false }
+                set_meta(mut a, client, meta.clock + 1)
+            }
+            change.removed.push(client)
+        }
+    }
+    change
+}
+
+/// The state of `client`, if it has one, falsy or not.
+pub fn Awareness.state(a: y.protocols.Awareness, client: u64) -> Option<y.Value> {
+    let .Some(held) = a.states.get_view(client) else { return .None }
+    .Some(held.value.clone())
+}
+
+/// The clock last heard of `client`, kept when its state is gone.
+pub fn Awareness.clock(a: y.protocols.Awareness, client: u64) -> Option<u64> {
+    let .Some(meta) = a.meta.get_cloned(client) else { return .None }
+    .Some(meta.clock)
+}
+
+/// The clients that have a state.
+pub fn Awareness.clients(a: y.protocols.Awareness) -> Vec<u64> {
+    let clients: Vec<u64> = []
+    a.order.for_each({ _, client => clients.push(client) })
+    clients
+}
+
+priv fn replace_local(mut a: y.protocols.Awareness, move state: Option<y.Value>) -> y.protocols.AwarenessChange {
+    let client = a.client_id
+    let clock = match a.meta.get_cloned(client) {
+        .Some(meta) => meta.clock + 1,
+        .None => 0,
+    }
+    set_meta(mut a, client, clock)
+    if state is .Some(value) {
+        if value is .Null {
+            state = .None
+        }
+    }
+    let change = no_change()
+    match move state {
+        .None => {
+            let _ = drop_state(mut a, client)
+            change.removed.push(client)
+        }
+        .Some(value) => {
+            // To Yjs, a previous state of null or undefined is no state.
+            let added = match a.states.get_view(client) {
+                .Some(held) => held.value is .Undefined,
+                .None => true,
+            }
+            if added {
+                if !(value is .Undefined) {
+                    change.added.push(client)
+                }
+                store(mut a, client, value)
+            } else {
+                change.updated.push(client)
+                if !same_state(a, client, value) {
+                    change.changed.push(client)
+                }
+                store(mut a, client, value)
+            }
+        }
+    }
+    change
+}
+
+priv fn no_change() -> y.protocols.AwarenessChange {
+    y.protocols.AwarenessChange { added: [], updated: [], removed: [], changed: [] }
+}
+
+priv fn set_meta(mut a: y.protocols.Awareness, client: u64, clock: u64) {
+    if !a.meta.contains(client) {
+        a.seen.push(client)
+    }
+    a.meta.insert(client, y.protocols.Meta { clock, updated_at: a.time })
+}
+
+/// Gives `client` a state. One that had none goes last.
+priv fn store(mut a: y.protocols.Awareness, client: u64, move value: y.Value) {
+    let position = match a.states.get_view(client) {
+        .Some(held) => held.position,
+        .None => {
+            let position = a.next_position
+            a.next_position += 1
+            a.order.insert(position, client)
+            position
+        }
+    }
+    a.states.insert(client, y.protocols.Held { value, position })
+}
+
+/// Takes `client`'s state away, and says whether it had one.
+priv fn drop_state(mut a: y.protocols.Awareness, client: u64) -> bool {
+    let .Some(held) = a.states.remove(client) else { return false }
+    let _ = a.order.remove(held.position)
+    true
+}
+
+/// Whether `value` is the state `client` has, as lib0's `equalityDeep` judges it.
+priv fn same_state(a: y.protocols.Awareness, client: u64, value: y.Value) -> bool {
+    let .Some(held) = a.states.get_view(client) else { return false }
+    deep_equal(held.value, value)
+}
+
+/// lib0's `equalityDeep`. NaN is unequal to itself, and an object is compared key by key from the
+/// first side, so a key the second lacks reads as undefined. A `constructor` property changes what
+/// lib0 takes the object to be.
+priv fn deep_equal(a: y.Value, b: y.Value) -> bool {
+    match a {
+        .Object(left) => {
+            let .Object(right) = b else { return false }
+            if left.contains("constructor") || left.len() != right.len() {
+                return false
+            }
+            if right.get("constructor") is .Some(constructor) {
+                if !is_falsy(constructor) {
+                    return false
+                }
+            }
+            for key in left.keys() {
+                let .Some(x) = left.get(key) else { assert false }
+                if !deep_equal(x, right.get(key) ?? .Undefined) {
+                    return false
+                }
+            }
+            true
+        }
+        .Array(left) => {
+            let .Array(right) = b else { return false }
+            if left.len() != right.len() {
+                return false
+            }
+            for i in 0..left.len() {
+                if !deep_equal(left[i], right[i]) {
+                    return false
+                }
+            }
+            true
+        }
+        _ => a == b,
+    }
+}
+
+/// Takes a peer's update in. A state replaces one with a lower clock, and `null` also one with its
+/// own. The whole update is read first, so a malformed one changes nothing.
+///
+/// A peer cannot remove the local state: its clock is raised instead, for the app to send.
+pub fn Awareness.apply_update(
+    mut a: y.protocols.Awareness,
+    update: [u8],
+) -> y.protocols.AwarenessChange fails { y.protocols.MalformedAwarenessUpdate } {
+    let change = no_change()
+    for entry in read_update(update)? {
+        let client = entry.client
+        let clock = entry.clock
+        let removal = entry.state is .Null
+        let known = a.meta.get_cloned(client)
+        let current = match known {
+            .Some(meta) => meta.clock,
+            .None => 0,
+        }
+        if !(current < clock || (current == clock && removal && a.states.contains(client))) {
+            continue
+        }
+        let changed = !removal && !same_state(a, client, entry.state)
+        if !removal {
+            store(mut a, client, entry.state.clone())
+        } else if client == a.client_id && a.local_state().is_some() {
+            clock += 1
+        } else {
+            let _ = drop_state(mut a, client)
+        }
+        set_meta(mut a, client, clock)
+        if known.is_none() && !removal {
+            change.added.push(client)
+        } else if known.is_some() && removal {
+            change.removed.push(client)
+        } else if !removal {
+            if changed {
+                change.changed.push(client)
+            }
+            change.updated.push(client)
+        }
+    }
+    change
+}
+
+priv struct Entry {
+    client: u64
+    clock: u64
+    state: y.Value
+}
+
+/// Every entry of an update. What follows the last one is ignored, as in Yjs.
+priv fn read_update(update: [u8]) -> Vec<y.protocols.Entry> fails { y.protocols.MalformedAwarenessUpdate } {
+    let r = std.bytes.Reader.new(update)
+    let count = read_uint(mut r)?
+    let entries: Vec<y.protocols.Entry> = []
+    for _ in 0..count {
+        let client = read_uint(mut r)?
+        let clock = read_uint(mut r)?
+        let text = try lib0.read_var_string(mut r)
+        let .Ok(text) = move text else { fail y.protocols.MalformedAwarenessUpdate {} }
+        let state = try y.Value.from_json(text)
+        let .Ok(state) = move state else { fail y.protocols.MalformedAwarenessUpdate {} }
+        entries.push(y.protocols.Entry { client, clock, state })
+    }
+    entries
+}
+
+priv fn read_uint(mut r: std.bytes.Reader) -> u64 fails { y.protocols.MalformedAwarenessUpdate } {
+    let n = try lib0.read_var_uint(mut r)
+    let .Ok(n) = move n else { fail y.protocols.MalformedAwarenessUpdate {} }
+    n
+}
+
+/// The states of `clients` as an awareness update. A state that is falsy or not there is `null`.
+pub fn Awareness.encode_update(
+    a: y.protocols.Awareness,
+    clients: [u64],
+) -> Vec<u8> fails { y.protocols.UnknownClient } {
+    let e = lib0.Encoder.new()
+    e.write_var_uint(clients.len())
+    for client in clients {
+        let text = match a.states.get_view(client) {
+            .Some(held) => sent(held.value),
+            .None => "null",
+        }
+        write_entry(mut e, a, client, text)?
+    }
+    e.into_bytes()
+}
+
+/// As `encode_update`, with `states` in place of the ones held, and the clocks held.
+pub fn Awareness.encode_update_with(
+    a: y.protocols.Awareness,
+    clients: [u64],
+    states: std.BTreeMap<u64, y.Value>,
+) -> Vec<u8> fails { y.protocols.UnknownClient, y.JsonError } {
+    let e = lib0.Encoder.new()
+    e.write_var_uint(clients.len())
+    for client in clients {
+        let text = match states.get_view(client) {
+            .Some(value) => state_text(value)?,
+            .None => "null",
+        }
+        write_entry(mut e, a, client, text)?
+    }
+    e.into_bytes()
+}
+
+priv fn write_entry(
+    mut e: lib0.Encoder,
+    a: y.protocols.Awareness,
+    client: u64,
+    text: str,
+) fails { y.protocols.UnknownClient } {
+    let .Some(meta) = a.meta.get_cloned(client) else { fail y.protocols.UnknownClient { client_id: client } }
+    e.write_var_uint(client)
+    e.write_var_uint(meta.clock)
+    e.write_var_string(text)
+}
+
+/// The update with each state put through `modify`, for a server that has to check what a client
+/// sends. The clients and clocks stay.
+pub fn modify_awareness_update(
+    update: [u8],
+    modify: y.Value -> y.Value,
+) -> Vec<u8> fails { y.protocols.MalformedAwarenessUpdate, y.JsonError } {
+    let entries = read_update(update)?
+    let e = lib0.Encoder.new()
+    e.write_var_uint(entries.len())
+    for entry in entries {
+        e.write_var_uint(entry.client)
+        e.write_var_uint(entry.clock)
+        // `JSON.stringify` answers no text for undefined, and lib0 cannot write none.
+        let .Some(text) = modify(entry.state.clone()).to_json()? else { fail .Syntax }
+        e.write_var_string(text)
+    }
+    e.into_bytes()
+}
+
+/// A state as it is sent: every falsy one is `null`.
+priv fn state_text(value: y.Value) -> str fails { y.JsonError } {
+    if is_falsy(value) {
+        return "null"
+    }
+    value.to_json()? ?? "null"
+}
+
+/// The text of a state held, which was checked to be writable before it was stored.
+priv fn sent(value: y.Value) -> str {
+    let text = try state_text(value)
+    let .Ok(text) = move text else { assert false }
+    text
+}
+
+/// JavaScript's idea of false.
+priv fn is_falsy(value: y.Value) -> bool {
+    match value {
+        .Undefined => true,
+        .Null => true,
+        .Bool(b) => !b,
+        .Number(x) => x == 0.0 || std.f64.is_nan(x),
+        .Bigint(n) => n == 0,
+        .Str(s) => s.is_empty(),
+        _ => false,
+    }
+}

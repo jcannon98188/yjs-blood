@@ -1,11 +1,12 @@
 ---
 kind: ticket
 title: Peers exchange updates in order
-status: open
+status: claimed
+claimed_by: impl-33
 blocked_by: [29, 32]
 tags: [ready-for-agent, enhancement]
 created: 2026-12-29
-updated: 2026-12-29
+updated: 2026-12-29T08:27:04Z
 ---
 
 ## Question
@@ -22,3 +23,7 @@ Milestone 3. Read the spec (`yjs-port/spec`): "Updates and encoding", "Testing".
 - [ ] #2 `conform` replays every explored model path on the real integration code.
 - [ ] #3 Contracts hold only constant-time local checks and no peer data can trip one.
 - [ ] #4 Delivery steps are in the script generator; `blood check` and `blood lint` are clean; the decoder rejects malformed input without trapping.
+
+## Comments
+
+From ticket 30: shrinking removes script steps, so a delivery step must not name its update by a step index unless shrinking renumbers it.

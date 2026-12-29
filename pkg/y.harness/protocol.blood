@@ -54,8 +54,9 @@ pub fn run(request: [u8]) -> Vec<u8> fails { BadRequest } {
     // The gc filter of each document.
     let filters: Vec<u8> = []
     let peers = Peers { log: [], delivered: [] }
+    let awareness: Vec<y.protocols.Awareness> = []
     for _ in 0..count {
-        step(mut r, mut docs, mut filters, mut peers, mut response)?
+        step(mut r, mut docs, mut filters, mut peers, mut awareness, mut response)?
     }
     if !r.is_empty() {
         fail BadRequest {}
@@ -68,6 +69,7 @@ priv fn step(
     mut docs: Vec<y.Doc>,
     mut filters: Vec<u8>,
     mut peers: Peers,
+    mut awareness: Vec<y.protocols.Awareness>,
     mut response: std.bytes.Bytes,
 ) fails { BadRequest } {
     let op = read_u8(mut r)?
@@ -136,7 +138,7 @@ priv fn step(
         let doc = read_doc(mut r, docs)?
         array_to_value_step(mut r, mut docs[doc], mut response)?
     } else {
-        fail BadRequest {}
+        awareness_step(op, mut r, mut awareness, mut response)?
     }
 }
 

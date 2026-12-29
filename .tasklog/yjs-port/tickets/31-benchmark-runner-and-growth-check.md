@@ -1,11 +1,12 @@
 ---
 kind: ticket
 title: Benchmark runner and growth check
-status: open
+status: claimed
+claimed_by: impl-31
 blocked_by: [28]
 tags: [ready-for-agent, enhancement]
 created: 2026-12-29
-updated: 2026-12-29
+updated: 2026-12-29T07:44:58Z
 ---
 
 ## Question
