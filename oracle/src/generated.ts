@@ -2,7 +2,7 @@
 // wrong, then its smallest script saved.
 import { awarenessScripts } from './generate-awareness.ts'
 import { syncScripts } from './generate-sync.ts'
-import { scripts } from './generate.ts'
+import { scripts, xmlScripts } from './generate.ts'
 import { formatScript, savedScripts } from './saved.ts'
 import { save, search, type Build } from './search.ts'
 
@@ -13,6 +13,7 @@ export const KINDS = [
   { name: 'generated scripts', arbitrary: scripts },
   { name: 'generated awareness scripts', arbitrary: awarenessScripts },
   { name: 'generated sync scripts', arbitrary: syncScripts },
+  { name: 'generated XML scripts', arbitrary: xmlScripts },
 ]
 
 /** Prints what it found, and answers whether every script matched. */

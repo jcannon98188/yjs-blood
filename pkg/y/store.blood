@@ -21,6 +21,11 @@ enum Content {
     Deleted
     /// A shared type, one unit, by its index in the store.
     Type(u64)
+    /// The start or end of a format, one unit that no position counts. `object` tells stored values
+    /// apart where Yjs compares them by identity; 0 until the item is integrated.
+    Format { key: str, value: y.Value, object: u64 }
+    /// A value inside a text, one unit.
+    Embed(y.Value)
     /// Not an item but Yjs's `GC` struct: only its ID and length mean anything, and it is in no list.
     Gc
 }
@@ -52,6 +57,20 @@ enum TypeKind {
     Map
     Array
     Text
+    XmlFragment
+    XmlElement
+    XmlText
+    XmlHook
+}
+
+/// Whether the type's sequence is a text's: characters, formats and embeds.
+fn TypeKind.is_text(kind: TypeKind) -> bool {
+    kind == .Text || kind == .XmlText
+}
+
+/// Whether the type has only map entries, and no sequence.
+fn TypeKind.is_map(kind: TypeKind) -> bool {
+    kind == .Map || kind == .XmlHook
 }
 
 /// A root was fetched as another kind of type than it already is.
@@ -65,6 +84,8 @@ struct Ty {
     /// The unit that holds a nested type; none for a root.
     item: Option<Id>
     kind: TypeKind
+    /// An XML element's node name or a hook's hook name; empty in any other type.
+    tag: str
     /// The first item of the sequence, deleted or not.
     start: Option<std.SlotMap.Key<Item>>
     /// The top of the position tree over the sequence.
@@ -73,6 +94,10 @@ struct Ty {
     map: std.BTreeMap<str, std.SlotMap.Key<Item>>
     /// The keys in the order they were first set, which is Yjs's iteration order.
     keys: Vec<str>
+    /// Whether a format was ever put into it.
+    has_formats: bool
+    /// Yjs's search markers, kept while they change what a text writes (see `markers.blood`).
+    markers: Option<Markers>
 }
 
 /// The structs one client wrote, by clock.
@@ -96,6 +121,8 @@ struct Store {
     pending_structs: Option<PendingStructs>
     /// Deletes of units the document does not have yet, as a v2 update.
     pending_deletes: Option<Vec<u8>>
+    /// The next `object` of a format.
+    next_object: u64
 }
 
 /// Structs that wait for others the document does not have.
@@ -118,6 +145,15 @@ priv fn new_store() -> Store {
         changed: no_changes(),
         pending_structs: .None,
         pending_deletes: .None,
+        next_object: 1,
+    }
+}
+
+/// Whether no one has fetched the root called `name` as any kind.
+priv fn unfetched(store: Store, name: str) -> bool {
+    match store.roots.get_cloned(name) {
+        .Some(index) => store.types[index].kind == .Unfetched,
+        .None => true,
     }
 }
 
@@ -128,10 +164,29 @@ priv fn root_type(mut store: Store, name: str, kind: TypeKind) -> u64 fails { y.
     if was == .Unfetched {
         let types = store.types.items.slice_mut(0, store.types.len())
         types[index].kind = kind
+        if kind == .XmlElement {
+            store.types[index].tag = "UNDEFINED"
+        }
+        // A text fetched after formats reached it: Yjs's new `YText` has markers and no flag.
+        if kind.is_text() && has_live_format(store, index) {
+            store.types[index].markers = .Some(new_markers())
+        }
     } else if was != kind {
         fail y.TypeMismatch {}
     }
     index
+}
+
+priv fn has_live_format(store: Store, parent: u64) -> bool {
+    let next = store.types[parent].start
+    while next is .Some(key) {
+        let it = item(store, key)
+        if !it.deleted && it.content is .Format { key: _, value: _, object: _ } {
+            return true
+        }
+        next = it.right
+    }
+    false
 }
 
 /// The index of the root called `name`, which is created if missing.
@@ -151,10 +206,13 @@ priv fn add_type(mut store: Store, name: str, kind: TypeKind, item: Option<Id>) 
         name: name.clone(),
         item,
         kind,
+        tag: "",
         start: .None,
         root: .None,
         map: std.BTreeMap.new(),
         keys: [],
+        has_formats: false,
+        markers: .None,
     })
     index
 }

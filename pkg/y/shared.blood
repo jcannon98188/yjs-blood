@@ -12,6 +12,10 @@ pub enum Shared {
     Array(y.Array)
     Map(y.Map)
     Text(y.Text)
+    XmlFragment(y.XmlFragment)
+    XmlElement(y.XmlElement)
+    XmlText(y.XmlText)
+    XmlHook(y.XmlHook)
 }
 
 /// Puts an empty array before the value at `index`, and answers it.
@@ -62,6 +66,104 @@ pub fn Map.set_text(m: y.Map, mut tx: y.Txn, key: str) -> y.Text {
     y.Text { index: set_type(mut tx.doc, m.index, key, .Text) }
 }
 
+/// Puts an empty XML fragment before the value at `index`, and answers it.
+pub fn Array.insert_xml_fragment(
+    a: y.Array,
+    mut tx: y.Txn,
+    index: u64,
+) -> y.XmlFragment fails { y.LengthExceeded } {
+    let held = insert_type(mut tx.doc, a.index, index, .XmlFragment)?
+    y.XmlFragment { index: held }
+}
+
+/// Puts an empty XML fragment at the very end, as `push_map` does.
+pub fn Array.push_xml_fragment(a: y.Array, mut tx: y.Txn) -> y.XmlFragment {
+    let left = last_item(tx.doc.store, a.index)
+    let held = type_after(mut tx.doc, a.index, left, .XmlFragment)
+    y.XmlFragment { index: held }
+}
+
+/// Sets `key` to an empty XML fragment, and answers it.
+pub fn Map.set_xml_fragment(m: y.Map, mut tx: y.Txn, key: str) -> y.XmlFragment {
+    let held = set_type(mut tx.doc, m.index, key, .XmlFragment)
+    y.XmlFragment { index: held }
+}
+
+/// Puts an empty XML element before the value at `index`, and answers it.
+pub fn Array.insert_xml_element(
+    a: y.Array,
+    mut tx: y.Txn,
+    index: u64, node_name: str,
+) -> y.XmlElement fails { y.LengthExceeded } {
+    let held = insert_type(mut tx.doc, a.index, index, .XmlElement)?
+    y.XmlElement { index: tagged(mut tx.doc, held, node_name) }
+}
+
+/// Puts an empty XML element at the very end, as `push_map` does.
+pub fn Array.push_xml_element(a: y.Array, mut tx: y.Txn, node_name: str) -> y.XmlElement {
+    let left = last_item(tx.doc.store, a.index)
+    let held = type_after(mut tx.doc, a.index, left, .XmlElement)
+    y.XmlElement { index: tagged(mut tx.doc, held, node_name) }
+}
+
+/// Sets `key` to an empty XML element, and answers it.
+pub fn Map.set_xml_element(m: y.Map, mut tx: y.Txn, key: str, node_name: str) -> y.XmlElement {
+    let held = set_type(mut tx.doc, m.index, key, .XmlElement)
+    y.XmlElement { index: tagged(mut tx.doc, held, node_name) }
+}
+
+/// Puts an empty XML text before the value at `index`, and answers it.
+pub fn Array.insert_xml_text(
+    a: y.Array,
+    mut tx: y.Txn,
+    index: u64,
+) -> y.XmlText fails { y.LengthExceeded } {
+    let held = insert_type(mut tx.doc, a.index, index, .XmlText)?
+    y.XmlText { index: held }
+}
+
+/// Puts an empty XML text at the very end, as `push_map` does.
+pub fn Array.push_xml_text(a: y.Array, mut tx: y.Txn) -> y.XmlText {
+    let left = last_item(tx.doc.store, a.index)
+    let held = type_after(mut tx.doc, a.index, left, .XmlText)
+    y.XmlText { index: held }
+}
+
+/// Sets `key` to an empty XML text, and answers it.
+pub fn Map.set_xml_text(m: y.Map, mut tx: y.Txn, key: str) -> y.XmlText {
+    let held = set_type(mut tx.doc, m.index, key, .XmlText)
+    y.XmlText { index: held }
+}
+
+/// Puts an empty hook before the value at `index`, and answers it.
+pub fn Array.insert_xml_hook(
+    a: y.Array,
+    mut tx: y.Txn,
+    index: u64, hook_name: str,
+) -> y.XmlHook fails { y.LengthExceeded } {
+    let held = insert_type(mut tx.doc, a.index, index, .XmlHook)?
+    y.XmlHook { index: tagged(mut tx.doc, held, hook_name) }
+}
+
+/// Puts an empty hook at the very end, as `push_map` does.
+pub fn Array.push_xml_hook(a: y.Array, mut tx: y.Txn, hook_name: str) -> y.XmlHook {
+    let left = last_item(tx.doc.store, a.index)
+    let held = type_after(mut tx.doc, a.index, left, .XmlHook)
+    y.XmlHook { index: tagged(mut tx.doc, held, hook_name) }
+}
+
+/// Sets `key` to an empty hook, and answers it.
+pub fn Map.set_xml_hook(m: y.Map, mut tx: y.Txn, key: str, hook_name: str) -> y.XmlHook {
+    let held = set_type(mut tx.doc, m.index, key, .XmlHook)
+    y.XmlHook { index: tagged(mut tx.doc, held, hook_name) }
+}
+
+/// Gives a new type its node or hook name.
+priv fn tagged(mut doc: y.Doc, held: u64, tag: str) -> u64 {
+    doc.store.types[held].tag = tag.clone()
+    held
+}
+
 /// The shared type at `index`, if it is one.
 pub fn Array.get_shared(a: y.Array, doc: y.Doc, index: u64) -> Option<y.Shared> {
     if index >= visible_len(doc.store, a.index) {
@@ -81,7 +183,8 @@ pub fn Map.get_shared(m: y.Map, doc: y.Doc, key: str) -> Option<y.Shared> {
 
 /// The type an item holds, if it holds one.
 priv fn held_by(store: Store, key: std.SlotMap.Key<Item>) -> Option<y.Shared> {
-    match item(store, key).content {
+    let found = item(store, key)
+    match found.content {
         .Type(index) => .Some(shared_at(store, index)),
         _ => .None,
     }
@@ -93,6 +196,10 @@ priv fn shared_at(store: Store, index: u64) -> y.Shared {
         .Array => .Array(y.Array { index }),
         .Map => .Map(y.Map { index }),
         .Text => .Text(y.Text { index }),
+        .XmlFragment => .XmlFragment(y.XmlFragment { index }),
+        .XmlElement => .XmlElement(y.XmlElement { index }),
+        .XmlText => .XmlText(y.XmlText { index }),
+        .XmlHook => .XmlHook(y.XmlHook { index }),
         .Unfetched => assert false,
     }
 }
@@ -145,33 +252,44 @@ pub fn Shared.to_value(shared: y.Shared, doc: y.Doc) -> y.Value fails { y.ValueE
         .Array(a) => a.to_value(doc)?,
         .Map(m) => m.to_value(doc)?,
         .Text(t) => .Str(t.to_str(doc)),
+        .XmlFragment(f) => .Str(f.to_string(doc)),
+        .XmlElement(e) => .Str(e.to_string(doc)),
+        .XmlText(t) => .Str(t.to_string(doc)),
+        .XmlHook(h) => h.as_map().to_value(doc)?,
     }
 }
 
 /// What a shared type holds, without the types in it: they are further parts of the snapshot.
 struct Snapshot {
     kind: TypeKind
+    /// The type read, and its node or hook name.
+    index: u64
+    tag: str
     /// How many types are around it, itself included, from the one that was snapshotted.
     depth: u64
     parts: Vec<Part>
 }
 
 struct Part {
-    /// The map key, in a map.
+    /// The key of a map entry: an entry of a map or a hook, or an attribute.
     key: Option<str>
     held: Held
+    /// The formats of a part of a text's content.
+    attributes: Attrs
 }
 
 enum Held {
-    /// One value of a sequence or a map; in a text, a run of characters between two types.
+    /// One value of a sequence or a map; in a text, a run of characters.
     Value(y.Value)
+    /// A text's embed.
+    Embed(y.Value)
     /// A type, by its place in the snapshots.
     Type(u64)
 }
 
-/// A type and every type in it, each before those it holds. A text's types are followed only if
-/// `in_texts`.
-priv fn snapshot(store: Store, root: u64, in_texts: bool) -> Vec<Snapshot> {
+/// A type and every type in it, each before those it holds. A snapshot that is not `for_copy` is for
+/// a value: it follows no type in a text, and reads nothing of an XML type whose value is its string.
+priv fn snapshot(store: Store, root: u64, for_copy: bool) -> Vec<Snapshot> {
     let types: Vec<u64> = [root]
     let depths: Vec<u64> = [1]
     let all: Vec<Snapshot> = []
@@ -180,10 +298,16 @@ priv fn snapshot(store: Store, root: u64, in_texts: bool) -> Vec<Snapshot> {
         let index = types[at]
         let depth = depths[at]
         let kind = store.types[index].kind
+        let tag: str = store.types[index].tag.clone()
         let parts: Vec<Part> = []
+        if !for_copy && is_string_value(kind) {
+            all.push(Snapshot { kind, index, tag, depth, parts })
+            at += 1
+            continue
+        }
         // The items that show, in order, and in a map their keys.
         let shown: Vec<(Option<str>, std.SlotMap.Key<Item>)> = []
-        if kind == .Map {
+        if kind.is_map() {
             for name in store.types[index].keys {
                 if store.types[index].map.get_cloned(name) is .Some(current) && !item(store, current).deleted {
                     shown.push((.Some(name.clone()), current))
@@ -198,36 +322,82 @@ priv fn snapshot(store: Store, root: u64, in_texts: bool) -> Vec<Snapshot> {
                 next = item(store, key).right
             }
         }
+        // A text being copied is read with its formats, and its attributes after it.
+        if kind.is_text() && for_copy {
+            for run in runs(store, index) {
+                let held: Held = match run.what {
+                    .String(units) => .Value(.Str(str_of(units.view_of()))),
+                    .Embed(value) => .Embed(value.clone()),
+                    .Type(_) => {
+                        types.push(run.held)
+                        depths.push(depth + 1)
+                        .Type(types.len() - 1)
+                    }
+                }
+                parts.push(Part { key: .None, held, attributes: copy_attrs(run.attributes) })
+            }
+            for name in store.types[index].keys {
+                let .Some(current) = store.types[index].map.get_cloned(name) else { continue }
+                let it = item(store, current)
+                if it.deleted {
+                    continue
+                }
+                let held: Held = if it.content is .Type(inner) {
+                    types.push(inner)
+                    depths.push(depth + 1)
+                    .Type(types.len() - 1)
+                } else {
+                    .Value(value_at(it, it.len - 1))
+                }
+                parts.push(Part { key: .Some(name.clone()), held, attributes: new_attrs() })
+            }
+            all.push(Snapshot { kind, index, tag, depth, parts })
+            at += 1
+            continue
+        }
+        // An element's attributes come after its children, as Yjs's `clone` writes them.
+        if kind == .XmlElement {
+            let names = y.Object.new()
+            for name in store.types[index].keys {
+                // Yjs reads the attributes into a plain object, where this key sets no property.
+                if name != "__proto__" {
+                    names.set(name, .Null)
+                }
+            }
+            for name in names.keys() {
+                let .Some(current) = store.types[index].map.get_cloned(name) else { continue }
+                if !item(store, current).deleted {
+                    shown.push((.Some(name.clone()), current))
+                }
+            }
+        }
         let units: Vec<u16> = []
         for (name, key) in shown {
             let it = item(store, key)
             if it.content is .Type(inner) {
-                if kind == .Text {
-                    if !in_texts {
-                        continue
-                    }
-                    push_run(mut parts, mut units)
+                if kind.is_text() {
+                    continue
                 }
-                parts.push(Part { key: name.clone(), held: .Type(types.len()) })
+                parts.push(Part { key: name.clone(), held: .Type(types.len()), attributes: new_attrs() })
                 types.push(inner)
                 depths.push(depth + 1)
-            } else if kind == .Text {
+            } else if kind.is_text() {
                 if it.content is .String(run) {
                     for unit in run {
                         units.push(unit)
                     }
                 }
-            } else if kind == .Map {
+            } else if name.is_some() {
                 // The last of its units, as `get` has it.
-                parts.push(Part { key: name.clone(), held: .Value(value_at(it, it.len - 1)) })
-            } else {
+                parts.push(Part { key: name.clone(), held: .Value(value_at(it, it.len - 1)), attributes: new_attrs() })
+            } else if countable(it) {
                 for i in 0..it.len {
-                    parts.push(Part { key: .None, held: .Value(value_at(it, i)) })
+                    parts.push(Part { key: .None, held: .Value(value_at(it, i)), attributes: new_attrs() })
                 }
             }
         }
         push_run(mut parts, mut units)
-        all.push(Snapshot { kind, depth, parts })
+        all.push(Snapshot { kind, index, tag, depth, parts })
         at += 1
     }
     all
@@ -236,9 +406,14 @@ priv fn snapshot(store: Store, root: u64, in_texts: bool) -> Vec<Snapshot> {
 /// Ends a text's run of characters, if there is one.
 priv fn push_run(mut parts: Vec<Part>, mut units: Vec<u16>) {
     if !units.is_empty() {
-        parts.push(Part { key: .None, held: .Value(.Str(str_of(units.view_of()))) })
+        parts.push(Part { key: .None, held: .Value(.Str(str_of(units.view_of()))), attributes: new_attrs() })
         units.clear()
     }
+}
+
+/// Whether Yjs's `toJSON` of the type is its `toString`.
+priv fn is_string_value(kind: TypeKind) -> bool {
+    kind == .XmlFragment || kind == .XmlElement || kind == .XmlText
 }
 
 /// A type as one value, built from the innermost types out.
@@ -255,7 +430,9 @@ priv fn value_of(store: Store, root: u64) -> y.Value fails { y.ValueError } {
             fail .TooDeep
         }
         let value: y.Value = .Undefined
-        if shot.kind == .Map {
+        if is_string_value(shot.kind) {
+            value = .Str(render(store, shot.index))
+        } else if shot.kind.is_map() {
             let object = y.Object.new()
             for part in shot.parts {
                 let .Some(name) = part.key else { assert false }
@@ -289,6 +466,8 @@ priv fn value_of(store: Store, root: u64) -> y.Value fails { y.ValueError } {
 priv fn take_part(held: Held, mut built: Vec<y.Value>, count: u64) -> y.Value {
     match held {
         .Value(value) => value.clone(),
+        // Only in a snapshot for a copy.
+        .Embed(_) => assert false,
         .Type(at) => std.mem.replace(mut built[count - 1 - at], .Undefined),
     }
 }

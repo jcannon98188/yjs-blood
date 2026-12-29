@@ -1,0 +1,132 @@
+// Observers that write. `react` gives the observer of a document calls to make: each is made once, the
+// first time the observer is told of its event afterwards, and at most one for each event it is told.
+// What a call makes the document report is told to the same observer.
+//
+// react  = doc:u32, count:u32, (event:u8, action)*
+// action = 0, count:u32, operation*   a transaction (see map_steps.blood)
+//        | 1, array:string            fetches a root array
+//        | 2, len:u32, u8*            applies an update
+//        | 3, fragment:string         fetches a root XML fragment
+//        | 4, element:string          fetches a root XML element
+//
+// `event` counts `y.Event` in the order it is declared.
+namespace y.harness
+
+const REACT: u8 = 92
+
+const REACT_TRANSACT: u8 = 0
+const REACT_ARRAY: u8 = 1
+const REACT_APPLY: u8 = 2
+const REACT_FRAGMENT: u8 = 3
+const REACT_ELEMENT: u8 = 4
+
+enum Action {
+    Transact(Vec<Operation>)
+    Array(str)
+    Fragment(str)
+    Element(str)
+    Apply(Vec<u8>)
+    /// Made already.
+    Done
+}
+
+struct Reaction {
+    on: u8
+    /// The document whose observer it is.
+    doc: u64
+    action: Action
+}
+
+priv fn react_step(mut r: std.bytes.Reader, docs: Vec<y.Doc>, mut watches: Vec<Watch>) fails { BadRequest } {
+    let doc = read_doc(mut r, docs)?
+    let count = read_u32(mut r)?
+    for _ in 0..count {
+        let on = read_u8(mut r)?
+        let kind = read_u8(mut r)?
+        let action: Action = if kind == REACT_TRANSACT {
+            .Transact(read_operations(mut r, 0)?)
+        } else if kind == REACT_ARRAY {
+            .Array(read_str(mut r)?)
+        } else if kind == REACT_FRAGMENT {
+            .Fragment(read_str(mut r)?)
+        } else if kind == REACT_ELEMENT {
+            .Element(read_str(mut r)?)
+        } else if kind == REACT_APPLY {
+            .Apply(read_update_bytes(mut r)?)
+        } else {
+            fail BadRequest {}
+        }
+        watches[doc].reactions.push(Reaction { on, doc, action })
+    }
+}
+
+/// The observer the harness gives every call: reports, takes the records, then writes.
+priv fn hear(
+    mut watch: Watch,
+    mut doc: y.Doc,
+    event: y.Event,
+    filter: u8,
+    report_v2: bool,
+    mut results: Vec<Wire>,
+) {
+    report(mut doc, event, report_v2, mut results)
+    note_event(mut watch, mut doc, event)
+    react(mut watch, mut doc, event, filter, report_v2, mut results)
+}
+
+priv fn react(
+    mut watch: Watch,
+    mut doc: y.Doc,
+    event: y.Event,
+    filter: u8,
+    report_v2: bool,
+    mut results: Vec<Wire>,
+) {
+    let code = event_code(event)
+    for i in 0..watch.reactions.len() {
+        if watch.reactions[i].on != code || watch.reactions[i].action is .Done {
+            continue
+        }
+        let current = watch.reactions[i].doc
+        // Out of the list before it runs, as the observer is told of what it does.
+        match std.mem.replace(mut watch.reactions[i].action, .Done) {
+            .Transact(operations) => {
+                // A copy from another document has none to read here, and fails.
+                let others: Vec<y.Doc> = []
+                let _outcome = try doc.transact_filtered(.{}, { item => collects(filter, item) }, { mut tx =>
+                    apply(mut tx, operations, mut others, current)?
+                }, { mut d, e => hear(mut watch, mut d, e, filter, report_v2, mut results) })
+            }
+            .Array(name) => {
+                let _fetched = try doc.array(name)
+            }
+            .Fragment(name) => {
+                let _fetched = try doc.xml_fragment(name)
+            }
+            .Element(name) => {
+                let _fetched = try doc.xml_element(name)
+            }
+            .Apply(update) => {
+                let _applied = try doc.apply_update_filtered(update.view_of(), .{}, { item => collects(filter, item) }, { mut d, e =>
+                    hear(mut watch, mut d, e, filter, report_v2, mut results)
+                })
+            }
+            .Done => {}
+        }
+        return
+    }
+}
+
+priv fn event_code(event: y.Event) -> u8 {
+    match event {
+        .BeforeAllTransactions => 0,
+        .BeforeTransaction => 1,
+        .BeforeObserverCalls => 2,
+        .Changed(_) => 3,
+        .AfterTransaction => 4,
+        .AfterTransactionCleanup => 5,
+        .Update => 6,
+        .UpdateV2 => 7,
+        .AfterAllTransactions => 8,
+    }
+}

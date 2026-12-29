@@ -53,6 +53,26 @@ pub fn Text.relative_position(
     position_at(doc.store, t.index, index, assoc)?
 }
 
+/// The place before the child at `index`, as `Array.relative_position`.
+pub fn XmlFragment.relative_position(
+    f: y.XmlFragment,
+    doc: y.Doc,
+    index: u64,
+    assoc: i64,
+) -> y.RelativePosition fails { y.LengthExceeded } {
+    position_at(doc.store, f.index, index, assoc)?
+}
+
+/// The place before the child at `index`, as `Array.relative_position`.
+pub fn XmlElement.relative_position(
+    e: y.XmlElement,
+    doc: y.Doc,
+    index: u64,
+    assoc: i64,
+) -> y.RelativePosition fails { y.LengthExceeded } {
+    position_at(doc.store, e.index, index, assoc)?
+}
+
 priv fn position_at(
     store: Store,
     parent: u64,
@@ -222,7 +242,8 @@ priv fn resolve_position(store: Store, p: y.RelativePosition) -> Option<y.Absolu
         let index: u64 = 0
         if !parent_deleted(store, it.parent) {
             index = visible_before(store, key)
-            if !it.deleted {
+            // A format takes no position.
+            if !it.deleted && countable(it) {
                 index += id.clock - it.id.clock
                 if assoc < 0 {
                     index += 1

@@ -4,8 +4,8 @@
 // is left open here and filled in when the script runs on Yjs.
 import * as fc from 'fast-check'
 import { toolStep } from './generate-tools.ts'
-import { GC_FILTERS } from './script.ts'
-import type { Operation, Script, Step, Value } from './script.ts'
+import { EVENTS, GC_FILTERS } from './script.ts'
+import type { Operation, Reaction, Script, Step, TypeKind, Value } from './script.ts'
 
 // The first of each list is what a shrunk script ends up with.
 const map = fc.constantFrom('m', 'n', '')
@@ -143,9 +143,61 @@ const inserted = fc.oneof(
   { weight: 1, arbitrary: text },
 )
 
+// Few names, so that formats meet. `constructor` is one every JavaScript object has.
+const formatName = fc.oneof(
+  { weight: 6, arbitrary: fc.constantFrom('b', 'i') },
+  { weight: 1, arbitrary: fc.constantFrom('c', '0', 'constructor') },
+)
+// Mostly what a format can be; undefined and bigints are refused. A peer would read `__proto__`
+// into an object's prototype.
+const formatValue: fc.Arbitrary<Value> = fc.oneof(
+  { weight: 8, arbitrary: fc.constantFrom<Value>(true, null, 1, 'x') },
+  { weight: 3, arbitrary: fc.constantFrom<Value>({ a: 1 }, {}, [1], { a: { b: 1 } }) },
+  { weight: 1, arbitrary: value.map((v) => withoutProto(v)) },
+)
+const attributes = fc.array(fc.tuple(formatName, formatValue), { maxLength: 2 }).map((entries) => Object.fromEntries(entries))
+const embed: fc.Arbitrary<Value> = fc.oneof(
+  { weight: 4, arbitrary: fc.constantFrom<Value>({ image: 'u' }, 5, true, [], 'ab', '', null) },
+  { weight: 1, arbitrary: value.map((v) => withoutProto(v)) },
+)
+const lines = fc.oneof({ weight: 3, arbitrary: inserted }, { weight: 1, arbitrary: fc.constantFrom('\n', 'a\n') })
+const deltaStep = fc.oneof(
+  { weight: 4, arbitrary: fc.record({ insert: lines, attributes }) },
+  { weight: 1, arbitrary: fc.record({ embed, attributes }) },
+  { weight: 3, arbitrary: fc.record({ retain: fc.nat(6), attributes }) },
+  { weight: 2, arbitrary: fc.record({ delete: fc.nat(4) }) },
+)
+
 const textOperation: fc.Arbitrary<Operation> = fc.oneof(
   { weight: 3, arbitrary: fc.record({ op: fc.constant('textInsert' as const), text: textRoot, string: inserted, pick }) },
   { weight: 2, arbitrary: fc.record({ op: fc.constant('textDelete' as const), text: textRoot, pick }) },
+  { weight: 3, arbitrary: fc.record({ op: fc.constant('textFormat' as const), text: textRoot, attributes, pick }) },
+  {
+    weight: 2,
+    arbitrary: fc.record({ op: fc.constant('textInsertWith' as const), text: textRoot, string: inserted, attributes, pick }),
+  },
+  { weight: 1, arbitrary: fc.record({ op: fc.constant('textEmbed' as const), text: textRoot, embed, attributes, pick }) },
+  {
+    weight: 2,
+    arbitrary: fc.record({
+      op: fc.constant('textApplyDelta' as const),
+      text: textRoot,
+      dropFinalNewline: fc.boolean(),
+      delta: fc.array(deltaStep, { maxLength: 4 }),
+    }),
+  },
+  { weight: 1, arbitrary: fc.record({ op: fc.constant('textSetAttribute' as const), text: textRoot, name: key, value }) },
+  { weight: 1, arbitrary: fc.record({ op: fc.constant('textRemoveAttribute' as const), text: textRoot, name: key }) },
+  {
+    weight: 1,
+    arbitrary: fc.record({
+      op: fc.constant('textInsertInto' as const),
+      text: textRoot,
+      type: fc.constantFrom('map' as const, 'array' as const, 'text' as const),
+      attributes,
+      pick,
+    }),
+  },
 )
 
 const texts: Family = {
@@ -153,13 +205,37 @@ const texts: Family = {
   reads: [
     { weight: 1, arbitrary: fc.record({ op: fc.constant('textLen' as const), doc, text: textRoot }) },
     { weight: 1, arbitrary: fc.record({ op: fc.constant('textToString' as const), doc, text: textRoot }) },
+    { weight: 2, arbitrary: fc.record({ op: fc.constant('textToDelta' as const), doc, text: textRoot }) },
+    { weight: 1, arbitrary: fc.record({ op: fc.constant('textAttributes' as const), doc, text: textRoot }) },
     { weight: 1, arbitrary: fc.record({ op: fc.constant('textByteOffset' as const), doc, text: textRoot, index: fc.nat(12) }) },
     { weight: 1, arbitrary: fc.record({ op: fc.constant('textUtf16Index' as const), doc, text: textRoot, byte: fc.nat(20) }) },
   ],
-  finalReads: ['t', 'u'].map((text): Step => ({ op: 'textToString', doc: 0, text })),
+  finalReads: ['t', 'u'].flatMap((text): Step[] => [
+    { op: 'textToString', doc: 0, text },
+    { op: 'textToDelta', doc: 0, text },
+    { op: 'textAttributes', doc: 0, text },
+  ]),
 }
 
-const type = fc.constantFrom('map' as const, 'array' as const, 'text' as const)
+const type = fc.oneof(
+  { weight: 3, arbitrary: fc.constantFrom<TypeKind>('map', 'array', 'text') },
+  { weight: 1, arbitrary: fc.constantFrom<TypeKind>('fragment', 'element', 'xmltext', 'hook') },
+)
+// Few names, in both cases, so that queries meet them; any text now and then, which the string form
+// lowercases.
+const nodeName = fc.oneof(
+  { weight: 6, arbitrary: fc.constantFrom('p', 'div', 'P', 'Br', 'İ', 'ΑΣ') },
+  { weight: 1, arbitrary: text },
+)
+/** Roots of their own, so that a peer's values never land in a fragment's children. */
+const fragmentRoot = fc.constantFrom('f', 'g')
+/** Where an XML tree starts: a fragment, or now and then a root element or XML text. */
+const xmlPlaces = [
+  { weight: 4, arbitrary: fc.record({ kind: fc.constant('fragment' as const), root: fragmentRoot, picks: fc.array(fc.nat(99), { maxLength: 3 }) }) },
+  { weight: 1, arbitrary: fc.record({ kind: fc.constant('element' as const), root: fc.constant('e'), picks: fc.array(fc.nat(99), { maxLength: 3 }) }) },
+  { weight: 1, arbitrary: fc.record({ kind: fc.constant('xmltext' as const), root: fc.constant('w'), picks: fc.array(fc.nat(99), { maxLength: 3 }) }) },
+]
+const xmlPlace = fc.oneof(...xmlPlaces)
 const picks = fc.array(fc.nat(99), { maxLength: 3 })
 
 /** A type under one of the roots, or a root itself. */
@@ -167,18 +243,47 @@ const place = fc.oneof(
   { weight: 4, arbitrary: fc.record({ kind: fc.constant('array' as const), root: array, picks }) },
   { weight: 3, arbitrary: fc.record({ kind: fc.constant('map' as const), root: map, picks }) },
   { weight: 1, arbitrary: fc.record({ kind: fc.constant('text' as const), root: textRoot, picks }) },
+  { weight: 2, arbitrary: xmlPlace },
 )
 /** A type to copy, from the document being written unless `doc` says otherwise. */
 const source = fc
   .tuple(place, fc.option(fc.nat(4), { nil: undefined, freq: 3 }))
   .map(([place, doc]) => (doc === undefined ? place : { ...place, doc }))
 
-const insertType = fc.record({ op: fc.constant('insertType' as const), array, type, pick })
-const pushType = fc.record({ op: fc.constant('pushType' as const), array, type })
-const setType = fc.record({ op: fc.constant('setType' as const), map, key, type })
+const insertType = fc.record({ op: fc.constant('insertType' as const), array, type, name: nodeName, pick })
+const pushType = fc.record({ op: fc.constant('pushType' as const), array, type, name: nodeName })
+const setType = fc.record({ op: fc.constant('setType' as const), map, key, type, name: nodeName })
 const insertCopy = fc.record({ op: fc.constant('insertCopy' as const), array, from: source, pick })
 const pushCopy = fc.record({ op: fc.constant('pushCopy' as const), array, from: source })
 const setCopy = fc.record({ op: fc.constant('setCopy' as const), map, key, from: source })
+
+// Elements often, so that trees grow deep.
+const node = fc.oneof(
+  { weight: 3, arbitrary: fc.constant('element' as const) },
+  { weight: 2, arbitrary: fc.constant('xmltext' as const) },
+  { weight: 1, arbitrary: fc.constant('hook' as const) },
+)
+/** A node to copy: mostly from an XML tree. */
+const nodeSource = fc
+  .tuple(fc.oneof({ weight: 6, arbitrary: xmlPlace }, { weight: 1, arbitrary: place }), fc.option(fc.nat(4), { nil: undefined, freq: 3 }))
+  .map(([place, doc]) => (doc === undefined ? place : { ...place, doc }))
+
+const xmlOperation: fc.Arbitrary<Operation> = fc.oneof(
+  { weight: 5, arbitrary: fc.record({ op: fc.constant('xmlInsert' as const), fragment: fragmentRoot, node, name: nodeName, pick }) },
+  { weight: 4, arbitrary: fc.record({ op: fc.constant('xmlPush' as const), fragment: fragmentRoot, node, name: nodeName }) },
+  { weight: 2, arbitrary: fc.record({ op: fc.constant('xmlDelete' as const), fragment: fragmentRoot, pick }) },
+  { weight: 1, arbitrary: fc.record({ op: fc.constant('xmlInsertCopy' as const), fragment: fragmentRoot, from: nodeSource, pick }) },
+  { weight: 1, arbitrary: fc.record({ op: fc.constant('xmlPushCopy' as const), fragment: fragmentRoot, from: nodeSource }) },
+)
+
+/** What an element's attributes and a hook's entries take. */
+const entryOperation = fc.oneof(
+  { weight: 3, arbitrary: maps.operations[0].arbitrary },
+  { weight: 1, arbitrary: maps.operations[1].arbitrary },
+  { weight: 1, arbitrary: maps.operations[2].arbitrary },
+  { weight: 1, arbitrary: setType },
+  { weight: 1, arbitrary: setCopy },
+)
 
 /** One operation for each kind of type, of which the kind found takes its own. */
 const choices = fc.record({
@@ -194,6 +299,10 @@ const choices = fc.record({
     { weight: 1, arbitrary: setCopy },
   ),
   text: textOperation,
+  fragment: xmlOperation,
+  element: fc.oneof({ weight: 3, arbitrary: xmlOperation }, { weight: 2, arbitrary: entryOperation }),
+  xmltext: fc.oneof({ weight: 3, arbitrary: textOperation }, { weight: 1, arbitrary: entryOperation }),
+  hook: entryOperation,
 })
 
 /** Shared types inside shared types, and copies of them. */
@@ -268,7 +377,24 @@ const observers: Family = {
   finalReads: [{ op: 'events', doc: 0 }],
 }
 
-export const families = [maps, arrays, texts, nested, json, observers, positions]
+// Node names to search for, in another case than some of those written.
+const selector = fc.constantFrom('p', 'DIV', 'br', 'i̇', 'ας', '')
+
+/** XML trees. */
+const xml: Family = {
+  operations: [
+    { weight: 4, arbitrary: xmlOperation },
+    { weight: 6, arbitrary: fc.record({ op: fc.constant('within' as const), at: xmlPlace, choices }) },
+  ],
+  reads: [{ weight: 2, arbitrary: fc.record({ op: fc.constant('xmlRead' as const), doc, at: xmlPlace, selector }) }],
+  finalReads: [
+    ...['f', 'g'].map((root): Step => ({ op: 'xmlRead', doc: 0, at: { kind: 'fragment', root, path: [] }, selector: 'p' })),
+    { op: 'xmlRead', doc: 0, at: { kind: 'element', root: 'e', path: [] }, selector: 'div' },
+    { op: 'xmlRead', doc: 0, at: { kind: 'xmltext', root: 'w', path: [] }, selector: '' },
+  ],
+}
+
+export const families = [maps, arrays, texts, nested, json, observers, positions, xml]
 
 /** Most documents are watched from the start. */
 const watching = fc.oneof(
@@ -286,8 +412,42 @@ const { operations } = fc.letrec<{ operation: Operation; operations: Operation[]
   operations: fc.array(tie('operation'), { maxLength: 6 }),
 }))
 
+/** A copy in an observer's call is from its own document: the port has no other to read there. */
+function fromItsOwn(value: unknown) {
+  if (typeof value !== 'object' || value === null || value instanceof Uint8Array) return
+  if ('from' in value) delete (value.from as { doc?: number }).doc
+  Object.values(value).forEach(fromItsOwn)
+}
+
+// Often the events an app writes from.
+const event = fc.oneof(
+  { weight: 2, arbitrary: fc.constantFrom('changed' as const, 'beforeTransaction' as const, 'update' as const) },
+  { weight: 1, arbitrary: fc.constantFrom(...EVENTS) },
+)
+
+// Mostly roots no one has fetched, whose first fetch is a transaction of its own.
+const fetched = fc.constantFrom('p', 'q', 'r', 'x', 'y', 'm', 't')
+
+const reaction: fc.Arbitrary<Reaction> = fc.oneof(
+  {
+    weight: 5,
+    arbitrary: fc.record({ on: event, ops: operations }).map((reaction) => {
+      fromItsOwn(reaction.ops)
+      return reaction
+    }),
+  },
+  { weight: 2, arbitrary: fc.record({ on: event, array: fetched }) },
+  { weight: 1, arbitrary: fc.record({ on: event, fragment: fc.constantFrom('f', 'g', 'p', 'q') }) },
+  { weight: 1, arbitrary: fc.record({ on: event, element: fc.constantFrom('e', 'p', 'r') }) },
+  { weight: 2, arbitrary: fc.record({ on: event, at: fc.nat(99) }) },
+)
+
+/** Calls for the observer to make, writing as it is told. */
+const react = fc.record({ op: fc.constant('react' as const), doc, reactions: fc.array(reaction, { minLength: 1, maxLength: 4 }) })
+
 export const step: fc.Arbitrary<Step> = fc.oneof(
   { weight: 6, arbitrary: fc.record({ op: fc.constant('transact' as const), doc, ops: operations }) },
+  { weight: 2, arbitrary: react },
   ...families.flatMap((family) => family.reads),
   { weight: 2, arbitrary: toolStep },
 )
@@ -302,8 +462,11 @@ export const options = fc.oneof(
 /** Every script asks for them, so that each transaction is checked in both formats. */
 const reportV2: Step = { op: 'reportV2' }
 
+/** What scripts are made of: their steps, their observers, and the reads they end with. */
+type World = { step: fc.Arbitrary<Step>; watching: fc.Arbitrary<Step[]>; finalReads: Step[] }
+
 /** One peer: transactions and reads, then everything it holds. */
-const onePeer: fc.Arbitrary<Script> = fc
+const onePeer = ({ step, watching, finalReads }: World): fc.Arbitrary<Script> => fc
   .tuple(fc.maxSafeNat(), options, watching, fc.array(step, { minLength: 1, maxLength: 12, size: 'max' }))
   .map(([clientID, options, watching, steps]) => [
     reportV2,
@@ -311,7 +474,7 @@ const onePeer: fc.Arbitrary<Script> = fc
     ...watching,
     // A tool step reads the updates again, where Yjs keeps a `__proto__` key as a prototype.
     ...(steps.some((step) => step.op === 'tool') ? withoutProto(steps) : steps),
-    ...families.flatMap((family) => family.finalReads),
+    ...finalReads,
     { op: 'stateVector', doc: 0 },
     { op: 'updateV1', doc: 0 },
     { op: 'updateV2', doc: 0 },
@@ -333,7 +496,7 @@ export function withoutProto<T>(value: T): T {
 }
 
 /** A step of one of several peers: what a peer does alone, or updates on their way to another. */
-function peerStep(peers: number): fc.Arbitrary<Step> {
+function peerStep(step: fc.Arbitrary<Step>, peers: number): fc.Arbitrary<Step> {
   const peer = fc.nat(peers - 1)
   const v2 = fc.boolean()
   return fc.oneof(
@@ -369,17 +532,17 @@ const peerDocs: fc.Arbitrary<NewDoc[]> = fc
  * Two to five peers that edit and exchange updates, in order or not, in either format. Each is read as
  * it is, then given everything and read again.
  */
-const manyPeers: fc.Arbitrary<Script> = peerDocs.chain((peers) =>
+const manyPeers = ({ step, watching, finalReads }: World): fc.Arbitrary<Script> => peerDocs.chain((peers) =>
   fc
     .tuple(
-      fc.array(peerStep(peers.length), { minLength: 1, maxLength: 24, size: 'max' }),
+      fc.array(peerStep(step, peers.length), { minLength: 1, maxLength: 24, size: 'max' }),
       fc.array(fc.boolean(), { minLength: peers.length, maxLength: peers.length }),
       watching,
     )
     .map(([steps, v2, watching]) => {
       const docs = peers.map((_, doc) => doc)
       const state = (doc: number): Step[] => [
-        ...families.flatMap((family) => family.finalReads).map((read) => ({ ...read, doc }) as Step),
+        ...finalReads.map((read) => ({ ...read, doc }) as Step),
         { op: 'stateVector', doc },
         { op: 'updateV1', doc },
         { op: 'updateV2', doc },
@@ -397,4 +560,40 @@ const manyPeers: fc.Arbitrary<Script> = peerDocs.chain((peers) =>
     }),
 )
 
-export const scripts: fc.Arbitrary<Script> = fc.oneof(onePeer, manyPeers)
+const everything: World = { step, watching, finalReads: families.flatMap((family) => family.finalReads) }
+
+export const scripts: fc.Arbitrary<Script> = fc.oneof(onePeer(everything), manyPeers(everything))
+
+// Trees grow only where most operations go into them, which among everything else few do.
+const xmlEdits = fc.array(
+  fc.oneof(
+    { weight: 2, arbitrary: xmlOperation },
+    { weight: 3, arbitrary: fc.record({ op: fc.constant('within' as const), at: xmlPlace, choices }) },
+  ),
+  { minLength: 1, maxLength: 12, size: 'max' },
+)
+const xmlRoots = fc.constant<Step[]>([
+  {
+    op: 'observe',
+    doc: 0,
+    within: [
+      { kind: 'fragment', root: 'f', path: [], picks: [] },
+      { kind: 'element', root: 'e', path: [], picks: [] },
+    ],
+  },
+])
+const xmlWorld: World = {
+  step: fc.oneof(
+    { weight: 6, arbitrary: fc.record({ op: fc.constant('transact' as const), doc, ops: xmlEdits }) },
+    { weight: 2, arbitrary: xml.reads[0].arbitrary },
+    { weight: 1, arbitrary: fc.record({ op: fc.constant('relativePosition' as const), doc, at: xmlPlace, assoc, pick }) },
+    ...positions.reads.slice(1),
+    ...observers.reads,
+    { weight: 1, arbitrary: fc.record({ op: fc.constant('nestedRead' as const), doc, at: xmlPlace }) },
+  ),
+  watching: fc.oneof({ weight: 1, arbitrary: xmlRoots }, { weight: 1, arbitrary: watching }),
+  finalReads: [...xml.finalReads, { op: 'events', doc: 0 }],
+}
+
+/** Peers that mostly build XML trees. */
+export const xmlScripts: fc.Arbitrary<Script> = fc.oneof(onePeer(xmlWorld), manyPeers(xmlWorld))

@@ -203,8 +203,9 @@ priv fn meta_of(structs: Vec<StructRef>) -> UpdateMeta {
 }
 
 /// A v1 update with what people wrote replaced, so that a broken document can be passed on: each
-/// item's content and map key by its number among the items. Root names, clocks and the delete set
-/// stay. Equal keys get one replacement, and the empty key keeps its name.
+/// item's content, map key, format and XML node or hook name, by the number among the items of the
+/// first that had it. Root names, clocks and the delete set stay. Equal keys, names, format keys and
+/// plain format values get one replacement; the empty map key and a null format value keep theirs.
 pub fn obfuscate_update(update: [u8], limits: y.Limits) -> Vec<u8> fails { y.Malformed } {
     obfuscate_given(update, false, limits)?
 }
@@ -217,21 +218,19 @@ pub fn obfuscate_update_v2(update: [u8], limits: y.Limits) -> Vec<u8> fails { y.
 priv fn obfuscate_given(update: [u8], v2: bool, limits: y.Limits) -> Vec<u8> fails { y.Malformed } {
     let decoded = read_given(update, v2, limits)?
     let structs = std.mem.replace(mut decoded.structs, [])
-    let keys: std.BTreeMap<str, str> = std.BTreeMap.new()
+    let cache = Replacements {
+        keys: std.BTreeMap.new(),
+        names: std.BTreeMap.new(),
+        format_keys: std.BTreeMap.new(),
+        format_values: std.BTreeMap.new(),
+    }
     let items: u64 = 0
     let hidden: Vec<StructRef> = []
     structs.reverse()
     while pop_last(mut structs) is .Some(next) {
         let ref = next
         if !ref.skip && !(ref.content is .Gc) {
-            hide_content(mut ref, items)
-            let written: str = if ref.sub is .Some(key) { key.clone() } else { "" }
-            if written != "" {
-                if keys.get_cloned(written) is .None {
-                    keys.insert(written.clone(), "$items")
-                }
-                ref.sub = keys.get_cloned(written)
-            }
+            hide(mut cache, mut ref, items)
             items += 1
         }
         hidden.push(move ref)
@@ -240,8 +239,41 @@ priv fn obfuscate_given(update: [u8], v2: bool, limits: y.Limits) -> Vec<u8> fai
     write_given(move decoded, v2)?
 }
 
-/// Replaces the content of the item numbered `number`, keeping its length.
-priv fn hide_content(mut ref: StructRef, number: u64) {
+/// The replacements given so far, so that what was equal stays equal.
+priv struct Replacements {
+    keys: std.BTreeMap<str, str>
+    /// Node names and hook names, together.
+    names: std.BTreeMap<str, str>
+    format_keys: std.BTreeMap<str, str>
+    /// The number of the item that first had each plain format value.
+    format_values: std.BTreeMap<str, u64>
+}
+
+/// Replaces what the item numbered `number` holds, keeping its length.
+priv fn hide(mut cache: Replacements, mut ref: StructRef, number: u64) {
+    let written: str = if ref.sub is .Some(key) { key.clone() } else { "" }
+    if written != "" {
+        if cache.keys.get_cloned(written) is .None {
+            cache.keys.insert(written.clone(), "$number")
+        }
+        ref.sub = cache.keys.get_cloned(written)
+    }
+    let prefix: str = if ref.holds is .Some(kind) && kind == .XmlElement {
+        "node-"
+    } else if ref.holds is .Some(kind) && kind == .XmlHook {
+        "hook-"
+    } else {
+        ""
+    }
+    if prefix != "" {
+        let name: str = ref.tag.clone()
+        if cache.names.get_cloned(name) is .None {
+            cache.names.insert(name.clone(), "$prefix$number")
+        }
+        if cache.names.get_cloned(name) is .Some(given) {
+            ref.tag = given
+        }
+    }
     let content = std.mem.replace(mut ref.content, .Deleted)
     match move content {
         .Any(values) => {
@@ -261,8 +293,48 @@ priv fn hide_content(mut ref: StructRef, number: u64) {
             }
             ref.content = .String(move hidden)
         }
+        .Embed(_) => ref.content = .Embed(.Object(y.Object.new())),
+        .Format { key, value, object } => {
+            if cache.format_keys.get_cloned(key) is .None {
+                cache.format_keys.insert(key.clone(), "$number")
+            }
+            let renamed: str = if cache.format_keys.get_cloned(key) is .Some(given) { given } else { "" }
+            ref.content = .Format { key: renamed, value: hide_format_value(mut cache, value, number), object }
+        }
         other => ref.content = move other,
     }
+}
+
+/// Yjs keeps its replacements in a JavaScript map, where a plain value is found again by what it
+/// is, and an array, an object or bytes never are, as each was read apart.
+priv fn hide_format_value(mut cache: Replacements, value: y.Value, number: u64) -> y.Value {
+    let plain: Option<str> = match value {
+        .Null => return .Null,
+        .Undefined => .Some("u"),
+        .Bool(b) => .Some("b$b"),
+        .Number(x) => {
+            // `-0` is found as `0`.
+            let bits = if x == 0.0 { 0 } else { x.to_bits() }
+            .Some("n$bits")
+        }
+        .Bigint(n) => .Some("i$n"),
+        .Str(s) => .Some("s$s"),
+        .Binary(_) => .None,
+        .Array(_) => .None,
+        .Object(_) => .None,
+    }
+    let first = match move plain {
+        .Some(found) => {
+            if cache.format_values.get_cloned(found) is .None {
+                cache.format_values.insert(found.clone(), number)
+            }
+            if cache.format_values.get_cloned(found) is .Some(at) { at } else { number }
+        }
+        .None => number,
+    }
+    let replacement = y.Object.new()
+    replacement.set("i", .Number(first.to_f64()))
+    .Object(move replacement)
 }
 
 priv fn merge_given(updates: [Vec<u8>], v2: bool, limits: y.Limits) -> Vec<u8> fails { y.Malformed } {

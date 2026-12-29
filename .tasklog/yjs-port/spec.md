@@ -323,6 +323,18 @@ The one-hour deep run is not a condition for each milestone. It is run once, on 
 - Text writes past the end fail (Yjs appends, truncates, pads or ignores). `insert` does not add null keys to the caller's attributes. `apply_delta` rejects shared types and subdocuments. Undefined format values fail at the call.
 - "Insert a copy" keeps text attributes, `XmlText` attributes and copies `XmlHook` nesting deeply, where `clone` does not.
 - `toDOM` is omitted. XML children inserted through the API are XML nodes only. Query and walker skip non-nodes where Yjs throws. Case mapping ignores locale.
+- "Insert a copy" of an element also copies shared types held in its attributes (Yjs `clone` throws).
+- XML `to_string` writes nothing for a `null` or undefined child, and `[object Object]` for an object with its own `toString` key (Yjs throws on these).
+- `first_child`, `next_sibling`, `prev_sibling` and the walker pass over children that are not XML nodes (Yjs may answer them).
+- `XmlHook` and nested fragments have `next_sibling` and `prev_sibling` through `XmlNode` (Yjs has none).
+- A walker whose current node has been collected with its deleted parent ends (Yjs walks on from the old links).
+- A walker step or `next_sibling` from a deleted node follows the list as it is now (once the node is merged into a deleted neighbour, Yjs keeps following the links it had, and passes over what a peer has since put between).
+- `apply_delta` with a delete on a text with no items does nothing (Yjs throws a `TypeError`).
+- An empty string embed writes nothing (Yjs `insertEmbed` writes a zero-length struct).
+- A `null` embed is refused before writing (Yjs throws partway through).
+- `apply_delta` refuses a delta adding more than 16,777,216 padding newlines.
+- A format value with a nested object or array, written again, is not treated as the one already stored.
+- `__proto__` as a format key is an ordinary key: `to_delta` lists it (Yjs leaves it out), `insert_with` other attributes removes it (Yjs keeps it), and `insert` inside an object value of it adds no formats (Yjs writes the object's properties as formats).
 
 ### Snapshots and positions
 

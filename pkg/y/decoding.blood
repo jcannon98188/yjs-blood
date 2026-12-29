@@ -41,6 +41,8 @@ struct StructRef {
     content: Content
     /// The kind of the type a `.Type` content holds. The type is made when the struct goes in.
     holds: Option<TypeKind>
+    /// The node name or hook name of the type, if its kind has one.
+    tag: str
     /// A Skip struct: a gap in its client's structs, which says nothing about them.
     skip: bool
 }
@@ -130,6 +132,7 @@ priv fn read_struct(
             sub: .None,
             content: .Gc,
             holds: .None,
+            tag: "",
             skip: false,
         }
     }
@@ -151,6 +154,7 @@ priv fn read_struct(
     let len: u64 = 1
     let content: Content = .Deleted
     let holds: Option<TypeKind> = .None
+    let tag = ""
     if kind == DELETED_REF {
         len = d.read_len(mut r)?
     } else if kind == BINARY_REF {
@@ -166,6 +170,11 @@ priv fn read_struct(
             values.push(read_any(mut r, mut budget)?)
         }
         content = .Any(move values)
+    } else if kind == FORMAT_REF {
+        let key = d.read_key(mut r)?
+        content = .Format { key, value: read_json(mut d, mut r, mut budget)?, object: 0 }
+    } else if kind == EMBED_REF {
+        content = .Embed(read_json(mut d, mut r, mut budget)?)
     } else if kind == TYPE_REF {
         let type_ref = d.read_type_ref(mut r)?
         holds = if type_ref == ARRAY_TYPE {
@@ -174,8 +183,17 @@ priv fn read_struct(
             .Some(.Map)
         } else if type_ref == TEXT_TYPE {
             .Some(.Text)
+        } else if type_ref == XML_ELEMENT_TYPE {
+            tag = d.read_key(mut r)?
+            .Some(.XmlElement)
+        } else if type_ref == XML_FRAGMENT_TYPE {
+            .Some(.XmlFragment)
+        } else if type_ref == XML_HOOK_TYPE {
+            tag = d.read_key(mut r)?
+            .Some(.XmlHook)
+        } else if type_ref == XML_TEXT_TYPE {
+            .Some(.XmlText)
         } else {
-            // The XML types are not held yet.
             fail lib0.Malformed {}
         }
         content = .Type(0)
@@ -183,7 +201,22 @@ priv fn read_struct(
         fail lib0.Malformed {}
     }
     checked_end(id.clock, len)?
-    StructRef { id, len, origin, right_origin, parent, parent_id, sub, content, holds, skip: false }
+    StructRef { id, len, origin, right_origin, parent, parent_id, sub, content, holds, tag, skip: false }
+}
+
+/// What `UpdateEncoder.write_json` writes.
+priv fn read_json(
+    mut d: UpdateDecoder,
+    mut r: std.bytes.Reader,
+    mut budget: Budget,
+) -> y.Value fails { lib0.Malformed } {
+    if d.v2 {
+        return read_any(mut r, mut budget)?
+    }
+    let text = lib0.read_var_string(mut r)?
+    let parsed: Result<y.Value, y.JsonError> = try y.Value.from_json(text)
+    let .Ok(value) = move parsed else { fail lib0.Malformed {} }
+    value
 }
 
 /// A struct of no units fails, and so does one that would end past the largest clock. Both are at

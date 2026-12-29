@@ -1,0 +1,258 @@
+// The XML types. Ported from yjs 13.6.33, `types/YXmlFragment.js`, `YXmlElement.js`,
+// `YXmlText.js` and `YXmlHook.js` (MIT, (c) Kevin Jahns and contributors). `toDOM` is left out.
+//
+// The API inserts only XML nodes. A peer can put anything in a fragment or an element, and reading
+// a child answers whatever it is.
+namespace y
+
+/// A list of XML nodes in one document. It holds no borrow of the document.
+@derive(Copy, Eq)
+pub struct XmlFragment {
+    priv index: u64
+}
+
+/// An XML element: a node name, attributes and children.
+@derive(Copy, Eq)
+pub struct XmlElement {
+    priv index: u64
+}
+
+/// A text in an XML tree: a shared text that also has attributes of its own.
+@derive(Copy, Eq)
+pub struct XmlText {
+    priv index: u64
+}
+
+/// A map that stands in an XML tree under a hook name, which the application gives a meaning to.
+@derive(Copy, Eq)
+pub struct XmlHook {
+    priv index: u64
+}
+
+/// The root fragment called `name`, created if missing. In an observer the first call runs an empty
+/// transaction, as `Doc.array` does.
+pub fn Doc.xml_fragment(mut doc: y.Doc, name: str) -> y.XmlFragment fails { y.TypeMismatch } {
+    y.XmlFragment { index: sequence_root(mut doc, name, .XmlFragment)? }
+}
+
+/// The root element called `name`, created if missing. Its node name is `UNDEFINED`, as in Yjs.
+/// In an observer the first call runs an empty transaction, as `Doc.array` does.
+pub fn Doc.xml_element(mut doc: y.Doc, name: str) -> y.XmlElement fails { y.TypeMismatch } {
+    y.XmlElement { index: sequence_root(mut doc, name, .XmlElement)? }
+}
+
+/// The root XML text called `name`, created if missing.
+pub fn Doc.xml_text(mut doc: y.Doc, name: str) -> y.XmlText fails { y.TypeMismatch } {
+    y.XmlText { index: root_type(mut doc.store, name, .XmlText)? }
+}
+
+/// Puts an empty element before the child at `index`, and answers it.
+pub fn XmlFragment.insert_element(
+    f: y.XmlFragment,
+    mut tx: y.Txn,
+    index: u64,
+    node_name: str,
+) -> y.XmlElement fails { y.LengthExceeded } {
+    y.XmlElement { index: insert_node(mut tx.doc, f.index, index, .XmlElement, node_name)? }
+}
+
+/// Puts an empty XML text before the child at `index`, and answers it.
+pub fn XmlFragment.insert_text(
+    f: y.XmlFragment,
+    mut tx: y.Txn,
+    index: u64,
+) -> y.XmlText fails { y.LengthExceeded } {
+    y.XmlText { index: insert_node(mut tx.doc, f.index, index, .XmlText, "")? }
+}
+
+/// Puts an empty hook before the child at `index`, and answers it.
+pub fn XmlFragment.insert_hook(
+    f: y.XmlFragment,
+    mut tx: y.Txn,
+    index: u64,
+    hook_name: str,
+) -> y.XmlHook fails { y.LengthExceeded } {
+    y.XmlHook { index: insert_node(mut tx.doc, f.index, index, .XmlHook, hook_name)? }
+}
+
+/// Puts an empty element after the last child. Unlike `Array.push_map` and its like, and as in Yjs,
+/// that is before anything deleted after it.
+pub fn XmlFragment.push_element(f: y.XmlFragment, mut tx: y.Txn, node_name: str) -> y.XmlElement {
+    y.XmlElement { index: push_node(mut tx.doc, f.index, .XmlElement, node_name) }
+}
+
+/// Puts an empty XML text after the last child, as `push_element` does.
+pub fn XmlFragment.push_text(f: y.XmlFragment, mut tx: y.Txn) -> y.XmlText {
+    y.XmlText { index: push_node(mut tx.doc, f.index, .XmlText, "") }
+}
+
+/// Puts an empty hook after the last child, as `push_element` does.
+pub fn XmlFragment.push_hook(f: y.XmlFragment, mut tx: y.Txn, hook_name: str) -> y.XmlHook {
+    y.XmlHook { index: push_node(mut tx.doc, f.index, .XmlHook, hook_name) }
+}
+
+/// Deletes `len` children from `index` on. Past the end, it deletes those there are and then fails.
+pub fn XmlFragment.delete(
+    f: y.XmlFragment,
+    mut tx: y.Txn,
+    index: u64,
+    len: u64,
+) fails { y.LengthExceeded } {
+    y.Array { index: f.index }.delete(mut tx, index, len)?
+}
+
+/// The number of children.
+pub fn XmlFragment.len(f: y.XmlFragment, doc: y.Doc) -> u64 {
+    visible_len(doc.store, f.index)
+}
+
+/// The child at `index`, whatever it is.
+pub fn XmlFragment.get(f: y.XmlFragment, doc: y.Doc, index: u64) -> Option<y.Element> {
+    child_at(doc.store, f.index, index)
+}
+
+/// Every child, in order.
+pub fn XmlFragment.children(f: y.XmlFragment, doc: y.Doc) -> Vec<y.Element> {
+    all_children(doc.store, f.index)
+}
+
+/// `XmlFragment.insert_element` among this element's children.
+pub fn XmlElement.insert_element(
+    e: y.XmlElement,
+    mut tx: y.Txn,
+    index: u64,
+    node_name: str,
+) -> y.XmlElement fails { y.LengthExceeded } {
+    y.XmlFragment { index: e.index }.insert_element(mut tx, index, node_name)?
+}
+
+/// `XmlFragment.insert_text` among this element's children.
+pub fn XmlElement.insert_text(
+    e: y.XmlElement,
+    mut tx: y.Txn,
+    index: u64,
+) -> y.XmlText fails { y.LengthExceeded } {
+    y.XmlFragment { index: e.index }.insert_text(mut tx, index)?
+}
+
+/// `XmlFragment.insert_hook` among this element's children.
+pub fn XmlElement.insert_hook(
+    e: y.XmlElement,
+    mut tx: y.Txn,
+    index: u64,
+    hook_name: str,
+) -> y.XmlHook fails { y.LengthExceeded } {
+    y.XmlFragment { index: e.index }.insert_hook(mut tx, index, hook_name)?
+}
+
+/// `XmlFragment.push_element` among this element's children.
+pub fn XmlElement.push_element(e: y.XmlElement, mut tx: y.Txn, node_name: str) -> y.XmlElement {
+    y.XmlFragment { index: e.index }.push_element(mut tx, node_name)
+}
+
+/// `XmlFragment.push_text` among this element's children.
+pub fn XmlElement.push_text(e: y.XmlElement, mut tx: y.Txn) -> y.XmlText {
+    y.XmlFragment { index: e.index }.push_text(mut tx)
+}
+
+/// `XmlFragment.push_hook` among this element's children.
+pub fn XmlElement.push_hook(e: y.XmlElement, mut tx: y.Txn, hook_name: str) -> y.XmlHook {
+    y.XmlFragment { index: e.index }.push_hook(mut tx, hook_name)
+}
+
+/// `XmlFragment.delete` among this element's children.
+pub fn XmlElement.delete(
+    e: y.XmlElement,
+    mut tx: y.Txn,
+    index: u64,
+    len: u64,
+) fails { y.LengthExceeded } {
+    y.XmlFragment { index: e.index }.delete(mut tx, index, len)?
+}
+
+/// The number of children.
+pub fn XmlElement.len(e: y.XmlElement, doc: y.Doc) -> u64 {
+    visible_len(doc.store, e.index)
+}
+
+/// The child at `index`, whatever it is.
+pub fn XmlElement.get(e: y.XmlElement, doc: y.Doc, index: u64) -> Option<y.Element> {
+    child_at(doc.store, e.index, index)
+}
+
+/// Every child, in order.
+pub fn XmlElement.children(e: y.XmlElement, doc: y.Doc) -> Vec<y.Element> {
+    all_children(doc.store, e.index)
+}
+
+/// The node name.
+pub fn XmlElement.node_name(e: y.XmlElement, doc: y.Doc) -> str {
+    doc.store.types[e.index].tag.clone()
+}
+
+/// The attributes, as a map: all that a map does, they do. They can hold shared types.
+pub fn XmlElement.attributes(e: y.XmlElement) -> y.Map {
+    y.Map { index: e.index }
+}
+
+/// The text's content, as a shared text.
+pub fn XmlText.as_text(t: y.XmlText) -> y.Text {
+    y.Text { index: t.index }
+}
+
+/// The attributes of the text itself, as a map.
+pub fn XmlText.attributes(t: y.XmlText) -> y.Map {
+    y.Map { index: t.index }
+}
+
+/// The hook's entries.
+pub fn XmlHook.as_map(h: y.XmlHook) -> y.Map {
+    y.Map { index: h.index }
+}
+
+/// The hook name.
+pub fn XmlHook.hook_name(h: y.XmlHook, doc: y.Doc) -> str {
+    doc.store.types[h.index].tag.clone()
+}
+
+priv fn insert_node(
+    mut doc: y.Doc,
+    parent: u64,
+    index: u64,
+    kind: TypeKind,
+    tag: str,
+) -> u64 fails { y.LengthExceeded } {
+    let held = insert_type(mut doc, parent, index, kind)?
+    tagged(mut doc, held, tag)
+}
+
+/// As Yjs's `push` of a fragment, which is an insert at the length.
+priv fn push_node(mut doc: y.Doc, parent: u64, kind: TypeKind, tag: str) -> u64 {
+    let len = visible_len(doc.store, parent)
+    let inserted = try insert_node(mut doc, parent, len, kind, tag)
+    let .Ok(held) = inserted else { assert false }
+    held
+}
+
+priv fn child_at(store: Store, parent: u64, index: u64) -> Option<y.Element> {
+    if index >= visible_len(store, parent) {
+        return .None
+    }
+    let (key, offset) = find_position(store, parent, index)
+    .Some(element_at(store, item(store, key), offset))
+}
+
+priv fn all_children(store: Store, parent: u64) -> Vec<y.Element> {
+    let found: Vec<y.Element> = []
+    let next = store.types[parent].start
+    while next is .Some(key) {
+        let it = item(store, key)
+        next = it.right
+        if !it.deleted && countable(it) {
+            for i in 0..it.len {
+                found.push(element_at(store, it, i))
+            }
+        }
+    }
+    found
+}

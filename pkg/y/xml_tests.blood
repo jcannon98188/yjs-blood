@@ -1,0 +1,510 @@
+namespace y
+
+// Expected bytes and strings come from Yjs 13.6.33 with `clientID` 7.
+
+priv fn xml_run(mut doc: y.Doc, mut v1: Vec<u8>, mut v2: Vec<u8>, body: (mut y.Txn) -> () fails E) fails E {
+    doc.transact(.{}, body, { mut d, event =>
+        if event == .Update { v1 = d.update_v1() }
+        if event == .UpdateV2 { v2 = d.update_v2() }
+    })?
+}
+
+/// `<p class="a">hi<br></br></p>` and a hook in the fragment `x`.
+priv fn build(mut tx: y.Txn, f: y.XmlFragment) fails { y.LengthExceeded, y.ValueError } {
+    let p = f.insert_element(mut tx, 0, "p")?
+    p.attributes().set(mut tx, "class", .Str("a"))?
+    let t = p.insert_text(mut tx, 0)?
+    t.as_text().insert(mut tx, 0, "hi")?
+    t.attributes().set(mut tx, "lang", .Str("en"))?
+    let h = f.push_hook(mut tx, "h")
+    h.as_map().set(mut tx, "k", .Number(1.0))?
+    let _br = p.push_element(mut tx, "Br")
+}
+
+priv fn built_v1() -> Vec<u8> {
+    [
+        1, 8, 7, 0, 7, 1, 1, 120, 3, 1, 112, 40, 0, 7, 0, 5, 99, 108, 97, 115, 115, 1, 119, 1, 97, 7,
+        0, 7, 0, 6, 4, 0, 7, 2, 2, 104, 105, 40, 0, 7, 2, 4, 108, 97, 110, 103, 1, 119, 2, 101, 110,
+        135, 7, 0, 5, 1, 104, 40, 0, 7, 6, 1, 107, 1, 125, 1, 135, 7, 2, 3, 2, 66, 114, 0,
+    ]
+}
+
+priv fn built_v2() -> Vec<u8> {
+    [
+        0, 3, 0, 3, 0, 2, 71, 6, 7, 1, 0, 4, 0, 68, 12, 72, 0, 15, 7, 0, 40, 0, 7, 0, 4, 0, 40, 0,
+        135, 0, 40, 0, 135, 26, 17, 120, 112, 99, 108, 97, 115, 115, 104, 105, 108, 97, 110, 103, 104,
+        107, 66, 114, 65, 0, 5, 2, 4, 65, 0, 2, 3, 1, 0, 0, 4, 3, 6, 5, 3, 2, 65, 1, 1, 8, 0, 119, 1,
+        97, 119, 2, 101, 110, 125, 1, 0,
+    ]
+}
+
+test "elements, texts, hooks and attributes are written as Yjs writes them" {
+    let doc = Doc.new(7, 0)
+    let f = doc.xml_fragment("x")?
+    let v1: Vec<u8> = []
+    let v2: Vec<u8> = []
+    xml_run(mut doc, mut v1, mut v2, { mut tx => build(mut tx, f)? })?
+    assert v1 == built_v1()
+    assert v2 == built_v2()
+    check_store(doc.store)
+}
+
+test "a peer's tree is read, and written as a string as Yjs writes it, escaping nothing" {
+    // Client 5's fragment `x`: an element with an attribute of every kind of value, a text with
+    // formats and embeds, and children that are no XML nodes.
+    let update: [u8] = [
+        1, 40, 5, 0, 7, 1, 1, 120, 3, 3, 68, 105, 86, 40, 0, 5, 0, 1, 122, 1, 119, 4, 60, 34, 38,
+        62, 40, 0, 5, 0, 1, 97, 1, 123, 68, 84, 84, 43, 161, 42, 51, 124, 40, 0, 5, 0, 1, 66, 1,
+        117, 4, 125, 1, 126, 117, 2, 120, 119, 1, 120, 118, 1, 1, 113, 125, 1, 40, 0, 5, 0, 2, 49,
+        48, 1, 126, 35, 0, 5, 0, 1, 50, 2, 3, 250, 40, 0, 5, 0, 4, 240, 159, 152, 128, 1, 122, 0, 0,
+        0, 0, 0, 0, 0, 7, 40, 0, 5, 0, 3, 239, 191, 191, 1, 118, 1, 6, 116, 111, 74, 83, 79, 78,
+        125, 1, 39, 0, 5, 0, 1, 116, 2, 4, 0, 5, 8, 2, 110, 60, 39, 0, 5, 0, 1, 109, 1, 39, 0, 5, 0,
+        1, 101, 3, 1, 115, 40, 0, 5, 12, 1, 107, 1, 119, 1, 118, 135, 5, 0, 6, 4, 0, 5, 14, 2, 97,
+        98, 134, 5, 16, 2, 101, 109, 2, 123, 125, 134, 5, 17, 1, 98, 15, 123, 34, 121, 34, 58, 34,
+        50, 34, 44, 34, 120, 34, 58, 49, 125, 132, 5, 18, 2, 99, 100, 134, 5, 20, 2, 101, 109, 4,
+        110, 117, 108, 108, 134, 5, 21, 1, 98, 4, 110, 117, 108, 108, 134, 5, 22, 1, 105, 4, 116,
+        114, 117, 101, 134, 5, 23, 1, 115, 4, 34, 117, 118, 34, 134, 5, 24, 1, 108, 7, 91, 57, 44,
+        34, 119, 34, 93, 132, 5, 25, 1, 101, 134, 5, 26, 1, 105, 4, 110, 117, 108, 108, 134, 5, 27,
+        1, 115, 4, 110, 117, 108, 108, 134, 5, 28, 1, 108, 4, 110, 117, 108, 108, 133, 5, 29, 7,
+        123, 34, 97, 34, 58, 49, 125, 133, 5, 30, 9, 91, 49, 44, 91, 50, 44, 51, 93, 93, 134, 5, 31,
+        1, 98, 2, 123, 125, 135, 5, 32, 3, 2, 73, 110, 134, 5, 33, 1, 98, 4, 110, 117, 108, 108,
+        136, 5, 14, 5, 119, 3, 115, 116, 114, 125, 4, 120, 118, 1, 1, 111, 125, 1, 117, 2, 126, 119,
+        1, 120, 131, 5, 39, 2, 1, 2, 135, 5, 40, 2, 4, 0, 5, 41, 5, 112, 108, 97, 105, 110, 135, 5,
+        41, 0, 135, 5, 47, 1, 135, 5, 48, 5, 1, 104, 135, 5, 49, 4, 0,
+    ]
+    let doc = Doc.new(7, 0)
+    doc.apply_update(update, .{}, { _, _ => })?
+    let f = doc.xml_fragment("x")?
+    let expected = "<div 10=\"null\" 2=\"3,250\" B=\"1,,true,x,[object Object]\" a=\"1.5e+21\" e=\"<s k=\"v\"></s>\" m=\"[object Object]\" t=\"n<\" z=\"<\"&>\" 😀=\"7\" ￿=\"[object Object]\"></div>ab<b x=\"1\" y=\"2\"><em>cd</em></b><i><l 0=\"9\" 1=\"w\"><s 0=\"u\" 1=\"v\">e</s></l></i>[object Object]1,2,3<b><in></in></b>str4true[object Object],x1,2plain[object Object][object Object][object Object]"
+    assert f.to_string(doc) == expected
+    check_store(doc.store)
+}
+
+/// What a node is called: its node or hook name, or for a text its string.
+priv fn label(doc: y.Doc, node: y.XmlNode) -> str {
+    match node {
+        .Element(e) => e.node_name(doc),
+        .Text(t) => t.to_string(doc),
+        .Hook(h) => h.hook_name(doc),
+        .Fragment(_) => "#fragment",
+    }
+}
+
+priv fn walked(doc: y.Doc, move w: y.XmlWalker) -> Vec<str> {
+    let found: Vec<str> = []
+    while w.next(doc) is .Some(node) {
+        found.push(label(doc, node))
+    }
+    found
+}
+
+priv fn names(doc: y.Doc, elements: Vec<y.XmlElement>) -> Vec<str> {
+    let found: Vec<str> = []
+    for e in elements {
+        found.push(e.node_name(doc))
+    }
+    found
+}
+
+/// `<ul><li>a</li><LI><b></b></LI>h</ul>t<p><li></li></p><stra\u{df}e></stra\u{df}e>` in the fragment `x`.
+priv fn tree(mut tx: y.Txn, f: y.XmlFragment) fails { y.LengthExceeded } {
+    let ul = f.push_element(mut tx, "ul")
+    let first = ul.push_element(mut tx, "li")
+    first.push_text(mut tx).as_text().insert(mut tx, 0, "a")?
+    let second = ul.push_element(mut tx, "LI")
+    let _b = second.push_element(mut tx, "b")
+    let _h = ul.push_hook(mut tx, "h")
+    f.push_text(mut tx).as_text().insert(mut tx, 0, "t")?
+    let p = f.push_element(mut tx, "p")
+    let _li = p.push_element(mut tx, "li")
+    let _last = f.push_element(mut tx, "straße")
+}
+
+test "the children are walked depth first, and elements found by name without regard to case" {
+    let doc = Doc.new(7, 0)
+    let f = doc.xml_fragment("x")?
+    doc.transact(.{}, { mut tx => tree(mut tx, f)? }, { _, _ => })?
+    assert walked(doc, f.walk(doc)) == ["ul", "li", "a", "LI", "b", "h", "t", "p", "li", "straße"]
+    assert names(doc, f.query_selector_all(doc, "Li")) == ["li", "LI", "li"]
+    assert names(doc, f.query_selector_all(doc, "STRASSE")) == ["straße"]
+    assert f.query_selector(doc, "nope").is_none()
+    let .Some(found) = f.query_selector(doc, "li") else { assert false }
+    assert found.to_string(doc) == "<li>a</li>"
+    let w = f.walk(doc)
+    let .Some(exact) = w.next_where(doc, { node => label(doc, node) == "li" }) else { assert false }
+    assert label(doc, exact) == "li"
+    let chain: Vec<str> = []
+    let next = f.first_child(doc)
+    let last: Option<y.XmlNode> = .None
+    while next is .Some(node) {
+        chain.push(label(doc, node))
+        last = .Some(node)
+        next = node.next_sibling(doc)
+    }
+    assert chain == ["ul", "t", "p", "straße"]
+    let back: Vec<str> = []
+    while last is .Some(node) {
+        back.push(label(doc, node))
+        last = node.prev_sibling(doc)
+    }
+    assert back == ["straße", "p", "t", "ul"]
+    let .Some(first) = f.first_child(doc) else { assert false }
+    let .Element(ul) = first else { assert false }
+    assert walked(doc, ul.walk(doc)) == ["li", "a", "LI", "b", "h"]
+}
+
+/// Client 5's fragment `x`: an element with attributes, one of them deleted, and a child and a
+/// deleted one; a formatted XML text; and a hook.
+priv fn copy_source() -> y.Doc fails { y.Malformed } {
+    let update: [u8] = [
+        1, 16, 5, 0, 7, 1, 1, 120, 3, 1, 112, 135, 5, 0, 6, 135, 5, 1, 5, 1, 104, 40, 0, 5, 0, 1,
+        98, 1, 119, 1, 66, 40, 0, 5, 0, 2, 49, 48, 1, 125, 10, 33, 0, 5, 0, 4, 103, 111, 110, 101,
+        1, 40, 0, 5, 0, 1, 97, 1, 117, 1, 125, 1, 40, 0, 5, 0, 1, 50, 1, 119, 3, 116, 119, 111, 1,
+        0, 5, 0, 1, 135, 5, 8, 3, 1, 106, 4, 0, 5, 1, 2, 104, 101, 132, 5, 11, 3, 108, 108, 111, 70,
+        5, 10, 1, 98, 2, 123, 125, 198, 5, 11, 5, 12, 1, 98, 4, 110, 117, 108, 108, 40, 0, 5, 2, 1,
+        122, 1, 125, 1, 40, 0, 5, 2, 1, 121, 1, 125, 2, 1, 5, 2, 5, 1, 8, 1,
+    ]
+    let doc = Doc.new(7, 0)
+    doc.apply_update(update, .{}, { _, _ => })?
+    doc
+}
+
+priv fn node_of_shared(shared: y.Shared) -> Option<y.XmlNode> {
+    match shared {
+        .XmlFragment(f) => .Some(.Fragment(f)),
+        .XmlElement(e) => .Some(.Element(e)),
+        .XmlText(t) => .Some(.Text(t)),
+        .XmlHook(h) => .Some(.Hook(h)),
+        _ => .None,
+    }
+}
+
+test "a copy of an element has its children and then its attributes, in property order" {
+    let doc = copy_source()?
+    let f = doc.xml_fragment("x")?
+    let v1: Vec<u8> = []
+    let v2: Vec<u8> = []
+    let .Some(child) = f.get(doc, 0) else { assert false }
+    let .Shared(source) = child else { assert false }
+    let .Some(node) = node_of_shared(source) else { assert false }
+    xml_run(mut doc, mut v1, mut v2, { mut tx => let _copy = f.insert_copy(mut tx, 3, node)? })?
+    assert f.len(doc) == 4
+    let expected: Vec<u8> = [
+        1, 6, 7, 0, 135, 5, 2, 3, 1, 112, 7, 0, 7, 0, 3, 1, 106, 40, 0, 7, 0, 1, 50, 1, 119, 3, 116,
+        119, 111, 40, 0, 7, 0, 2, 49, 48, 1, 125, 10, 40, 0, 7, 0, 1, 98, 1, 119, 1, 66, 40, 0, 7,
+        0, 1, 97, 1, 117, 1, 125, 1, 0,
+    ]
+    assert v1 == expected
+    check_store(doc.store)
+}
+
+test "a copy of an XML text keeps its formats" {
+    let doc = copy_source()?
+    let f = doc.xml_fragment("x")?
+    let v1: Vec<u8> = []
+    let v2: Vec<u8> = []
+    let .Some(child) = f.get(doc, 1) else { assert false }
+    let .Shared(source) = child else { assert false }
+    let .Some(node) = node_of_shared(source) else { assert false }
+    xml_run(mut doc, mut v1, mut v2, { mut tx => let _copy = f.insert_copy(mut tx, 3, node)? })?
+    assert f.len(doc) == 4
+    let expected: Vec<u8> = [
+        1, 5, 7, 0, 135, 5, 2, 6, 6, 0, 7, 0, 1, 98, 2, 123, 125, 132, 7, 1, 2, 104, 101, 134, 7, 3,
+        1, 98, 4, 110, 117, 108, 108, 132, 7, 4, 3, 108, 108, 111, 0,
+    ]
+    assert v1 == expected
+    check_store(doc.store)
+}
+
+test "a copy of a hook has its entries and its name" {
+    let doc = copy_source()?
+    let f = doc.xml_fragment("x")?
+    let v1: Vec<u8> = []
+    let v2: Vec<u8> = []
+    let .Some(child) = f.get(doc, 2) else { assert false }
+    let .Shared(source) = child else { assert false }
+    let .Some(node) = node_of_shared(source) else { assert false }
+    xml_run(mut doc, mut v1, mut v2, { mut tx => let _copy = f.insert_copy(mut tx, 3, node)? })?
+    assert f.len(doc) == 4
+    let expected: Vec<u8> = [
+        1, 3, 7, 0, 135, 5, 2, 5, 1, 104, 40, 0, 7, 0, 1, 122, 1, 125, 1, 40, 0, 7, 0, 1, 121, 1,
+        125, 2, 0,
+    ]
+    assert v1 == expected
+    check_store(doc.store)
+}
+
+test "a copy of a fragment into an array has every node in it" {
+    let doc = copy_source()?
+    let f = doc.xml_fragment("x")?
+    let v1: Vec<u8> = []
+    let v2: Vec<u8> = []
+    let a = doc.array("into")?
+    xml_run(mut doc, mut v1, mut v2, { mut tx => let _copy = a.insert_copy(mut tx, 0, .XmlFragment(f))? })?
+    let expected: Vec<u8> = [
+        1, 15, 7, 0, 7, 1, 4, 105, 110, 116, 111, 4, 7, 0, 7, 0, 3, 1, 112, 7, 0, 7, 1, 3, 1, 106,
+        40, 0, 7, 1, 1, 50, 1, 119, 3, 116, 119, 111, 40, 0, 7, 1, 2, 49, 48, 1, 125, 10, 40, 0, 7,
+        1, 1, 98, 1, 119, 1, 66, 40, 0, 7, 1, 1, 97, 1, 117, 1, 125, 1, 135, 7, 1, 6, 6, 0, 7, 7, 1,
+        98, 2, 123, 125, 132, 7, 8, 2, 104, 101, 134, 7, 10, 1, 98, 4, 110, 117, 108, 108, 132, 7,
+        11, 3, 108, 108, 111, 135, 7, 7, 5, 1, 104, 40, 0, 7, 15, 1, 122, 1, 125, 1, 40, 0, 7, 15,
+        1, 121, 1, 125, 2, 0,
+    ]
+    assert v1 == expected
+    check_store(doc.store)
+}
+
+// Yjs's `clone` drops an XML text's own attributes, puts the hook's own nested types in the copy,
+// and throws on an element with a shared type as an attribute.
+test "a copy keeps an XML text's attributes and copies nested types in attributes and hooks" {
+    let doc = Doc.new(7, 0)
+    let f = doc.xml_fragment("x")?
+    doc.transact(.{}, { mut tx =>
+        let e = f.push_element(mut tx, "p")
+        let held = e.attributes().set_map(mut tx, "m")
+        held.set(mut tx, "k", .Str("v"))?
+        let t = f.push_text(mut tx)
+        t.attributes().set(mut tx, "lang", .Str("en"))?
+        let h = f.push_hook(mut tx, "h")
+        let list = h.as_map().set_array(mut tx, "l")
+        list.push(mut tx, [.Number(1.0)])?
+    }, { _, _ => })?
+    let other = Doc.new(9, 0)
+    let g = other.xml_fragment("y")?
+    let nodes: Vec<y.XmlNode> = []
+    let next = f.first_child(doc)
+    while next is .Some(node) {
+        nodes.push(node)
+        next = node.next_sibling(doc)
+    }
+    other.transact(.{}, { mut tx =>
+        for node in nodes {
+            let _copy = g.push_copy_from(mut tx, doc, node)?
+        }
+    }, { _, _ => })?
+    let .Some(first) = g.first_child(other) else { assert false }
+    let .Element(e) = first else { assert false }
+    let .Some(held) = e.attributes().get_shared(other, "m") else { assert false }
+    assert held.to_value(other)?.to_json()? == .Some("{\"k\":\"v\"}")
+    let .Some(second) = first.next_sibling(other) else { assert false }
+    let .Text(t) = second else { assert false }
+    assert t.attributes().get(other, "lang") == .Some(.Str("en"))
+    let .Some(third) = second.next_sibling(other) else { assert false }
+    let .Hook(h) = third else { assert false }
+    assert h.hook_name(other) == "h"
+    assert h.as_map().to_value(other)?.to_json()? == .Some("{\"l\":[1]}")
+    check_store(other.store)
+}
+
+struct Heard {
+    types: Vec<y.Shared>
+    children: Vec<bool>
+    attributes: Vec<Vec<str>>
+    deltas: Vec<Vec<y.ArrayStep>>
+}
+
+test "a transaction on an XML tree is told as Yjs's events tell it" {
+    let doc = Doc.new(7, 0)
+    let f = doc.xml_fragment("x")?
+    let elements: Vec<y.XmlElement> = []
+    let texts: Vec<y.XmlText> = []
+    doc.transact(.{}, { mut tx =>
+        let p = f.push_element(mut tx, "p")
+        let _h = f.push_hook(mut tx, "h")
+        p.attributes().set(mut tx, "a", .Str("1"))?
+        let t = p.push_text(mut tx)
+        t.as_text().insert(mut tx, 0, "hi")?
+        elements.push(p)
+        texts.push(t)
+    }, { _, _ => })?
+    let p = elements[0]
+    let t = texts[0]
+    let heard = Heard { types: [], children: [], attributes: [], deltas: [] }
+    doc.transact(.{}, { mut tx =>
+        p.attributes().set(mut tx, "b", .Str("2"))?
+        p.attributes().delete(mut tx, "a")
+        p.attributes().set(mut tx, "gone", .Str("3"))?
+        p.attributes().delete(mut tx, "gone")
+        let _br = p.push_element(mut tx, "br")
+        f.delete(mut tx, 1, 1)?
+        let _new = f.insert_text(mut tx, 1)?
+        t.as_text().insert(mut tx, 2, "!")?
+        t.attributes().set(mut tx, "lang", .Str("en"))?
+    }, { mut d, event =>
+        if event is .Changed(shared) {
+            heard.types.push(shared)
+            if shared is .XmlElement(e) {
+                heard.children.push(e.child_list_changed(d))
+                heard.attributes.push(e.changed_attributes(d))
+                heard.deltas.push(e.delta(d))
+            }
+            if shared is .XmlFragment(found) {
+                heard.children.push(found.child_list_changed(d))
+                heard.deltas.push(found.delta(d))
+            }
+            if shared is .XmlText(found) {
+                assert found.attributes().changes(d).len() == 1
+                assert found.as_text().to_str(d) == "hi!"
+            }
+        }
+    })?
+    assert heard.types == [.XmlElement(p), .XmlFragment(f), .XmlText(t)]
+    assert heard.children == [true, true]
+    assert heard.attributes.len() == 1
+    assert heard.attributes[0] == ["b", "a", "gone"]
+    assert heard.deltas[0].len() == 2
+    assert heard.deltas[0][0] is .Retain(kept) && kept == 1
+    assert heard.deltas[0][1] is .Insert(run) && run.len() == 1
+    assert heard.deltas[1].len() == 3
+    assert heard.deltas[1][0] is .Retain(before) && before == 1
+    assert heard.deltas[1][1] is .Insert(run) && run.len() == 1
+    assert heard.deltas[1][2] is .Delete(n) && n == 1
+    let attributes: Vec<Vec<str>> = []
+    doc.transact(.{}, { mut tx => p.attributes().set(mut tx, "b", .Str("4"))? }, { mut d, event =>
+        if event is .Changed(shared) && shared is .XmlElement(e) {
+            attributes.push(e.changed_attributes(d))
+            assert !e.child_list_changed(d) && e.delta(d).is_empty()
+        }
+    })?
+    assert attributes.len() == 1 && attributes[0] == ["b"]
+}
+
+test "a relative position is taken in a fragment or an element" {
+    let doc = Doc.new(7, 0)
+    let f = doc.xml_fragment("x")?
+    let elements: Vec<y.XmlElement> = []
+    doc.transact(.{}, { mut tx =>
+        elements.push(f.push_element(mut tx, "p"))
+        let _q = f.push_element(mut tx, "q")
+    }, { _, _ => })
+    let e = elements[0]
+    assert f.relative_position(doc, 1, 0)?.encode() == [0, 7, 1, 0]
+    assert f.relative_position(doc, 2, 0)?.encode() == [1, 1, 120, 0]
+    assert e.relative_position(doc, 0, 0)?.encode() == [2, 7, 0, 0]
+}
+
+test "arrays and maps hold new XML types, written as Yjs writes them" {
+    let doc = Doc.new(7, 0)
+    let a = doc.array("a")?
+    let m = doc.map("m")?
+    let v1: Vec<u8> = []
+    let v2: Vec<u8> = []
+    xml_run(mut doc, mut v1, mut v2, { mut tx =>
+        let _f = a.insert_xml_fragment(mut tx, 0)?
+        let _e = a.insert_xml_element(mut tx, 0, "p")?
+        let _t = a.push_xml_text(mut tx)
+        let _h = a.push_xml_hook(mut tx, "h")
+        let _mf = m.set_xml_fragment(mut tx, "f")
+        let _me = m.set_xml_element(mut tx, "e", "q")
+        let _mt = m.set_xml_text(mut tx, "t")
+        let _mh = m.set_xml_hook(mut tx, "h", "i")
+    })?
+    let expected: Vec<u8> = [
+        1, 8, 7, 0, 7, 1, 1, 97, 4, 71, 7, 0, 3, 1, 112, 135, 7, 0, 6, 135, 7, 2, 5, 1, 104, 39, 1,
+        1, 109, 1, 102, 4, 39, 1, 1, 109, 1, 101, 3, 1, 113, 39, 1, 1, 109, 1, 116, 6, 39, 1, 1,
+        109, 1, 104, 5, 1, 105, 0,
+    ]
+    assert v1 == expected
+    check_store(doc.store)
+}
+
+// Yjs's `toString` throws on a child that is null or has its own `toString` key, its queries throw on
+// a child that is no node, and its `firstChild` answers whatever is there.
+test "children a peer put there that are no XML nodes are read, and skipped where only nodes go" {
+    // Client 5's fragment: a map, "s", null, 3 and an element with an object and an element in it.
+    let update: [u8] = [
+        1, 7, 5, 0, 7, 1, 1, 120, 1, 136, 5, 0, 3, 119, 1, 115, 126, 125, 3, 135, 5, 3, 3, 1, 112,
+        40, 0, 5, 0, 1, 107, 1, 125, 1, 40, 0, 5, 4, 8, 116, 111, 83, 116, 114, 105, 110, 103, 1,
+        119, 1, 120, 8, 0, 5, 4, 1, 118, 1, 8, 116, 111, 83, 116, 114, 105, 110, 103, 125, 1, 135,
+        5, 7, 3, 2, 196, 176, 0,
+    ]
+    let doc = Doc.new(7, 0)
+    doc.apply_update(update, .{}, { _, _ => })?
+    let f = doc.xml_fragment("x")?
+    let children = f.children(doc)
+    assert children.len() == 5 && f.len(doc) == 5
+    assert children[0] is .Shared(shared) && shared is .Map(m) && m.get(doc, "k") == .Some(.Number(1.0))
+    assert children[1] is .Value(second) && second == .Str("s")
+    assert children[2] is .Value(third) && third == .Null
+    assert f.get(doc, 3) is .Some(found) && found is .Value(fourth) && fourth == .Number(3.0)
+    let .Some(node) = f.first_child(doc) else { assert false }
+    let .Element(e) = node else { assert false }
+    assert e.node_name(doc) == "p" && node.prev_sibling(doc).is_none()
+    assert e.children(doc).len() == 2
+    // The object before the element's own child, and the four before the element itself.
+    let .Some(inner) = e.first_child(doc) else { assert false }
+    assert inner.prev_sibling(doc).is_none() && node.next_sibling(doc).is_none()
+    assert walked(doc, f.walk(doc)) == ["p", "\u{130}"]
+    assert f.query_selector(doc, "nothing").is_none()
+    assert f.query_selector_all(doc, "P").len() == 1
+    assert f.to_string(doc) == "[object Object]s3<p toString=\"x\">[object Object]<i̇></i̇></p>"
+    check_store(doc.store)
+}
+
+// Where a locale such as Turkish or Lithuanian would say otherwise, names are cased as JavaScript's
+// `toLowerCase` and `toUpperCase` case them.
+test "node names are cased without locale rules" {
+    let doc = Doc.new(7, 0)
+    let f = doc.xml_fragment("x")?
+    doc.transact(.{}, { mut tx =>
+        for name in ["I", "i", "\u{131}", "\u{130}", "\u{cc}"] {
+            let _e = f.push_element(mut tx, name)
+        }
+    }, { _, _ => })
+    assert f.to_string(doc) == "<i></i><i></i><\u{131}></\u{131}><i\u{307}></i\u{307}><\u{ec}></\u{ec}>"
+    assert names(doc, f.query_selector_all(doc, "i")) == ["I", "i", "\u{131}"]
+    assert names(doc, f.query_selector_all(doc, "\u{130}")) == ["\u{130}"]
+}
+
+// Yjs walks on from the links the collected node had and answers `after`.
+test "a walker whose current node has been collected with its deleted parent ends" {
+    let doc = Doc.new(7, 0)
+    let f = doc.xml_fragment("x")?
+    let elements: Vec<y.XmlElement> = []
+    doc.transact(.{}, { mut tx =>
+        let ul = f.push_element(mut tx, "ul")
+        let _a = ul.push_element(mut tx, "a")
+        let _b = ul.push_element(mut tx, "b")
+        let _after = f.push_element(mut tx, "after")
+        elements.push(ul)
+    }, { _, _ => })
+    let ul = elements[0]
+    let inside = f.walk(doc)
+    assert inside.next(doc).is_some()
+    let .Some(a) = inside.next(doc) else { assert false }
+    assert label(doc, a) == "a"
+    let on_it = f.walk(doc)
+    assert on_it.next(doc).is_some()
+    doc.transact(.{}, { mut tx => f.delete(mut tx, 0, 1)? }, { _, _ => })?
+    assert inside.next(doc).is_none()
+    assert a.next_sibling(doc).is_none() && a.prev_sibling(doc).is_none()
+    // The deleted parent itself is not collected, and is walked on from, as in Yjs.
+    assert walked(doc, on_it) == ["after"]
+    let .Some(after) = ul.next_sibling(doc) else { assert false }
+    assert label(doc, after) == "after"
+    check_store(doc.store)
+}
+
+// The current node and the one before it are deleted and merged into one, and a peer that had seen
+// neither deletion puts `x` after it. Yjs follows the links the node had and passes `x` over, in the
+// walk and in `nextSibling`.
+test "a walker and a sibling step from a node merged away follow the list as it is now" {
+    let doc = Doc.new(7, 0)
+    let f = doc.xml_fragment("x")?
+    doc.transact(.{}, { mut tx =>
+        for name in ["a", "b", "c"] {
+            let _e = f.push_element(mut tx, name)
+        }
+    }, { _, _ => })
+    let w = f.walk(doc)
+    assert w.next(doc).is_some()
+    let .Some(b) = w.next(doc) else { assert false }
+    doc.transact(.{}, { mut tx => f.delete(mut tx, 0, 1)? }, { _, _ => })?
+    doc.transact(.{}, { mut tx => f.delete(mut tx, 0, 1)? }, { _, _ => })?
+    // Client 9's `x` between `b` and 'c'.
+    doc.apply_update([1, 1, 9, 0, 199, 7, 1, 7, 2, 3, 1, 120, 0], .{}, { _, _ => })?
+    assert f.to_string(doc) == "<x></x><c></c>"
+    let .Some(next) = b.next_sibling(doc) else { assert false }
+    assert label(doc, next) == "x"
+    assert walked(doc, w) == ["x", "c"]
+    check_store(doc.store)
+}

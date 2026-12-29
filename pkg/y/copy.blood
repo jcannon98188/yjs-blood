@@ -1,12 +1,15 @@
 // Inserting a copy of a shared type: Yjs's `clone` followed by an insert. Ported from yjs 13.6.33,
-// the `clone` and `_integrate` methods of `types/YArray.js`, `YMap.js` and `YText.js` (MIT, (c)
-// Kevin Jahns and contributors).
+// the `clone` and `_integrate` methods of `types/YArray.js`, `YMap.js`, `YText.js` and the XML
+// types (MIT, (c) Kevin Jahns and contributors).
 //
 // What is to be copied is read in full before anything is written, so the source may hold the place
 // the copy goes, or lose it. Reading and writing are both worklists, as peers choose how deep types
 // nest.
 //
-// A text's types are copied like any other. Yjs's `YText.clone` puts the type itself in the copy.
+// A text is written as `apply_delta` of its `to_delta` would write it, formats and embeds with it,
+// and then its attributes, which Yjs's `clone` of a text and of an XML text drop. An element is
+// written as its children and then its attributes. A text's types, a hook's and an attribute's are
+// copied like any other, where Yjs puts the type itself in the copy, or for an attribute throws.
 namespace y
 
 /// Puts a copy of `source`, a type of this document, before the value at `index`, and answers it.
@@ -33,6 +36,7 @@ pub fn Array.insert_copy_from(
     source: y.Shared,
 ) -> y.Shared fails { y.LengthExceeded, y.ValueError } {
     let shots = snapshot(from.store, source.index(), true)
+    renew_objects(mut tx.doc.store, mut shots)
     let left = left_of(mut tx.doc, a.index, index)?
     write_copy(mut tx.doc, a.index, left, shots)?
 }
@@ -52,6 +56,7 @@ pub fn Array.push_copy_from(
     source: y.Shared,
 ) -> y.Shared fails { y.ValueError } {
     let shots = snapshot(from.store, source.index(), true)
+    renew_objects(mut tx.doc.store, mut shots)
     let left = last_item(tx.doc.store, a.index)
     write_copy(mut tx.doc, a.index, left, shots)?
 }
@@ -71,7 +76,151 @@ pub fn Map.set_copy_from(
     source: y.Shared,
 ) -> y.Shared fails { y.ValueError } {
     let shots = snapshot(from.store, source.index(), true)
+    renew_objects(mut tx.doc.store, mut shots)
     write_entry_copy(mut tx.doc, m.index, key, shots)?
+}
+
+/// Puts a copy of `source`, a node of this document, before the child at `index`, and answers it.
+pub fn XmlFragment.insert_copy(
+    f: y.XmlFragment,
+    mut tx: y.Txn,
+    index: u64,
+    source: y.XmlNode,
+) -> y.XmlNode fails { y.LengthExceeded, y.ValueError } {
+    let shots = snapshot(tx.doc.store, index_of_shared(source.shared()), true)
+    let left = left_of(mut tx.doc, f.index, index)?
+    write_node_copy(mut tx.doc, f.index, left, shots)?
+}
+
+/// `insert_copy` of a node of another document.
+pub fn XmlFragment.insert_copy_from(
+    f: y.XmlFragment,
+    mut tx: y.Txn,
+    index: u64,
+    from: y.Doc,
+    source: y.XmlNode,
+) -> y.XmlNode fails { y.LengthExceeded, y.ValueError } {
+    let shots = snapshot(from.store, index_of_shared(source.shared()), true)
+    renew_objects(mut tx.doc.store, mut shots)
+    let left = left_of(mut tx.doc, f.index, index)?
+    write_node_copy(mut tx.doc, f.index, left, shots)?
+}
+
+/// Puts a copy of `source` after the last child, as `push_element` does.
+pub fn XmlFragment.push_copy(
+    f: y.XmlFragment,
+    mut tx: y.Txn,
+    source: y.XmlNode,
+) -> y.XmlNode fails { y.ValueError } {
+    let shots = snapshot(tx.doc.store, index_of_shared(source.shared()), true)
+    let left = last_child_item(mut tx.doc, f.index)
+    write_node_copy(mut tx.doc, f.index, left, shots)?
+}
+
+/// `push_copy` of a node of another document.
+pub fn XmlFragment.push_copy_from(
+    f: y.XmlFragment,
+    mut tx: y.Txn,
+    from: y.Doc,
+    source: y.XmlNode,
+) -> y.XmlNode fails { y.ValueError } {
+    let shots = snapshot(from.store, index_of_shared(source.shared()), true)
+    renew_objects(mut tx.doc.store, mut shots)
+    let left = last_child_item(mut tx.doc, f.index)
+    write_node_copy(mut tx.doc, f.index, left, shots)?
+}
+
+/// `XmlFragment.insert_copy` among this element's children.
+pub fn XmlElement.insert_copy(
+    e: y.XmlElement,
+    mut tx: y.Txn,
+    index: u64,
+    source: y.XmlNode,
+) -> y.XmlNode fails { y.LengthExceeded, y.ValueError } {
+    y.XmlFragment { index: e.index }.insert_copy(mut tx, index, source)?
+}
+
+/// `XmlFragment.insert_copy_from` among this element's children.
+pub fn XmlElement.insert_copy_from(
+    e: y.XmlElement,
+    mut tx: y.Txn,
+    index: u64,
+    from: y.Doc,
+    source: y.XmlNode,
+) -> y.XmlNode fails { y.LengthExceeded, y.ValueError } {
+    y.XmlFragment { index: e.index }.insert_copy_from(mut tx, index, from, source)?
+}
+
+/// `XmlFragment.push_copy` among this element's children.
+pub fn XmlElement.push_copy(
+    e: y.XmlElement,
+    mut tx: y.Txn,
+    source: y.XmlNode,
+) -> y.XmlNode fails { y.ValueError } {
+    y.XmlFragment { index: e.index }.push_copy(mut tx, source)?
+}
+
+/// `XmlFragment.push_copy_from` among this element's children.
+pub fn XmlElement.push_copy_from(
+    e: y.XmlElement,
+    mut tx: y.Txn,
+    from: y.Doc,
+    source: y.XmlNode,
+) -> y.XmlNode fails { y.ValueError } {
+    y.XmlFragment { index: e.index }.push_copy_from(mut tx, from, source)?
+}
+
+/// The item that ends the last visible child, which is what a push of XML writes after.
+priv fn last_child_item(mut doc: y.Doc, parent: u64) -> Option<std.SlotMap.Key<Item>> {
+    let len = visible_len(doc.store, parent)
+    let found = try left_of(mut doc, parent, len)
+    let .Ok(left) = move found else { assert false }
+    left
+}
+
+priv fn write_node_copy(
+    mut doc: y.Doc,
+    parent: u64,
+    left: Option<std.SlotMap.Key<Item>>,
+    shots: Vec<Snapshot>,
+) -> y.XmlNode fails { y.ValueError } {
+    match write_copy(mut doc, parent, left, shots)? {
+        .XmlFragment(f) => .Fragment(f),
+        .XmlElement(e) => .Element(e),
+        .XmlText(t) => .Text(t),
+        .XmlHook(h) => .Hook(h),
+        // What was read is a node's.
+        .Array(_) => assert false,
+        .Map(_) => assert false,
+        .Text(_) => assert false,
+    }
+}
+
+/// Gives the format values of another document numbers of this one, one for each it had.
+priv fn renew_objects(mut store: Store, mut shots: Vec<Snapshot>) {
+    let renewed: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    for i in 0..shots.len() {
+        for j in 0..shots[i].parts.len() {
+            for k in 0..shots[i].parts[j].attributes.slots.len() {
+                let .Some(slot) = shots[i].parts[j].attributes.slots[k] else { continue }
+                let old = slot.attr.object
+                if old == 0 {
+                    continue
+                }
+                let object = if renewed.get_cloned(old) is .Some(found) {
+                    found
+                } else {
+                    let next = store.next_object
+                    store.next_object += 1
+                    renewed.insert(old, next)
+                    next
+                }
+                let key = slot.key.clone()
+                let value = slot.attr.value.clone()
+                shots[i].parts[j].attributes.slots[k] = .Some(Slot { key, attr: Attr { value, object } })
+            }
+        }
+    }
 }
 
 priv fn Shared.index(shared: y.Shared) -> u64 {
@@ -79,6 +228,10 @@ priv fn Shared.index(shared: y.Shared) -> u64 {
         .Array(a) => a.index,
         .Map(m) => m.index,
         .Text(t) => t.index,
+        .XmlFragment(f) => f.index,
+        .XmlElement(e) => e.index,
+        .XmlText(t) => t.index,
+        .XmlHook(h) => h.index,
     }
 }
 
@@ -89,12 +242,14 @@ priv fn write_copy(
     shots: Vec<Snapshot>,
 ) -> y.Shared fails { y.ValueError } {
     let held = type_after(mut doc, parent, left, shots[0].kind)
+    doc.store.types[held].tag = shots[0].tag.clone()
     fill(mut doc, held, shots)?
     shared_at(doc.store, held)
 }
 
 priv fn write_entry_copy(mut doc: y.Doc, parent: u64, key: str, shots: Vec<Snapshot>) -> y.Shared fails { y.ValueError } {
     let held = set_type(mut doc, parent, key, shots[0].kind)
+    doc.store.types[held].tag = shots[0].tag.clone()
     fill(mut doc, held, shots)?
     shared_at(doc.store, held)
 }
@@ -110,16 +265,31 @@ struct Filling {
     next: u64
 }
 
+struct Suspended {
+    pos: Pos
+    negated: Attrs
+}
+
 /// Writes the snapshots into the new, empty type `held`, each type in full as soon as the item that
 /// holds it is in, which is the order Yjs's `_integrate` gives.
 priv fn fill(mut doc: y.Doc, held: u64, shots: Vec<Snapshot>) fails { y.ValueError } {
     let open: Vec<Filling> = [Filling { index: held, shot: 0, next: 0 }]
+    // The texts waiting for a type in them to be filled, the innermost last.
+    let suspended: Vec<Suspended> = []
     loop () {
         let .Some(at) = pop_last(mut open) else { break }
         let kind = shots[at.shot].kind
         let count = shots[at.shot].parts.len()
         // An array's plain values, gathered to share structs.
         let run: Vec<y.Value> = []
+        // Where a text is written. It was left at a type to fill, if the part before is one.
+        let pos = start_of(doc.store, at.index)
+        if kind.is_text() && at.next > 0 && shots[at.shot].parts[at.next - 1].key.is_none() {
+            let .Some(left_open) = pop_last(mut suspended) else { assert false }
+            pos = left_open.pos
+            let negated = left_open.negated
+            close_formats(mut doc, at.index, mut pos, mut negated)
+        }
         loop (next: u64 = at.next) {
             if next == count {
                 append_values(mut doc, at.index, std.mem.replace(mut run, []))?
@@ -128,28 +298,42 @@ priv fn fill(mut doc: y.Doc, held: u64, shots: Vec<Snapshot>) fails { y.ValueErr
             let part = shots[at.shot].parts[next]
             match part.held {
                 .Value(value) => {
-                    if kind == .Map {
-                        let .Some(name) = part.key else { assert false }
+                    if part.key is .Some(name) {
+                        append_values(mut doc, at.index, std.mem.replace(mut run, []))?
                         set_value(mut doc, at.index, name, value.clone())?
-                    } else if kind == .Text {
+                    } else if kind.is_text() {
                         let .Str(s) = value else { assert false }
-                        let left = last_item(doc.store, at.index)
-                        let _written = append(mut doc, at.index, left, .String(utf16_of(s)))
+                        let _held = insert_formatted(
+                            mut doc, at.index, mut pos, .String(utf16_of(s)), copy_attrs(part.attributes))
                     } else {
                         run.push(value.clone())
                     }
                     continue(next + 1)
                 }
+                .Embed(value) => {
+                    // Only a peer can have written an empty string here, and Yjs skips it.
+                    if value != y.Value.Str("") {
+                        let _held = insert_formatted(
+                            mut doc, at.index, mut pos, embedded(value), copy_attrs(part.attributes))
+                    }
+                    continue(next + 1)
+                }
                 .Type(inner) => {
                     let child: u64 = 0
-                    if kind == .Map {
-                        let .Some(name) = part.key else { assert false }
+                    if part.key is .Some(name) {
+                        append_values(mut doc, at.index, std.mem.replace(mut run, []))?
                         child = set_type(mut doc, at.index, name, shots[inner].kind)
+                    } else if kind.is_text() {
+                        let negated = new_attrs()
+                        child = open_insert(
+                            mut doc, at.index, mut pos, .Type(shots[inner].kind), copy_attrs(part.attributes), mut negated)
+                        suspended.push(Suspended { pos: move pos, negated: move negated })
                     } else {
                         append_values(mut doc, at.index, std.mem.replace(mut run, []))?
                         let left = last_item(doc.store, at.index)
                         child = type_after(mut doc, at.index, left, shots[inner].kind)
                     }
+                    doc.store.types[child].tag = shots[inner].tag.clone()
                     // Back here when the child is full.
                     open.push(Filling { index: at.index, shot: at.shot, next: next + 1 })
                     open.push(Filling { index: child, shot: inner, next: 0 })
@@ -164,18 +348,4 @@ priv fn fill(mut doc: y.Doc, held: u64, shots: Vec<Snapshot>) fails { y.ValueErr
 priv fn append_values(mut doc: y.Doc, parent: u64, move values: Vec<y.Value>) fails { y.ValueError } {
     let left = last_item(doc.store, parent)
     insert_after(mut doc, parent, left, move values)?
-}
-
-/// Puts an item of `content` after `left`, or first.
-priv fn append(
-    mut doc: y.Doc,
-    parent: u64,
-    left: Option<std.SlotMap.Key<Item>>,
-    move content: Content,
-) -> Option<std.SlotMap.Key<Item>> {
-    let right = match left {
-        .Some(key) => item(doc.store, key).right,
-        .None => doc.store.types[parent].start,
-    }
-    place_item(mut doc, parent, left, right, move content)
 }

@@ -10,12 +10,18 @@ const BINARY_REF: u8 = 3
 const STRING_REF: u8 = 4
 const TYPE_REF: u8 = 7
 const ANY_REF: u8 = 8
+const EMBED_REF: u8 = 5
+const FORMAT_REF: u8 = 6
 // A struct with no content at all: Yjs's `GC`.
 const GC_REF: u8 = 0
 // The type a `TYPE_REF` holds.
 const ARRAY_TYPE: u64 = 0
 const MAP_TYPE: u64 = 1
 const TEXT_TYPE: u64 = 2
+const XML_ELEMENT_TYPE: u64 = 3
+const XML_FRAGMENT_TYPE: u64 = 4
+const XML_HOOK_TYPE: u64 = 5
+const XML_TEXT_TYPE: u64 = 6
 // The rest of the info byte.
 const HAS_ORIGIN: u8 = 0x80
 const HAS_RIGHT_ORIGIN: u8 = 0x40
@@ -56,6 +62,20 @@ priv fn UpdateEncoder.write_any(mut e: UpdateEncoder, value: y.Value) {
                 e.write_any(field.value)
             }
         }
+    }
+}
+
+/// A format's value or an embed: JSON in v1 and `writeAny` in v2. JSON has no text for undefined or
+/// a bigint, which only a peer's v2 update can hold and where Yjs throws: v1 writes null.
+priv fn UpdateEncoder.write_json(mut e: UpdateEncoder, value: y.Value) {
+    if e.v2 {
+        e.write_any(value)
+        return
+    }
+    let written: Result<Option<str>, y.JsonError> = try value.to_json()
+    match written {
+        .Ok(.Some(text)) => e.rest.write_var_string(text),
+        _ => e.rest.write_var_string("null"),
     }
 }
 
@@ -102,7 +122,8 @@ priv fn write_item(mut e: UpdateEncoder, store: Store, key: std.SlotMap.Key<Item
         .Type(index) => .Some(store.types[index].kind),
         _ => .None,
     }
-    write_content(mut e, it.content, holds, it.len, offset)
+    let tag: str = if it.content is .Type(index) { store.types[index].tag.clone() } else { "" }
+    write_content(mut e, it.content, holds, tag, it.len, offset)
 }
 
 /// Writes a struct as an update held it.
@@ -131,7 +152,7 @@ priv fn write_ref(mut e: UpdateEncoder, ref: StructRef) {
             e.write_string(sub)
         }
     }
-    write_content(mut e, ref.content, ref.holds, ref.len, 0)
+    write_content(mut e, ref.content, ref.holds, ref.tag, ref.len, 0)
 }
 
 /// The info byte and the two origins.
@@ -148,6 +169,8 @@ priv fn write_head(
         .String(_) => STRING_REF,
         .Deleted => DELETED_REF,
         .Type(_) => TYPE_REF,
+        .Format { key: _, value: _, object: _ } => FORMAT_REF,
+        .Embed(_) => EMBED_REF,
         .Gc => assert false,
     }
     let info = kind
@@ -163,8 +186,16 @@ priv fn write_head(
     }
 }
 
-/// The content of a struct of `len` units, from unit `offset` on. `holds` is the kind of a `.Type`.
-priv fn write_content(mut e: UpdateEncoder, content: Content, holds: Option<TypeKind>, len: u64, offset: u64) {
+/// The content of a struct of `len` units, from unit `offset` on. `holds` and `tag` are the kind and
+/// the node or hook name of a `.Type`.
+priv fn write_content(
+    mut e: UpdateEncoder,
+    content: Content,
+    holds: Option<TypeKind>,
+    tag: str,
+    len: u64,
+    offset: u64,
+) {
     match content {
         .Any(values) => {
             e.write_len(values.len() - offset)
@@ -177,9 +208,14 @@ priv fn write_content(mut e: UpdateEncoder, content: Content, holds: Option<Type
         // An offset inside a surrogate pair writes U+FFFD and leaves the document as it is.
         .String(units) => e.write_units(units.view_of()[offset..units.len()]),
         .Deleted => e.write_len(len - offset),
+        .Format { key, value, object: _ } => {
+            e.write_key(key)
+            e.write_json(value)
+        }
+        .Embed(value) => e.write_json(value),
         .Type(_) => {
             let .Some(kind) = holds else { assert false }
-            e.write_type(kind)
+            e.write_type(kind, tag)
         }
         .Gc => assert false,
     }

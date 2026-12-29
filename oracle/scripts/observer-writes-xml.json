@@ -1,0 +1,49 @@
+[
+  {
+    "op": "newDoc",
+    "clientID": 1
+  },
+  {
+    "op": "observe",
+    "doc": 0,
+    "within": []
+  },
+  {
+    "op": "react",
+    "doc": 0,
+    "reactions": [
+      {
+        "on": "changed",
+        "fragment": "f"
+      },
+      {
+        "on": "changed",
+        "element": "e"
+      },
+      {
+        "on": "afterAllTransactions",
+        "fragment": "g"
+      }
+    ]
+  },
+  {
+    "op": "transact",
+    "doc": 0,
+    "ops": [
+      {
+        "op": "set",
+        "map": "m",
+        "key": "a",
+        "value": 1
+      }
+    ]
+  },
+  {
+    "op": "events",
+    "doc": 0
+  },
+  {
+    "op": "updateV1",
+    "doc": 0
+  }
+]

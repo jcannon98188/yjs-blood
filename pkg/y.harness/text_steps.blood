@@ -1,14 +1,59 @@
 // The steps that write and read texts. Their opcodes start at 32.
 //
 // operation = INSERT text:string, index:u64, string:string | DELETE text:string, index:u64, length:u64
+//           | FORMAT text:string, index:u64, length:u64, attributes:value
+//           | INSERT_WITH text:string, index:u64, string:string, attributes:value
+//           | EMBED text:string, index:u64, embed:value, attributes:value
+//           | APPLY_DELTA text:string, drop_final_newline:u8, count:u32, delta*
+//           | SET_ATTRIBUTE text:string, name:string, value | REMOVE_ATTRIBUTE text:string, name:string
+//           | INSERT_INTO text:string, index:u64, kind:u8, attributes:value
+// delta = 0 string:string, attributes:value | 1 embed:value, attributes:value
+//       | 2 length:u64, attributes:value (a retain) | 3 length:u64 (a delete)
 namespace y.harness
 
 const TEXT_INSERT: u8 = 32
 const TEXT_DELETE: u8 = 33
+const TEXT_FORMAT: u8 = 34
+const TEXT_INSERT_WITH: u8 = 35
+const TEXT_EMBED: u8 = 36
+const TEXT_APPLY_DELTA: u8 = 37
+const TEXT_SET_ATTRIBUTE: u8 = 38
+const TEXT_REMOVE_ATTRIBUTE: u8 = 39
+const TEXT_INSERT_INTO: u8 = 40
 
 enum TextOperation {
     Insert { text: str, index: u64, string: str }
     Delete { text: str, index: u64, length: u64 }
+    Format { text: str, index: u64, length: u64, attributes: y.Object }
+    InsertWith { text: str, index: u64, string: str, attributes: y.Object }
+    Embed { text: str, index: u64, embed: y.Value, attributes: y.Object }
+    ApplyDelta { text: str, drop_final_newline: bool, delta: Vec<y.Delta> }
+    SetAttribute { text: str, name: str, value: y.Value }
+    RemoveAttribute { text: str, name: str }
+    InsertInto { text: str, index: u64, kind: u8, attributes: y.Object }
+}
+
+priv fn read_attributes(mut r: std.bytes.Reader) -> y.Object fails { BadRequest } {
+    let .Object(attributes) = plain(read_value(mut r)?) else { fail BadRequest {} }
+    attributes
+}
+
+priv fn read_delta(mut r: std.bytes.Reader) -> y.Delta fails { BadRequest } {
+    let tag = read_u8(mut r)?
+    if tag == 0 {
+        let string = read_str(mut r)?
+        .Insert(.Str(string), read_attributes(mut r)?)
+    } else if tag == 1 {
+        let embed = plain(read_value(mut r)?)
+        .Insert(.Embed(embed), read_attributes(mut r)?)
+    } else if tag == 2 {
+        let length = read_u64(mut r)?
+        .Retain(length, read_attributes(mut r)?)
+    } else if tag == 3 {
+        .Delete(read_u64(mut r)?)
+    } else {
+        fail BadRequest {}
+    }
 }
 
 priv fn read_text_operation(mut r: std.bytes.Reader, op: u8) -> TextOperation fails { BadRequest } {
@@ -22,6 +67,45 @@ priv fn read_text_operation(mut r: std.bytes.Reader, op: u8) -> TextOperation fa
         let index = read_u64(mut r)?
         let length = read_u64(mut r)?
         .Delete { text, index, length }
+    } else if op == TEXT_FORMAT {
+        let text = read_str(mut r)?
+        let index = read_u64(mut r)?
+        let length = read_u64(mut r)?
+        .Format { text, index, length, attributes: read_attributes(mut r)? }
+    } else if op == TEXT_INSERT_WITH {
+        let text = read_str(mut r)?
+        let index = read_u64(mut r)?
+        let string = read_str(mut r)?
+        .InsertWith { text, index, string, attributes: read_attributes(mut r)? }
+    } else if op == TEXT_EMBED {
+        let text = read_str(mut r)?
+        let index = read_u64(mut r)?
+        let embed = plain(read_value(mut r)?)
+        .Embed { text, index, embed, attributes: read_attributes(mut r)? }
+    } else if op == TEXT_APPLY_DELTA {
+        let text = read_str(mut r)?
+        let drop_final_newline = read_u8(mut r)? != 0
+        let count = read_u32(mut r)?
+        let delta: Vec<y.Delta> = []
+        for _ in 0..count {
+            delta.push(read_delta(mut r)?)
+        }
+        .ApplyDelta { text, drop_final_newline, delta }
+    } else if op == TEXT_SET_ATTRIBUTE {
+        let text = read_str(mut r)?
+        let name = read_str(mut r)?
+        .SetAttribute { text, name, value: plain(read_value(mut r)?) }
+    } else if op == TEXT_REMOVE_ATTRIBUTE {
+        let text = read_str(mut r)?
+        .RemoveAttribute { text, name: read_str(mut r)? }
+    } else if op == TEXT_INSERT_INTO {
+        let text = read_str(mut r)?
+        let index = read_u64(mut r)?
+        let kind = read_u8(mut r)?
+        if kind > 2 {
+            fail BadRequest {}
+        }
+        .InsertInto { text, index, kind, attributes: read_attributes(mut r)? }
     } else {
         fail BadRequest {}
     }
@@ -41,11 +125,109 @@ priv fn apply_text(mut tx: y.Txn, operation: TextOperation, target: Option<y.Sha
                 y.LengthExceeded {} => fail ScriptFailed {}
             }
         }
+        .Format { text, index, length, attributes } => {
+            let handle = text_in(mut tx, text, target)?
+            handle.format(mut tx, index, length, attributes) catch {
+                _ => fail ScriptFailed {}
+            }
+        }
+        .InsertWith { text, index, string, attributes } => {
+            let handle = text_in(mut tx, text, target)?
+            handle.insert_with(mut tx, index, string, attributes) catch {
+                _ => fail ScriptFailed {}
+            }
+        }
+        .Embed { text, index, embed, attributes } => {
+            let handle = text_in(mut tx, text, target)?
+            handle.insert_embed(mut tx, index, embed, attributes) catch {
+                _ => fail ScriptFailed {}
+            }
+        }
+        .ApplyDelta { text, drop_final_newline, delta } => {
+            let handle = text_in(mut tx, text, target)?
+            if drop_final_newline {
+                handle.apply_delta_drop_final_newline(mut tx, delta) catch {
+                    _ => fail ScriptFailed {}
+                }
+            } else {
+                handle.apply_delta(mut tx, delta) catch {
+                    _ => fail ScriptFailed {}
+                }
+            }
+        }
+        .SetAttribute { text, name, value } => {
+            let handle = text_in(mut tx, text, target)?
+            if (try handle.set_attribute(mut tx, name, value.clone())).is_err() {
+                fail ScriptFailed {}
+            }
+        }
+        .RemoveAttribute { text, name } => {
+            let handle = text_in(mut tx, text, target)?
+            handle.remove_attribute(mut tx, name)
+        }
+        .InsertInto { text, index, kind, attributes } => {
+            let handle = text_in(mut tx, text, target)?
+            if kind == 0 {
+                let _made = handle.insert_array(mut tx, index, attributes) catch {
+                    _ => fail ScriptFailed {}
+                }
+            } else if kind == 1 {
+                let _made = handle.insert_map(mut tx, index, attributes) catch {
+                    _ => fail ScriptFailed {}
+                }
+            } else {
+                let _made = handle.insert_text(mut tx, index, attributes) catch {
+                    _ => fail ScriptFailed {}
+                }
+            }
+        }
+    }
+}
+
+/// The delta as [tag, content, attributes] for each insert.
+priv fn text_to_delta_step(mut r: std.bytes.Reader, mut doc: y.Doc, mut response: std.bytes.Bytes) fails { BadRequest } {
+    let name = read_str(mut r)?
+    match try doc.text(name) {
+        .Ok(text) => {
+            let steps: Vec<Wire> = []
+            for step in text.to_delta(doc) {
+                let .Insert(content, attributes) = step else { assert false }
+                let attrs = value_wire(.Object(attributes.clone()))
+                steps.push(match content {
+                    .Str(s) => .Array([.Number(0.0f64.to_bits()), string_wire(s), attrs]),
+                    .Embed(value) => .Array([.Number(0.0f64.to_bits()), value_wire(value), attrs]),
+                    .Shared(shared) => {
+                        let kind = kind_of(shared).to_f64()
+                        .Array([.Number(1.0f64.to_bits()), .Number(kind.to_bits()), attrs])
+                    }
+                })
+            }
+            push_value_result(mut response, .Array(steps))
+        }
+        .Err(_) => response.push_byte(ERROR),
+    }
+}
+
+/// The attributes as an array of [name, value] pairs, which keeps their order.
+priv fn text_attributes_step(mut r: std.bytes.Reader, mut doc: y.Doc, mut response: std.bytes.Bytes) fails { BadRequest } {
+    let name = read_str(mut r)?
+    match try doc.text(name) {
+        .Ok(text) => {
+            let pairs: Vec<Wire> = []
+            for entry in text.attributes(doc) {
+                pairs.push(.Array([string_wire(entry.key), value_wire(entry.value)]))
+            }
+            push_value_result(mut response, .Array(pairs))
+        }
+        .Err(_) => response.push_byte(ERROR),
     }
 }
 
 priv fn text_in(mut tx: y.Txn, name: str, target: Option<y.Shared>) -> y.Text fails { ScriptFailed } {
     if target is .Some(shared) {
+        if shared is .XmlText(t) {
+            return t.as_text()
+        }
         let .Text(text) = shared else { fail ScriptFailed {} }
         return text
     }
