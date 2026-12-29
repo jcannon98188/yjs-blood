@@ -1,11 +1,12 @@
 ---
 kind: ticket
 title: Sync protocol
-status: open
+status: claimed
+claimed_by: impl-52
 blocked_by: [34]
 tags: [ready-for-agent, enhancement]
 created: 2026-12-29
-updated: 2026-12-29
+updated: 2026-12-29T10:26:51Z
 ---
 
 ## Question
