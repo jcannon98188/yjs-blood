@@ -1,0 +1,264 @@
+// The position tree: an AVL tree over each sequence, in list order, that replaces Yjs's search
+// markers. Its links are stored in the items, a node's weight is its visible length, and tombstones
+// stay in it at weight zero. It changes no bytes. Every walk is a loop: peers decide the size.
+namespace y
+
+/// An item's place in the position tree of its sequence.
+@derive(Copy)
+struct Node {
+    parent: Option<std.SlotMap.Key<Item>>
+    left: Option<std.SlotMap.Key<Item>>
+    right: Option<std.SlotMap.Key<Item>>
+    height: u64
+    /// The visible length of this item and everything below it.
+    sum: u64
+}
+
+priv fn loose_node() -> Node {
+    Node { parent: .None, left: .None, right: .None, height: 1, sum: 0 }
+}
+
+priv fn weight(item: Item) -> u64 {
+    if item.deleted { 0 } else { item.len }
+}
+
+priv fn node(store: Store, key: std.SlotMap.Key<Item>) -> Node {
+    item(store, key).node
+}
+
+priv fn height_of(store: Store, key: Option<std.SlotMap.Key<Item>>) -> u64 {
+    match key {
+        .Some(k) => node(store, k).height,
+        .None => 0,
+    }
+}
+
+priv fn sum_of(store: Store, key: Option<std.SlotMap.Key<Item>>) -> u64 {
+    match key {
+        .Some(k) => node(store, k).sum,
+        .None => 0,
+    }
+}
+
+priv fn set_node(mut store: Store, key: std.SlotMap.Key<Item>, node: Node) {
+    let at = slot(store, key)
+    let items = store.items.values_mut()
+    items[at].node = node
+}
+
+/// The visible length of a sequence.
+priv fn visible_len(store: Store, parent: u64) -> u64 {
+    sum_of(store, store.types[parent].root)
+}
+
+/// The item that holds visible unit `index`, which the sequence must have, and the unit's offset
+/// in it.
+priv fn find_position(store: Store, parent: u64, index: u64) -> (std.SlotMap.Key<Item>, u64) {
+    assert index < visible_len(store, parent)
+    let .Some(root) = store.types[parent].root else { assert false }
+    loop (key: std.SlotMap.Key<Item> = root, rest: u64 = index) {
+        let it = item(store, key)
+        let before = sum_of(store, it.node.left)
+        if rest < before {
+            let .Some(left) = it.node.left else { assert false }
+            continue(left, rest)
+        } else if rest - before < weight(it) {
+            return (key, rest - before)
+        } else {
+            let .Some(right) = it.node.right else { assert false }
+            continue(right, rest - before - weight(it))
+        }
+    }
+}
+
+/// The last item of a sequence, deleted or not.
+priv fn last_item(store: Store, parent: u64) -> Option<std.SlotMap.Key<Item>> {
+    let .Some(root) = store.types[parent].root else { return .None }
+    loop (key: std.SlotMap.Key<Item> = root) {
+        match node(store, key).right {
+            .Some(next) => continue(next),
+            .None => return .Some(key),
+        }
+    }
+}
+
+/// Puts a new item straight after `after` in its sequence, or first.
+priv fn tree_insert(mut store: Store, key: std.SlotMap.Key<Item>, after: Option<std.SlotMap.Key<Item>>) {
+    let parent = item(store, key).parent
+    let .Some(root) = store.types[parent].root else {
+        store.types[parent].root = .Some(key)
+        refresh_up(mut store, .Some(key))
+        return
+    }
+    // The free link that comes right after `after` in order: its right one, or the left one of the
+    // item that follows it.
+    let under: std.SlotMap.Key<Item> = root
+    let on_left = true
+    match after {
+        .Some(a) => match node(store, a).right {
+            .Some(r) => under = leftmost(store, r),
+            .None => {
+                under = a
+                on_left = false
+            }
+        },
+        .None => under = leftmost(store, root),
+    }
+    let below = node(store, under)
+    if on_left {
+        below.left = .Some(key)
+    } else {
+        below.right = .Some(key)
+    }
+    set_node(mut store, under, below)
+    let own = node(store, key)
+    own.parent = .Some(under)
+    set_node(mut store, key, own)
+    refresh_up(mut store, .Some(key))
+}
+
+priv fn leftmost(store: Store, from: std.SlotMap.Key<Item>) -> std.SlotMap.Key<Item> {
+    loop (key: std.SlotMap.Key<Item> = from) {
+        match node(store, key).left {
+            .Some(next) => continue(next),
+            .None => return key,
+        }
+    }
+}
+
+/// Takes an item out of its sequence's tree, before it leaves the store.
+priv fn tree_remove(mut store: Store, key: std.SlotMap.Key<Item>) {
+    let gone = node(store, key)
+    let parent = item(store, key).parent
+    if gone.left.is_some() && gone.right.is_some() {
+        // The item that follows takes its place.
+        let .Some(right) = gone.right else { assert false }
+        let next = leftmost(store, right)
+        let taken = node(store, next)
+        let lowest = taken.parent
+        replace_child(mut store, parent, taken.parent, next, taken.right)
+        let place = node(store, key)
+        set_node(mut store, next, place)
+        replace_child(mut store, parent, place.parent, key, .Some(next))
+        adopt(mut store, place.left, next)
+        adopt(mut store, place.right, next)
+        refresh_up(mut store, if lowest == Option.Some(key) { .Some(next) } else { lowest })
+    } else {
+        let child = if gone.left.is_some() { gone.left } else { gone.right }
+        replace_child(mut store, parent, gone.parent, key, child)
+        refresh_up(mut store, gone.parent)
+    }
+}
+
+/// Makes `new` hang where `old` did: under `above`, or at the root of the sequence.
+priv fn replace_child(
+    mut store: Store,
+    sequence: u64,
+    above: Option<std.SlotMap.Key<Item>>,
+    old: std.SlotMap.Key<Item>,
+    new: Option<std.SlotMap.Key<Item>>,
+) {
+    match above {
+        .Some(p) => {
+            let n = node(store, p)
+            if n.left == Option.Some(old) {
+                n.left = new
+            } else {
+                assert n.right == Option.Some(old)
+                n.right = new
+            }
+            set_node(mut store, p, n)
+        }
+        .None => store.types[sequence].root = new,
+    }
+    if new is .Some(k) {
+        let n = node(store, k)
+        n.parent = above
+        set_node(mut store, k, n)
+    }
+}
+
+priv fn adopt(mut store: Store, child: Option<std.SlotMap.Key<Item>>, parent: std.SlotMap.Key<Item>) {
+    if child is .Some(c) {
+        let n = node(store, c)
+        n.parent = .Some(parent)
+        set_node(mut store, c, n)
+    }
+}
+
+/// Recomputes heights and sums from `from` to the root, rotating where the balance is lost. Called
+/// for every change of an item's weight.
+priv fn refresh_up(mut store: Store, from: Option<std.SlotMap.Key<Item>>) {
+    loop (at: Option<std.SlotMap.Key<Item>> = from) {
+        let .Some(key) = at else { return }
+        refresh(mut store, key)
+        let top = rebalance(mut store, key)
+        continue(node(store, top).parent)
+    }
+}
+
+priv fn refresh(mut store: Store, key: std.SlotMap.Key<Item>) {
+    let it = item(store, key)
+    let n = it.node
+    n.height = 1 + std.num.max(height_of(store, n.left), height_of(store, n.right))
+    n.sum = weight(it) + sum_of(store, n.left) + sum_of(store, n.right)
+    set_node(mut store, key, n)
+}
+
+/// Rotates at `key` if one side is two levels deeper, and answers the top of that subtree.
+priv fn rebalance(mut store: Store, key: std.SlotMap.Key<Item>) -> std.SlotMap.Key<Item> {
+    let n = node(store, key)
+    let left = height_of(store, n.left)
+    let right = height_of(store, n.right)
+    if left > right + 1 {
+        let .Some(child) = n.left else { assert false }
+        let c = node(store, child)
+        if height_of(store, c.right) > height_of(store, c.left) {
+            let .Some(inner) = c.right else { assert false }
+            rotate_up(mut store, inner)
+        }
+        let .Some(up) = node(store, key).left else { assert false }
+        rotate_up(mut store, up)
+        up
+    } else if right > left + 1 {
+        let .Some(child) = n.right else { assert false }
+        let c = node(store, child)
+        if height_of(store, c.left) > height_of(store, c.right) {
+            let .Some(inner) = c.left else { assert false }
+            rotate_up(mut store, inner)
+        }
+        let .Some(up) = node(store, key).right else { assert false }
+        rotate_up(mut store, up)
+        up
+    } else {
+        key
+    }
+}
+
+/// Lifts `key` over its parent, keeping the order.
+priv fn rotate_up(mut store: Store, key: std.SlotMap.Key<Item>) {
+    let n = node(store, key)
+    let .Some(under) = n.parent else { assert false }
+    let p = node(store, under)
+    let sequence = item(store, under).parent
+    replace_child(mut store, sequence, p.parent, under, .Some(key))
+    let above = node(store, key).parent
+    let down = node(store, under)
+    let moved: Option<std.SlotMap.Key<Item>> = .None
+    if down.left == Option.Some(key) {
+        moved = n.right
+        down.left = moved
+        n.right = .Some(under)
+    } else {
+        moved = n.left
+        down.right = moved
+        n.left = .Some(under)
+    }
+    down.parent = .Some(key)
+    n.parent = above
+    set_node(mut store, under, down)
+    set_node(mut store, key, n)
+    adopt(mut store, moved, under)
+    refresh(mut store, under)
+    refresh(mut store, key)
+}

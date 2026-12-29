@@ -1,0 +1,131 @@
+// The steps that write and read arrays. Their opcodes start at 16.
+//
+// operation = INSERT array:string, index:u64, values | PUSH array:string, values
+//           | UNSHIFT array:string, values | DELETE array:string, index:u64, length:u64
+// values    = count:u32, value*
+namespace y.harness
+
+const ARRAY_INSERT: u8 = 16
+const ARRAY_PUSH: u8 = 17
+const ARRAY_UNSHIFT: u8 = 18
+const ARRAY_DELETE: u8 = 19
+
+enum ArrayOperation {
+    Insert { array: str, index: u64, values: Vec<y.Value> }
+    Push { array: str, values: Vec<y.Value> }
+    Unshift { array: str, values: Vec<y.Value> }
+    Delete { array: str, index: u64, length: u64 }
+}
+
+priv fn read_array_operation(mut r: std.bytes.Reader, op: u8) -> ArrayOperation fails { BadRequest } {
+    if op == ARRAY_INSERT {
+        let array = read_str(mut r)?
+        let index = read_u64(mut r)?
+        let values = read_values(mut r)?
+        .Insert { array, index, values }
+    } else if op == ARRAY_PUSH {
+        let array = read_str(mut r)?
+        let values = read_values(mut r)?
+        .Push { array, values }
+    } else if op == ARRAY_UNSHIFT {
+        let array = read_str(mut r)?
+        let values = read_values(mut r)?
+        .Unshift { array, values }
+    } else if op == ARRAY_DELETE {
+        let array = read_str(mut r)?
+        let index = read_u64(mut r)?
+        let length = read_u64(mut r)?
+        .Delete { array, index, length }
+    } else {
+        fail BadRequest {}
+    }
+}
+
+priv fn read_values(mut r: std.bytes.Reader) -> Vec<y.Value> fails { BadRequest } {
+    let count = read_u32(mut r)?
+    let values: Vec<y.Value> = []
+    for _ in 0..count {
+        values.push(read_plain(mut r)?)
+    }
+    values
+}
+
+priv fn apply_array(mut tx: y.Txn, operation: ArrayOperation) fails { ScriptFailed } {
+    match operation {
+        .Insert { array, index, values } => {
+            let handle = array_in(mut tx, array)?
+            handle.insert(mut tx, index, values.clone()) catch {
+                y.LengthExceeded {} => fail ScriptFailed {}
+            }
+        }
+        .Push { array, values } => {
+            let handle = array_in(mut tx, array)?
+            handle.push(mut tx, values.clone())
+        }
+        .Unshift { array, values } => {
+            let handle = array_in(mut tx, array)?
+            handle.unshift(mut tx, values.clone())
+        }
+        .Delete { array, index, length } => {
+            let handle = array_in(mut tx, array)?
+            handle.delete(mut tx, index, length) catch {
+                y.LengthExceeded {} => fail ScriptFailed {}
+            }
+        }
+    }
+}
+
+priv fn array_in(mut tx: y.Txn, name: str) -> y.Array fails { ScriptFailed } {
+    tx.array(name) catch {
+        y.TypeMismatch {} => fail ScriptFailed {}
+    }
+}
+
+// The reads. Each answers an error where the name is another kind of type.
+
+priv fn array_get_step(mut r: std.bytes.Reader, mut doc: y.Doc, mut response: std.bytes.Bytes) fails { BadRequest } {
+    let name = read_str(mut r)?
+    let index = read_u64(mut r)?
+    match try doc.array(name) {
+        .Ok(array) => push_value_result(mut response, match array.get(doc, index) {
+            .Some(value) => value_wire(value),
+            .None => .Undefined,
+        }),
+        .Err(_) => response.push_byte(ERROR),
+    }
+}
+
+priv fn array_len_step(mut r: std.bytes.Reader, mut doc: y.Doc, mut response: std.bytes.Bytes) fails { BadRequest } {
+    let name = read_str(mut r)?
+    match try doc.array(name) {
+        .Ok(array) => push_value_result(mut response, .Number(array.len(doc).to_f64().to_bits())),
+        .Err(_) => response.push_byte(ERROR),
+    }
+}
+
+/// The bounds travel as the bits of an i64.
+priv fn array_slice_step(mut r: std.bytes.Reader, mut doc: y.Doc, mut response: std.bytes.Bytes) fails { BadRequest } {
+    let name = read_str(mut r)?
+    let start = read_i64(mut r)?
+    let end = read_i64(mut r)?
+    match try doc.array(name) {
+        .Ok(array) => push_value_result(mut response, values_wire(array.slice(doc, start, end))),
+        .Err(_) => response.push_byte(ERROR),
+    }
+}
+
+priv fn array_to_vec_step(mut r: std.bytes.Reader, mut doc: y.Doc, mut response: std.bytes.Bytes) fails { BadRequest } {
+    let name = read_str(mut r)?
+    match try doc.array(name) {
+        .Ok(array) => push_value_result(mut response, values_wire(array.to_vec(doc))),
+        .Err(_) => response.push_byte(ERROR),
+    }
+}
+
+priv fn values_wire(values: Vec<y.Value>) -> Wire {
+    let items: Vec<Wire> = []
+    for value in values {
+        items.push(value_wire(value))
+    }
+    .Array(items)
+}

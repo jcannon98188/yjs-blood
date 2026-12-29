@@ -14,9 +14,13 @@ const OP = {
   mapHas: 8,
   mapSize: 9,
   mapEntries: 10,
+  arrayGet: 16,
+  arrayLen: 17,
+  arraySlice: 18,
+  arrayToVec: 19,
 } as const
-const OPERATION = { set: 1, delete: 2, transact: 3, fail: 4 } as const
-const KIND = { nothing: 0, bytes: 1, value: 2 } as const
+const OPERATION = { set: 1, delete: 2, transact: 3, fail: 4, insert: 16, push: 17, unshift: 18, remove: 19 } as const
+const KIND = { nothing: 0, bytes: 1, value: 2, error: 3 } as const
 const TAG = {
   undefined: 0,
   null: 1,
@@ -91,6 +95,14 @@ class Writer {
       }
     }
   }
+  values(values: Value[]) {
+    this.u32(values.length)
+    for (const value of values) this.value(value)
+  }
+  /** A position. One still open belongs to an operation after a failure, which neither side reaches. */
+  position(n = 0) {
+    this.u64(BigInt(n))
+  }
   operations(operations: Operation[]) {
     this.u32(operations.length)
     for (const operation of operations) {
@@ -109,6 +121,21 @@ class Writer {
           this.operations(operation.ops)
           break
         case 'fail':
+          break
+        case 'insert':
+          this.string(operation.array)
+          this.position(operation.index)
+          this.values(operation.values)
+          break
+        case 'push':
+        case 'unshift':
+          this.string(operation.array)
+          this.values(operation.values)
+          break
+        case 'remove':
+          this.string(operation.array)
+          this.position(operation.index)
+          this.position(operation.length)
           break
       }
     }
@@ -143,6 +170,22 @@ class Writer {
       case 'mapEntries':
         this.u32(step.doc)
         this.string(step.map)
+        break
+      case 'arrayGet':
+        this.u32(step.doc)
+        this.string(step.array)
+        this.u64(BigInt(step.index))
+        break
+      case 'arrayLen':
+      case 'arrayToVec':
+        this.u32(step.doc)
+        this.string(step.array)
+        break
+      case 'arraySlice':
+        this.u32(step.doc)
+        this.string(step.array)
+        this.u64(BigInt.asUintN(64, BigInt(step.start)))
+        this.u64(BigInt.asUintN(64, BigInt(step.end)))
         break
     }
   }
@@ -218,6 +261,8 @@ class Reader {
         return { kind: 'bytes', bytes: this.bytes() }
       case KIND.value:
         return { kind: 'value', value: this.value() }
+      case KIND.error:
+        return { kind: 'error' }
       default:
         throw new Error(`unknown result kind ${kind}`)
     }

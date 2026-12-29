@@ -3,7 +3,7 @@ namespace y
 // Expected bytes come from Yjs 13.6.33 with `doc.clientID = 7`, on the map `doc.getMap('m')`.
 test "setting a map key reports one update with Yjs's bytes" {
     let doc = Doc.new(7, 0)
-    let m = doc.map("m")
+    let m = doc.map("m")?
     let updates: Vec<Vec<u8>> = []
     doc.transact(.{}, { mut tx => m.set(mut tx, "k", .Str("v")) }, { mut d, event =>
         if event == .Update { updates.push(d.update_v1()) }
@@ -14,7 +14,7 @@ test "setting a map key reports one update with Yjs's bytes" {
 
 test "overwriting a key deletes the old value, collects it and merges the runs" {
     let doc = Doc.new(7, 0)
-    let m = doc.map("m")
+    let m = doc.map("m")?
     let updates: Vec<Vec<u8>> = []
     for word in ["v", "w", "x"] {
         doc.transact(.{}, { mut tx => m.set(mut tx, "k", .Str(word.clone())) }, { mut d, event =>
@@ -38,7 +38,7 @@ priv fn collect_into(mut doc: y.Doc, mut updates: Vec<Vec<u8>>, body: (mut y.Txn
 
 test "deleting a key writes only a delete set, and setting it again follows the old value" {
     let doc = Doc.new(7, 0)
-    let m = doc.map("m")
+    let m = doc.map("m")?
     let updates: Vec<Vec<u8>> = []
     collect_into(mut doc, mut updates, { mut tx => m.set(mut tx, "k", .Str("v")) })
     collect_into(mut doc, mut updates, { mut tx => m.delete(mut tx, "k") })
@@ -55,7 +55,7 @@ test "deleting a key writes only a delete set, and setting it again follows the 
 
 test "several writes to one map in a transaction are reported as one update" {
     let doc = Doc.new(7, 0)
-    let m = doc.map("m")
+    let m = doc.map("m")?
     let updates: Vec<Vec<u8>> = []
     collect_into(mut doc, mut updates, { mut tx =>
         m.set(mut tx, "a", .Null)
@@ -69,7 +69,7 @@ test "several writes to one map in a transaction are reported as one update" {
 
 test "neighbouring deleted entries merge into one struct only when one followed the other" {
     let doc = Doc.new(7, 0)
-    let m = doc.map("m")
+    let m = doc.map("m")?
     let updates: Vec<Vec<u8>> = []
     collect_into(mut doc, mut updates, { mut tx =>
         m.set(mut tx, "a", .Null)
@@ -88,7 +88,7 @@ test "neighbouring deleted entries merge into one struct only when one followed 
 
 test "reads see the last value of each key that is not deleted, in the order keys were first set" {
     let doc = Doc.new(7, 0)
-    let m = doc.map("m")
+    let m = doc.map("m")?
     let updates: Vec<Vec<u8>> = []
     assert m.size(doc) == 0 && !m.has(doc, "b")
     collect_into(mut doc, mut updates, { mut tx =>
@@ -118,7 +118,7 @@ test "reads see the last value of each key that is not deleted, in the order key
 
 test "every scalar is written as lib0's writeAny writes it" {
     let doc = Doc.new(7, 0)
-    let m = doc.map("m")
+    let m = doc.map("m")?
     let updates: Vec<Vec<u8>> = []
     let values: Vec<y.Value> = [
         .Null,

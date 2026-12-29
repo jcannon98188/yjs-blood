@@ -1,0 +1,90 @@
+// The whole-store check that tests call. It traps at the first thing that does not hold.
+namespace y
+
+priv fn check_store(store: Store) {
+    let in_sequences: u64 = 0
+    for client in store.clients {
+        let clock: u64 = 0
+        for i in 0..client.structs.len() {
+            let it = item(store, client.structs[i])
+            assert it.id.client == client.id && it.len > 0
+            assert i == 0 || it.id.clock == clock
+            clock = it.id.clock + it.len
+            if it.sub.is_none() {
+                in_sequences += 1
+            }
+        }
+    }
+    let seen: u64 = 0
+    for parent in 0..store.types.len() {
+        seen += check_sequence(store, parent)
+        for name in store.types[parent].keys {
+            let .Some(key) = store.types[parent].map.get_cloned(name) else { assert false }
+            assert item(store, key).right.is_none()
+        }
+    }
+    // Every item of a sequence is in exactly one list.
+    assert seen == in_sequences
+}
+
+/// Checks one sequence's list and tree, and answers how many items it has.
+priv fn check_sequence(store: Store, parent: u64) -> u64 {
+    let root = store.types[parent].root
+    if root is .Some(top) {
+        assert node(store, top).parent.is_none()
+    }
+    let count: u64 = 0
+    let len: u64 = 0
+    let before: Option<std.SlotMap.Key<Item>> = .None
+    let next = store.types[parent].start
+    let in_order: Option<std.SlotMap.Key<Item>> = match root {
+        .Some(top) => .Some(leftmost(store, top)),
+        .None => .None,
+    }
+    while next is .Some(key) {
+        let it = item(store, key)
+        assert it.parent == parent && it.sub.is_none()
+        assert it.left == before
+        // The tree holds the same items in the same order.
+        assert in_order == Option.Some(key)
+        check_node(store, key)
+        in_order = following(store, key)
+        count += 1
+        len += weight(it)
+        before = .Some(key)
+        next = it.right
+    }
+    assert in_order.is_none()
+    assert visible_len(store, parent) == len
+    count
+}
+
+priv fn check_node(store: Store, key: std.SlotMap.Key<Item>) {
+    let it = item(store, key)
+    let n = it.node
+    let left = height_of(store, n.left)
+    let right = height_of(store, n.right)
+    assert n.height == 1 + std.num.max(left, right)
+    assert left <= right + 1 && right <= left + 1
+    assert n.sum == weight(it) + sum_of(store, n.left) + sum_of(store, n.right)
+    if n.left is .Some(child) {
+        assert node(store, child).parent == Option.Some(key)
+    }
+    if n.right is .Some(child) {
+        assert node(store, child).parent == Option.Some(key)
+    }
+}
+
+/// The next item in the tree's order.
+priv fn following(store: Store, key: std.SlotMap.Key<Item>) -> Option<std.SlotMap.Key<Item>> {
+    if node(store, key).right is .Some(right) {
+        return .Some(leftmost(store, right))
+    }
+    loop (child: std.SlotMap.Key<Item> = key) {
+        let .Some(above) = node(store, child).parent else { return .None }
+        if node(store, above).left == Option.Some(child) {
+            return .Some(above)
+        }
+        continue(above)
+    }
+}
