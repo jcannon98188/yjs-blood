@@ -25,6 +25,7 @@ const OP = {
   arraySlice: 18,
   arrayToVec: 19,
   arrayToValue: 20,
+  apply: 21,
   newAwareness: 64,
   awarenessSetTime: 65,
   awarenessTick: 66,
@@ -188,6 +189,10 @@ class Writer {
         this.value(step.value)
         break
       case 'trap':
+        break
+      case 'apply':
+        this.u32(step.doc)
+        this.bytes(step.update)
         break
       case 'deliver':
         this.u32(step.to)

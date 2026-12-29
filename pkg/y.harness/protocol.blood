@@ -29,6 +29,7 @@ const ARRAY_LEN: u8 = 17 // doc:u32, array:string
 const ARRAY_SLICE: u8 = 18 // doc:u32, array:string, start:u64, end:u64 (the bits of an i64)
 const ARRAY_TO_VEC: u8 = 19 // doc:u32, array:string
 const ARRAY_TO_VALUE: u8 = 20 // doc:u32, array:string
+const APPLY: u8 = 21 // doc:u32, len:u32, u8* (see peer_steps.blood)
 
 // A result is a kind and its payload.
 const NOTHING: u8 = 0
@@ -104,6 +105,8 @@ priv fn step(
         push_value_result(mut response, outcome)
     } else if op == DELIVER {
         push_value_result(mut response, deliver_step(mut r, mut docs, filters, mut peers)?)
+    } else if op == APPLY {
+        push_value_result(mut response, bytes_step(mut r, mut docs, filters)?)
     } else if op == SYNC {
         push_value_result(mut response, sync_step(mut r, mut docs, filters)?)
     } else if op == MAP_GET {
