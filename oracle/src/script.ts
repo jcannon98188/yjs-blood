@@ -36,6 +36,14 @@ export type Operation =
   /** The body fails here. */
   | { op: 'fail' }
 
+/**
+ * A `gcFilter` from the set both sides have. Each names what it lets cleanup collect:
+ * `nothing`, `sequences` (not map entries), `notBinary`, `single` (structs of one unit), `notXOrM`
+ * (not what the roots `x` and `m` hold) and `evenClock` (structs that start at an even clock).
+ */
+export const GC_FILTERS = ['nothing', 'sequences', 'notBinary', 'single', 'notXOrM', 'evenClock'] as const
+export type GcFilter = (typeof GC_FILTERS)[number]
+
 /** What `modifyAwarenessUpdate` does to each state. */
 export type Modification = 'keep' | 'wrap' | 'null' | 'zero' | 'forget'
 
@@ -64,7 +72,7 @@ export type AwarenessStep =
 
 /** `doc` is the index of a document in creation order. */
 export type Step =
-  | { op: 'newDoc'; clientID: number; seed?: number }
+  | { op: 'newDoc'; clientID: number; seed?: number; gc?: boolean; gcFilter?: GcFilter }
   | { op: 'stateVector'; doc: number }
   | { op: 'updateV1'; doc: number }
   | { op: 'echo'; value: Value }
@@ -82,6 +90,7 @@ export type Step =
   | { op: 'arrayLen'; doc: number; array: string }
   | { op: 'arraySlice'; doc: number; array: string; start: number; end: number }
   | { op: 'arrayToVec'; doc: number; array: string }
+  | { op: 'arrayToValue'; doc: number; array: string }
   | AwarenessStep
   /** Only the port: it traps, which tests the driver. */
   | { op: 'trap' }

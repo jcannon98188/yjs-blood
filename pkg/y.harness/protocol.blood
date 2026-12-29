@@ -21,10 +21,12 @@ const MAP_SIZE: u8 = 9 // doc:u32, map:string
 const MAP_ENTRIES: u8 = 10 // doc:u32, map:string
 const TO_JSON: u8 = 11 // value
 const PARSE_JSON: u8 = 12 // text:string
+const NEW_DOC_WITH: u8 = 13 // client_id:u64, seed:u64, gc:u8, filter:u8 (see gc.blood)
 const ARRAY_GET: u8 = 16 // doc:u32, array:string, index:u64
 const ARRAY_LEN: u8 = 17 // doc:u32, array:string
 const ARRAY_SLICE: u8 = 18 // doc:u32, array:string, start:u64, end:u64 (the bits of an i64)
 const ARRAY_TO_VEC: u8 = 19 // doc:u32, array:string
+const ARRAY_TO_VALUE: u8 = 20 // doc:u32, array:string
 
 // A result is a kind and its payload.
 const NOTHING: u8 = 0
@@ -47,9 +49,11 @@ pub fn run(request: [u8]) -> Vec<u8> fails { BadRequest } {
     response.push_byte(VERSION)
     response.push_u32_le(count)
     let docs: Vec<y.Doc> = []
+    // The gc filter of each document.
+    let filters: Vec<u8> = []
     let awareness: Vec<y.protocols.Awareness> = []
     for _ in 0..count {
-        step(mut r, mut docs, mut awareness, mut response)?
+        step(mut r, mut docs, mut filters, mut awareness, mut response)?
     }
     if !r.is_empty() {
         fail BadRequest {}
@@ -60,6 +64,7 @@ pub fn run(request: [u8]) -> Vec<u8> fails { BadRequest } {
 priv fn step(
     mut r: std.bytes.Reader,
     mut docs: Vec<y.Doc>,
+    mut filters: Vec<u8>,
     mut awareness: Vec<y.protocols.Awareness>,
     mut response: std.bytes.Bytes,
 ) fails { BadRequest } {
@@ -68,6 +73,10 @@ priv fn step(
         let client_id = read_u64(mut r)?
         let seed = read_u64(mut r)?
         docs.push(y.Doc.new(client_id, seed))
+        filters.push(COLLECT_ALL)
+        response.push_byte(NOTHING)
+    } else if op == NEW_DOC_WITH {
+        new_doc_with_step(mut r, mut docs, mut filters)?
         response.push_byte(NOTHING)
     } else if op == STATE_VECTOR {
         let doc = read_doc(mut r, docs)?
@@ -84,7 +93,7 @@ priv fn step(
         assert false
     } else if op == TRANSACT {
         let doc = read_doc(mut r, docs)?
-        push_value_result(mut response, transact_step(mut r, mut docs[doc])?)
+        push_value_result(mut response, transact_step(mut r, mut docs[doc], filters[doc])?)
     } else if op == MAP_GET {
         let doc = read_doc(mut r, docs)?
         map_get_step(mut r, mut docs[doc], mut response)?
@@ -113,6 +122,9 @@ priv fn step(
     } else if op == ARRAY_TO_VEC {
         let doc = read_doc(mut r, docs)?
         array_to_vec_step(mut r, mut docs[doc], mut response)?
+    } else if op == ARRAY_TO_VALUE {
+        let doc = read_doc(mut r, docs)?
+        array_to_value_step(mut r, mut docs[doc], mut response)?
     } else {
         awareness_step(op, mut r, mut awareness, mut response)?
     }

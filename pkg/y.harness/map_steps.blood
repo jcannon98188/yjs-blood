@@ -29,10 +29,10 @@ enum Operation {
 struct ScriptFailed {}
 
 /// Runs one transaction and answers the updates it reported, then null if its body failed.
-priv fn transact_step(mut r: std.bytes.Reader, mut doc: y.Doc) -> Wire fails { BadRequest } {
+priv fn transact_step(mut r: std.bytes.Reader, mut doc: y.Doc, filter: u8) -> Wire fails { BadRequest } {
     let operations = read_operations(mut r, 0)?
     let updates: Vec<Wire> = []
-    let outcome = try doc.transact(.{}, { mut tx => apply(mut tx, operations)? }, { mut d, event =>
+    let outcome = try doc.transact_filtered(.{}, { item => collects(filter, item) }, { mut tx => apply(mut tx, operations)? }, { mut d, event =>
         if event == .Update { updates.push(.Binary(d.update_v1())) }
     })
     if outcome.is_err() {

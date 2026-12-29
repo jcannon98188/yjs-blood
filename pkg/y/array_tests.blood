@@ -142,8 +142,9 @@ test "get and slice read across tombstones, with negative indices from the end" 
     assert a.slice(doc, 0, -3) == numbers_of([0])
     assert a.slice(doc, 3, 99) == numbers_of([5])
     assert a.slice(doc, 3, 1).is_empty()
-    // Yjs pads this one with `undefined`; the port starts at the start.
-    assert a.slice(doc, -9, 4) == numbers_of([0, 1, 4, 5])
+    let padded: Vec<y.Value> = [.Undefined, .Undefined, .Undefined, .Undefined, .Undefined]
+    padded.append_move(numbers_of([0, 1, 4, 5]))
+    assert a.slice(doc, -9, 4) == padded
 }
 
 priv fn numbers_of(ns: Vec<u64>) -> Vec<y.Value> {
