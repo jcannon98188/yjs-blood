@@ -1,0 +1,100 @@
+// Document text is held in UTF-16 units, as JavaScript counts it, and crosses the API and the wire
+// as UTF-8.
+namespace y
+
+/// What Yjs and `TextEncoder` put in place of half a surrogate pair.
+const REPLACEMENT: u16 = 0xfffd
+
+priv fn utf16_of(s: str) -> Vec<u16> {
+    let units: Vec<u16> = []
+    for c in s.chars() {
+        if c < 0x10000 {
+            units.push(c.to_u16())
+        } else {
+            units.push((0xd800 + ((c - 0x10000) >> 10)).to_u16())
+            units.push((0xdc00 + ((c - 0x10000) & 0x3ff)).to_u16())
+        }
+    }
+    units
+}
+
+/// Cuts `units` after its first `at` and answers the rest. A surrogate pair cut in two is replaced,
+/// both halves, by U+FFFD. Ported from `ContentString.splice`.
+priv fn split_units(mut units: Vec<u16>, at: u64) -> Vec<u16> {
+    let tail = units.slice(at, units.len())
+    units.truncate(at)
+    if is_high_surrogate(units[at - 1]) {
+        units[at - 1] = REPLACEMENT
+        tail[0] = REPLACEMENT
+    }
+    tail
+}
+
+priv fn is_high_surrogate(unit: u16) -> bool {
+    unit >= 0xd800 && unit <= 0xdbff
+}
+
+priv fn is_low_surrogate(unit: u16) -> bool {
+    unit >= 0xdc00 && unit <= 0xdfff
+}
+
+/// The bytes of UTF-8 a unit stands for. A pair's four are all counted at its high half.
+priv fn utf8_width(unit: u16) -> u64 {
+    if unit < 0x80 {
+        1
+    } else if unit < 0x800 {
+        2
+    } else if is_high_surrogate(unit) {
+        4
+    } else if is_low_surrogate(unit) {
+        0
+    } else {
+        3
+    }
+}
+
+/// The units from `from` up to `to` as a string. Half a pair, such as one the range cuts, becomes
+/// U+FFFD, as `TextEncoder` writes it.
+priv fn str_of(units: [u16]) -> str {
+    let out = std.bytes.Bytes.new()
+    push_units(mut out, units)
+    let text = try out.to_str()
+    let .Ok(text) = move text else { assert false }
+    text
+}
+
+priv fn push_units(mut out: std.bytes.Bytes, units: [u16]) {
+    loop (i: u64 = 0) {
+        if i == units.len() {
+            break
+        }
+        let c = units[i].to_u32()
+        let next = i + 1
+        if is_high_surrogate(units[i]) && next < units.len() && is_low_surrogate(units[next]) {
+            c = 0x10000 + ((c - 0xd800) << 10) + (units[next].to_u32() - 0xdc00)
+            next += 1
+        } else if is_high_surrogate(units[i]) || is_low_surrogate(units[i]) {
+            c = REPLACEMENT.to_u32()
+        }
+        push_code_point(mut out, c)
+        continue(next)
+    }
+}
+
+priv fn push_code_point(mut out: std.bytes.Bytes, c: u32) {
+    if c < 0x80 {
+        out.push_byte(c.to_u8())
+    } else if c < 0x800 {
+        out.push_byte((0xc0 | (c >> 6)).to_u8())
+        out.push_byte((0x80 | (c & 0x3f)).to_u8())
+    } else if c < 0x10000 {
+        out.push_byte((0xe0 | (c >> 12)).to_u8())
+        out.push_byte((0x80 | ((c >> 6) & 0x3f)).to_u8())
+        out.push_byte((0x80 | (c & 0x3f)).to_u8())
+    } else {
+        out.push_byte((0xf0 | (c >> 18)).to_u8())
+        out.push_byte((0x80 | ((c >> 12) & 0x3f)).to_u8())
+        out.push_byte((0x80 | ((c >> 6) & 0x3f)).to_u8())
+        out.push_byte((0x80 | (c & 0x3f)).to_u8())
+    }
+}

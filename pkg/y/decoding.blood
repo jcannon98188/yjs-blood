@@ -79,6 +79,10 @@ priv fn read_struct(mut r: std.bytes.Reader, id: Id) -> StructRef fails { lib0.M
         len = lib0.read_var_uint(mut r)?
     } else if kind == BINARY_REF {
         content = .Binary(lib0.read_var_bytes(mut r)?)
+    } else if kind == STRING_REF {
+        let units = utf16_of(lib0.read_var_string(mut r)?)
+        len = units.len()
+        content = .String(move units)
     } else if kind == ANY_REF {
         len = lib0.read_var_uint(mut r)?
         let values: Vec<y.Value> = []

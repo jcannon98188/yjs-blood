@@ -6,6 +6,7 @@ namespace y
 // The content's kind, in the low five bits of an item's info byte.
 const DELETED_REF: u8 = 1
 const BINARY_REF: u8 = 3
+const STRING_REF: u8 = 4
 const ANY_REF: u8 = 8
 // The rest of the info byte.
 const HAS_ORIGIN: u8 = 0x80
@@ -120,6 +121,7 @@ priv fn write_item(mut e: UpdateEncoder, store: Store, key: std.SlotMap.Key<Item
     let kind = match it.content {
         .Any(_) => ANY_REF,
         .Binary(_) => BINARY_REF,
+        .String(_) => STRING_REF,
         .Deleted => DELETED_REF,
     }
     let info = kind
@@ -149,6 +151,8 @@ priv fn write_item(mut e: UpdateEncoder, store: Store, key: std.SlotMap.Key<Item
         }
         // One unit, so there is never an offset into it.
         .Binary(bytes) => e.write_binary(bytes),
+        // An offset inside a surrogate pair writes U+FFFD and leaves the document as it is.
+        .String(units) => e.write_string(str_of(units.view_of()[offset..units.len()])),
         .Deleted => e.write_len(it.len - offset),
     }
 }
