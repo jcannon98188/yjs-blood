@@ -1,0 +1,30 @@
+[
+  { "op": "newDoc", "clientID": 50 },
+  { "op": "newDoc", "clientID": 9999 },
+  {
+    "op": "transact",
+    "doc": 0,
+    "ops": [
+      { "op": "textInsert", "text": "t", "index": 0, "string": "abcdefgh" },
+      { "op": "textFormat", "text": "t", "index": 2, "length": 3, "attributes": { "bold": true } }
+    ]
+  },
+  { "op": "sync", "from": 0, "to": 1 },
+  { "op": "textLen", "doc": 1, "text": "t" },
+  { "op": "transact", "doc": 1, "ops": [{ "op": "textInsert", "text": "t", "index": 5, "string": "M" }] },
+  { "op": "sync", "from": 1, "to": 0 },
+  { "op": "transact", "doc": 0, "ops": [{ "op": "textInsert", "text": "t", "index": 0, "string": "zzz" }] },
+  { "op": "observe", "doc": 1, "within": [] },
+  {
+    "op": "react",
+    "doc": 1,
+    "reactions": [
+      { "on": "beforeObserverCalls", "ops": [{ "op": "textInsert", "text": "t", "index": 5, "string": "B" }] },
+      { "on": "changed", "ops": [{ "op": "textInsert", "text": "t", "index": 8, "string": "C" }] },
+      { "on": "afterTransaction", "ops": [{ "op": "textDelete", "text": "t", "index": 5, "length": 2 }] }
+    ]
+  },
+  { "op": "sync", "from": 0, "to": 1 },
+  { "op": "events", "doc": 1 },
+  { "op": "updateV1", "doc": 1 }
+]

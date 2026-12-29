@@ -1,0 +1,25 @@
+[
+  { "op": "newDoc", "clientID": 14 },
+  { "op": "newDoc", "clientID": 9007199254740949 },
+  {
+    "op": "transact",
+    "doc": 1,
+    "ops": [
+      { "op": "push", "array": "x", "values": [false] },
+      { "op": "insert", "array": "x", "values": [], "index": 1 }
+    ]
+  },
+  {
+    "op": "react",
+    "doc": 1,
+    "reactions": [
+      { "on": "beforeObserverCalls", "ops": [{ "op": "remove", "array": "x", "index": 1, "length": 1 }] },
+      { "on": "changed", "ops": [] }
+    ]
+  },
+  {
+    "op": "syncRead",
+    "doc": 1,
+    "message": { "$": "binary", "value": [1, 12, 1, 1, 14, 0, 8, 1, 1, 120, 1, 125, 0, 0] }
+  }
+]

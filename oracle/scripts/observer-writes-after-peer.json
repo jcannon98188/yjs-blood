@@ -1,0 +1,55 @@
+[
+  { "op": "newDoc", "clientID": 1 },
+  { "op": "newDoc", "clientID": 9999 },
+  { "op": "newDoc", "clientID": 2 },
+  {
+    "op": "transact",
+    "doc": 1,
+    "ops": [
+      { "op": "push", "array": "x", "values": [10, 11, 12, 13] },
+      { "op": "insert", "array": "x", "index": 3, "values": ["marker"] },
+      { "op": "textInsert", "text": "t", "index": 0, "string": "abcdef" },
+      { "op": "textInsert", "text": "t", "index": 4, "string": "marker" }
+    ]
+  },
+  {
+    "op": "transact",
+    "doc": 0,
+    "ops": [
+      { "op": "push", "array": "x", "values": [1, 2, 3] },
+      { "op": "textInsert", "text": "t", "index": 0, "string": "zzz" }
+    ]
+  },
+  { "op": "observe", "doc": 1, "within": [] },
+  {
+    "op": "react",
+    "doc": 1,
+    "reactions": [
+      { "on": "beforeObserverCalls", "ops": [{ "op": "insert", "array": "x", "index": 4, "values": ["beforeCalls"] }, { "op": "textInsert", "text": "t", "index": 5, "string": "B" }] },
+      { "on": "changed", "ops": [{ "op": "remove", "array": "x", "index": 5, "length": 1 }, { "op": "textDelete", "text": "t", "index": 6, "length": 2 }] },
+      { "on": "changed", "ops": [{ "op": "unshift", "array": "x", "values": ["changed"] }, { "op": "insert", "array": "x", "index": 6, "values": ["changed"] }] }
+    ]
+  },
+  { "op": "sync", "from": 0, "to": 1 },
+  { "op": "events", "doc": 1 },
+  {
+    "op": "transact",
+    "doc": 2,
+    "ops": [
+      { "op": "push", "array": "x", "values": ["p", "q", "r"] },
+      { "op": "textInsert", "text": "t", "index": 0, "string": "peer" }
+    ]
+  },
+  {
+    "op": "react",
+    "doc": 1,
+    "reactions": [
+      { "on": "beforeTransaction", "at": 4 },
+      { "on": "update", "ops": [{ "op": "insert", "array": "x", "index": 5, "values": ["queued"] }, { "op": "textInsert", "text": "t", "index": 7, "string": "Q" }] },
+      { "on": "updateV2", "ops": [{ "op": "remove", "array": "x", "index": 4, "length": 2 }] }
+    ]
+  },
+  { "op": "transact", "doc": 1, "ops": [{ "op": "insert", "array": "x", "index": 4, "values": ["joined"] }, { "op": "textInsert", "text": "t", "index": 4, "string": "J" }] },
+  { "op": "events", "doc": 1 },
+  { "op": "updateV1", "doc": 1 }
+]
