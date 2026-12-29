@@ -49,16 +49,16 @@ Y.Item.prototype.integrate = function (this: Y.Item, transaction: Y.Transaction,
 // follows the list, which a Blood test covers, so Yjs is made to do without markers there.
 // Only a document that has integrated a format is walked for one: a walk on every write of every array
 // would make Yjs quadratic where the benchmark compares the port against it.
-const formatted = new WeakSet<Y.Doc>()
+const holdingFormats = new WeakSet<Y.Doc>()
 const integrateFormat = Y.ContentFormat.prototype.integrate
 Y.ContentFormat.prototype.integrate = function (this: Y.ContentFormat, transaction: Y.Transaction, item: Y.Item) {
-  formatted.add(transaction.doc)
+  holdingFormats.add(transaction.doc)
   integrateFormat.call(this, transaction, item)
 }
 for (const method of ['insert', 'delete'] as const) {
   const write = Y.Array.prototype[method] as (this: Y.Array<unknown>, ...args: unknown[]) => void
   ;(Y.Array.prototype as any)[method] = function (this: any, ...args: unknown[]) {
-    for (let item = formatted.has(this.doc) && this._searchMarker && this._start; item; item = item.right) {
+    for (let item = holdingFormats.has(this.doc) && this._searchMarker && this._start; item; item = item.right) {
       if (!item.deleted && item.content instanceof Y.ContentFormat) {
         this._searchMarker = null
         break
