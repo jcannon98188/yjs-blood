@@ -1,0 +1,372 @@
+// What an application can do with updates without a document. Ported from yjs 13.6.33,
+// `utils/updates.js` (MIT, (c) Kevin Jahns and contributors). Every byte given here is peer data.
+namespace y
+
+/// How much one update given to these functions may decode to.
+@derive(Copy)
+pub struct Limits {
+    /// The most structs, values and delete ranges an update may hold.
+    pub decode_cap: u64 = DEFAULT_DECODE_CAP
+}
+
+/// A v1 update as a v2 update.
+pub fn convert_update_v1_to_v2(update: [u8], limits: y.Limits) -> Vec<u8> fails { y.Malformed } {
+    convert(update, false, limits)?
+}
+
+/// A v2 update as a v1 update.
+pub fn convert_update_v2_to_v1(update: [u8], limits: y.Limits) -> Vec<u8> fails { y.Malformed } {
+    convert(update, true, limits)?
+}
+
+/// Several v1 updates as one. The order of `updates` shows in the result where two hold different
+/// structs under one ID. A single update is handed back as it is, unread.
+pub fn merge_updates(updates: [Vec<u8>], limits: y.Limits) -> Vec<u8> fails { y.Malformed } {
+    merge_given(updates, false, limits)?
+}
+
+/// `merge_updates` of v2 updates.
+pub fn merge_updates_v2(updates: [Vec<u8>], limits: y.Limits) -> Vec<u8> fails { y.Malformed } {
+    merge_given(updates, true, limits)?
+}
+
+/// A client and a clock of its.
+@derive(Copy, Eq)
+pub struct ClientClock {
+    pub client: u64
+    pub clock: u64
+}
+
+/// Where each client's structs in an update start and end. Both list the clients in the order they
+/// first appear. A client written in two places keeps its last one.
+pub struct UpdateMeta {
+    pub from: Vec<ClientClock>
+    pub to: Vec<ClientClock>
+}
+
+/// What of a v1 update a peer at `state_vector` lacks, with all of its delete set.
+pub fn diff_update(update: [u8], state_vector: [u8], limits: y.Limits) -> Vec<u8> fails { y.Malformed } {
+    diff_given(update, state_vector, false, limits)?
+}
+
+/// `diff_update` of a v2 update. The state vector is the same in both formats.
+pub fn diff_update_v2(update: [u8], state_vector: [u8], limits: y.Limits) -> Vec<u8> fails { y.Malformed } {
+    diff_given(update, state_vector, true, limits)?
+}
+
+priv fn diff_given(update: [u8], state_vector: [u8], v2: bool, limits: y.Limits) -> Vec<u8> fails { y.Malformed } {
+    let seen: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    for entry in decode_state_vector(state_vector, limits)? {
+        seen.insert(entry.client, entry.clock)
+    }
+    let decoded = read_given(update, v2, limits)?
+    write_given(diff_decoded(move decoded, seen), v2)?
+}
+
+/// The clients of a state vector and their clocks, in the order they are written. A client written
+/// twice keeps its last clock, and bytes past the end are ignored, as in Yjs.
+pub fn decode_state_vector(state_vector: [u8], limits: y.Limits) -> Vec<y.ClientClock> fails { y.Malformed } {
+    let decoded = try read_entries(state_vector, limits.decode_cap)
+    let .Ok(entries) = move decoded else { fail y.Malformed {} }
+    entries
+}
+
+priv fn read_entries(bytes: [u8], cap: u64) -> Vec<ClientClock> fails { lib0.Malformed } {
+    let r = std.bytes.Reader.new(bytes)
+    let budget = new_budget(cap)
+    let clients = Clocks.new()
+    let count = lib0.read_var_uint(mut r)?
+    for _ in 0..count {
+        spend(mut budget)?
+        let client = lib0.read_var_uint(mut r)?
+        let clock = lib0.read_var_uint(mut r)?
+        clients.set(client, clock)
+    }
+    let Clocks { entries, index: _ } = move clients
+    entries
+}
+
+/// What a JavaScript map from client to clock holds, listed in its order.
+struct Clocks {
+    entries: Vec<ClientClock>
+    /// Where each client is in `entries`.
+    index: std.BTreeMap<u64, u64>
+}
+
+priv fn Clocks.new() -> Clocks {
+    Clocks { entries: [], index: std.BTreeMap.new() }
+}
+
+priv fn Clocks.set(mut clocks: Clocks, client: u64, clock: u64) {
+    if clocks.index.get_cloned(client) is .Some(at) {
+        clocks.entries[at].clock = clock
+    } else {
+        clocks.index.insert(client, clocks.entries.len())
+        clocks.entries.push(ClientClock { client, clock })
+    }
+}
+
+/// The structs of an update, which is all that the functions below read: the delete set after them
+/// may be damaged or missing.
+priv fn read_structs_only(update: [u8], v2: bool, limits: y.Limits) -> Vec<StructRef> fails { y.Malformed } {
+    let decoded = try decode_structs(update, v2, limits.decode_cap)
+    let .Ok(structs) = move decoded else { fail y.Malformed {} }
+    structs
+}
+
+/// The state vector of a document that has applied the v1 `update`, as far as its structs tell:
+/// a client counts from clock 0 up to its first gap.
+pub fn encode_state_vector_from_update(update: [u8], limits: y.Limits) -> Vec<u8> fails { y.Malformed } {
+    state_vector_of(read_structs_only(update, false, limits)?)
+}
+
+/// `encode_state_vector_from_update` of a v2 update.
+pub fn encode_state_vector_from_update_v2(update: [u8], limits: y.Limits) -> Vec<u8> fails { y.Malformed } {
+    state_vector_of(read_structs_only(update, true, limits)?)
+}
+
+priv fn state_vector_of(structs: Vec<StructRef>) -> Vec<u8> {
+    let found: Vec<ClientClock> = []
+    let client: u64 = 0
+    let clock: u64 = 0
+    let stopped = false
+    let first = true
+    for next in structs {
+        let opening = first
+        if first || next.id.client != client {
+            // A client whose count is 0 is left out.
+            if clock != 0 {
+                found.push(ClientClock { client, clock })
+            }
+            client = next.id.client
+            clock = 0
+            stopped = next.id.clock != 0
+            first = false
+        }
+        // Yjs takes the first struct of the update as it is before it looks for skips, so a skip
+        // counts there and nowhere else.
+        if opening && !stopped {
+            clock = next.id.clock + next.len
+        }
+        if next.skip {
+            stopped = true
+        }
+        if !stopped {
+            clock = next.id.clock + next.len
+        }
+    }
+    if clock != 0 {
+        found.push(ClientClock { client, clock })
+    }
+    let e = lib0.Encoder.new()
+    e.write_var_uint(found.len())
+    for entry in found {
+        e.write_var_uint(entry.client)
+        e.write_var_uint(entry.clock)
+    }
+    e.into_bytes()
+}
+
+/// The clients of a v1 update and the clocks its structs run between.
+pub fn parse_update_meta(update: [u8], limits: y.Limits) -> y.UpdateMeta fails { y.Malformed } {
+    meta_of(read_structs_only(update, false, limits)?)
+}
+
+/// `parse_update_meta` of a v2 update.
+pub fn parse_update_meta_v2(update: [u8], limits: y.Limits) -> y.UpdateMeta fails { y.Malformed } {
+    meta_of(read_structs_only(update, true, limits)?)
+}
+
+priv fn meta_of(structs: Vec<StructRef>) -> UpdateMeta {
+    let from = Clocks.new()
+    let to = Clocks.new()
+    let client: u64 = 0
+    let clock: u64 = 0
+    let first = true
+    for next in structs {
+        if first || next.id.client != client {
+            if !first {
+                to.set(client, clock)
+            }
+            client = next.id.client
+            from.set(client, next.id.clock)
+            first = false
+        }
+        clock = next.id.clock + next.len
+    }
+    if !first {
+        to.set(client, clock)
+    }
+    let Clocks { entries: starts, index: _ } = move from
+    let Clocks { entries: ends, index: _ } = move to
+    UpdateMeta { from: starts, to: ends }
+}
+
+/// A v1 update with what people wrote replaced, so that a broken document can be passed on: each
+/// item's content, map key, format and XML node or hook name, by the number among the items of the
+/// first that had it. Root names, clocks and the delete set stay. Equal keys, names, format keys and
+/// plain format values get one replacement; the empty map key and a null format value keep theirs.
+pub fn obfuscate_update(update: [u8], limits: y.Limits) -> Vec<u8> fails { y.Malformed } {
+    obfuscate_given(update, false, limits)?
+}
+
+/// `obfuscate_update` of a v2 update.
+pub fn obfuscate_update_v2(update: [u8], limits: y.Limits) -> Vec<u8> fails { y.Malformed } {
+    obfuscate_given(update, true, limits)?
+}
+
+priv fn obfuscate_given(update: [u8], v2: bool, limits: y.Limits) -> Vec<u8> fails { y.Malformed } {
+    let decoded = read_given(update, v2, limits)?
+    let structs = std.mem.replace(mut decoded.structs, [])
+    let cache = Replacements {
+        keys: std.BTreeMap.new(),
+        names: std.BTreeMap.new(),
+        format_keys: std.BTreeMap.new(),
+        format_values: std.BTreeMap.new(),
+    }
+    let items: u64 = 0
+    let hidden: Vec<StructRef> = []
+    structs.reverse()
+    while pop_last(mut structs) is .Some(next) {
+        let ref = next
+        if !ref.skip && !(ref.content is .Gc) {
+            hide(mut cache, mut ref, items)
+            items += 1
+        }
+        hidden.push(move ref)
+    }
+    decoded.structs = move hidden
+    write_given(move decoded, v2)?
+}
+
+/// The replacements given so far, so that what was equal stays equal.
+priv struct Replacements {
+    keys: std.BTreeMap<str, str>
+    /// Node names and hook names, together.
+    names: std.BTreeMap<str, str>
+    format_keys: std.BTreeMap<str, str>
+    /// The number of the item that first had each plain format value.
+    format_values: std.BTreeMap<str, u64>
+}
+
+/// Replaces what the item numbered `number` holds, keeping its length.
+priv fn hide(mut cache: Replacements, mut ref: StructRef, number: u64) {
+    let written: str = if ref.sub is .Some(key) { key.clone() } else { "" }
+    if written != "" {
+        if cache.keys.get_cloned(written) is .None {
+            cache.keys.insert(written.clone(), "$number")
+        }
+        ref.sub = cache.keys.get_cloned(written)
+    }
+    let prefix: str = if ref.holds is .Some(kind) && kind == .XmlElement {
+        "node-"
+    } else if ref.holds is .Some(kind) && kind == .XmlHook {
+        "hook-"
+    } else {
+        ""
+    }
+    if prefix != "" {
+        let name: str = ref.tag.clone()
+        if cache.names.get_cloned(name) is .None {
+            cache.names.insert(name.clone(), "$prefix$number")
+        }
+        if cache.names.get_cloned(name) is .Some(given) {
+            ref.tag = given
+        }
+    }
+    let content = std.mem.replace(mut ref.content, .Deleted)
+    match move content {
+        .Any(values) => {
+            let hidden: Vec<y.Value> = []
+            for _ in 0..values.len() {
+                hidden.push(.Number(number.to_f64()))
+            }
+            ref.content = .Any(move hidden)
+        }
+        .Binary(_) => ref.content = .Binary([(number % 256).to_u8()]),
+        .String(units) => {
+            // The ASCII digit.
+            let digit = (48 + number % 10).to_u16()
+            let hidden: Vec<u16> = []
+            for _ in 0..units.len() {
+                hidden.push(digit)
+            }
+            ref.content = .String(move hidden)
+        }
+        .Embed(_) => ref.content = .Embed(.Object(y.Object.new())),
+        .Format { key, value, object } => {
+            if cache.format_keys.get_cloned(key) is .None {
+                cache.format_keys.insert(key.clone(), "$number")
+            }
+            let renamed: str = if cache.format_keys.get_cloned(key) is .Some(given) { given } else { "" }
+            ref.content = .Format { key: renamed, value: hide_format_value(mut cache, value, number), object }
+        }
+        other => ref.content = move other,
+    }
+}
+
+/// Yjs keeps its replacements in a JavaScript map, where a plain value is found again by what it
+/// is, and an array, an object or bytes never are, as each was read apart.
+priv fn hide_format_value(mut cache: Replacements, value: y.Value, number: u64) -> y.Value {
+    let plain: Option<str> = match value {
+        .Null => return .Null,
+        .Undefined => .Some("u"),
+        .Bool(b) => .Some("b$b"),
+        .Number(x) => {
+            // `-0` is found as `0`.
+            let bits = if x == 0.0 { 0 } else { x.to_bits() }
+            .Some("n$bits")
+        }
+        .Bigint(n) => .Some("i$n"),
+        .Str(s) => .Some("s$s"),
+        .Binary(_) => .None,
+        .Array(_) => .None,
+        .Object(_) => .None,
+    }
+    let first = match move plain {
+        .Some(found) => {
+            if cache.format_values.get_cloned(found) is .None {
+                cache.format_values.insert(found.clone(), number)
+            }
+            if cache.format_values.get_cloned(found) is .Some(at) { at } else { number }
+        }
+        .None => number,
+    }
+    let replacement = y.Object.new()
+    replacement.set("i", .Number(first.to_f64()))
+    .Object(move replacement)
+}
+
+priv fn merge_given(updates: [Vec<u8>], v2: bool, limits: y.Limits) -> Vec<u8> fails { y.Malformed } {
+    if updates.len() == 1 {
+        return updates[0].clone()
+    }
+    let decoded: Vec<Update> = []
+    for i in 0..updates.len() {
+        decoded.push(read_given(updates[i].view_of(), v2, limits)?)
+    }
+    write_given(merge_decoded(move decoded), v2)?
+}
+
+priv fn convert(update: [u8], from_v2: bool, limits: y.Limits) -> Vec<u8> fails { y.Malformed } {
+    let decoded = read_given(update, from_v2, limits)?
+    write_given(move decoded, !from_v2)?
+}
+
+priv fn read_given(update: [u8], v2: bool, limits: y.Limits) -> Update fails { y.Malformed } {
+    let decoded = try decode_capped(update, v2, limits.decode_cap)
+    let .Ok(read) = move decoded else { fail y.Malformed {} }
+    read
+}
+
+/// `encode_merged` for what a peer sent: v2 has no way to write an empty delete range.
+priv fn write_given(move update: Update, v2: bool) -> Vec<u8> fails { y.Malformed } {
+    if v2 {
+        for range in update.deletes {
+            if range.len == 0 {
+                fail y.Malformed {}
+            }
+        }
+    }
+    encode_merged(move update, v2)
+}

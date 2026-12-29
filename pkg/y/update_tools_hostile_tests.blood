@@ -1,0 +1,168 @@
+// The update functions on input they must refuse, and where they differ from yjs 13.6.33.
+namespace y
+
+test "each function refuses an update that holds more than the cap" {
+    // Two structs and one delete range.
+    let update = GAP_V1[0..13]
+    assert update == [1, 3, 1, 0, 8, 1, 1, 97, 1, 125, 1, 10, 1]
+    let v1 = GAP_V1[0..GAP_V1.len()]
+    let v2 = GAP_V2[0..GAP_V2.len()]
+    // Three structs, their two values and one delete range.
+    let fits: y.Limits = .{ decode_cap: 6 }
+    let short: y.Limits = .{ decode_cap: 5 }
+    assert !refuses_v1(v1, fits)
+    assert refuses_v1(v1, short)
+    assert !refuses_v2(v2, fits)
+    assert refuses_v2(v2, short)
+    // The state vector and the meta read no delete set.
+    let structs: y.Limits = .{ decode_cap: 5 }
+    assert encode_state_vector_from_update(v1, structs)?.view_of() == [1, 1, 1]
+    assert encode_state_vector_from_update_v2(v2, structs)?.view_of() == [1, 1, 1]
+    assert parse_update_meta(v1, structs)?.to == [at(1, 3)]
+    assert parse_update_meta_v2(v2, structs)?.to == [at(1, 3)]
+    let under: y.Limits = .{ decode_cap: 4 }
+    let vector = try encode_state_vector_from_update(v1, under)
+    assert vector is .Err(_)
+    let meta = try parse_update_meta_v2(v2, under)
+    assert meta is .Err(_)
+}
+
+test "the cap holds for a state vector's entries too" {
+    let two: y.Limits = .{ decode_cap: 2 }
+    assert decode_state_vector([2, 1, 1, 2, 1], two)?.len() == 2
+    let decoded = try decode_state_vector([3, 1, 1, 2, 1, 3, 1], two)
+    assert decoded is .Err(_)
+    let diffed = try diff_update([0, 0], [3, 1, 1, 2, 1, 3, 1], two)
+    assert diffed is .Err(_)
+}
+
+test "each input of a merge has the cap to itself" {
+    let limits: y.Limits = .{ decode_cap: 1 }
+    let both: Vec<Vec<u8>> = [owned(U0[0..U0.len()]), owned(U1[0..U1.len()])]
+    assert merge_updates(both[0..2], limits)?.view_of() == [1, 2, 1, 0, 4, 1, 1, 116, 3, 97, 98, 99, 132, 1, 2, 3, 100, 101, 102, 0]
+}
+
+test "bytes after an update are ignored, as in Yjs" {
+    let longer = owned(U0[0..U0.len()])
+    longer.push(7)
+    let both: Vec<Vec<u8>> = [longer.clone(), owned(U0[0..U0.len()])]
+    assert merge_updates(both[0..2], .{})?.view_of() == U0
+    assert diff_update(longer.view_of(), [0], .{})?.view_of() == U0
+}
+
+// Where the functions differ from Yjs.
+
+test "a struct of no length is refused, where Yjs reads it" {
+    let empty: [u8; 7] = [1, 1, 1, 0, 0, 0, 0]
+    assert refuses_v1(empty[0..7], .{})
+}
+
+test "content the port does not yet decode is refused, where Yjs converts it" {
+    // One ContentJSON struct in the root "a".
+    let json: [u8; 12] = [1, 1, 1, 0, 2, 1, 1, 97, 1, 1, 49, 0]
+    assert refuses_v1(json[0..12], .{})
+}
+
+test "from 64 updates on, which of a GC struct and an item under one ID is kept may differ from Yjs" {
+    let many: Vec<Vec<u8>> = []
+    for i in 0..64 {
+        many.push(if i == 2 { owned(U0[0..U0.len()]) } else { owned(COLLECTED[0..COLLECTED.len()]) })
+    }
+    // Yjs on V8 14.6 keeps the item.
+    assert merge_updates(many[0..64], .{})?.view_of() == COLLECTED
+}
+
+test "no damage to an update makes a function trap" {
+    let samples: Vec<Vec<u8>> = [
+        owned(MERGED[0..MERGED.len()]),
+        owned(GAP_V1[0..GAP_V1.len()]),
+        owned(RICH_V1[0..RICH_V1.len()]),
+        owned(PRIVATE_V1[0..PRIVATE_V1.len()]),
+        owned(LATE[0..LATE.len()]),
+        owned(SPLIT[0..SPLIT.len()]),
+    ]
+    let limits: y.Limits = .{ decode_cap: 1000 }
+    for sample in samples {
+        let v2 = convert_update_v1_to_v2(sample.view_of(), limits)?
+        sweep(sample, false, limits)
+        sweep(v2, true, limits)
+    }
+}
+
+/// Every cut of `sample`, and every byte of it replaced or swelled into a large number.
+priv fn sweep(sample: Vec<u8>, v2: bool, limits: y.Limits) {
+    for end in 0..sample.len() {
+        exercise(sample[0..end], sample, v2, limits)
+    }
+    for at in 0..sample.len() {
+        let was = sample[at]
+        let others: Vec<u8> = [0, 1, 2, 63, 64, 127, 128, 255]
+        for byte in others {
+            if byte != was {
+                let damaged = owned(sample[0..sample.len()])
+                damaged[at] = byte
+                exercise(damaged[0..damaged.len()], sample, v2, limits)
+            }
+        }
+        let swelled = owned(sample[0..at])
+        let large: [u8; 8] = [255, 255, 255, 255, 255, 255, 255, 15]
+        for byte in large {
+            swelled.push(byte)
+        }
+        for i in at + 1..sample.len() {
+            swelled.push(sample[i])
+        }
+        exercise(swelled[0..swelled.len()], sample, v2, limits)
+    }
+}
+
+/// Calls every function on `damaged`, merging it with `whole` from either side.
+priv fn exercise(damaged: [u8], whole: Vec<u8>, v2: bool, limits: y.Limits) {
+    let pair: Vec<Vec<u8>> = [owned(damaged), owned(whole[0..whole.len()])]
+    let turned: Vec<Vec<u8>> = [owned(whole[0..whole.len()]), owned(damaged)]
+    if v2 {
+        let _a = try merge_updates_v2(pair[0..2], limits)
+        let _b = try merge_updates_v2(turned[0..2], limits)
+        let _c = try diff_update_v2(damaged, [1, 1, 2], limits)
+        let _d = try convert_update_v2_to_v1(damaged, limits)
+        let _e = try encode_state_vector_from_update_v2(damaged, limits)
+        let _f = try parse_update_meta_v2(damaged, limits)
+        let _g = try obfuscate_update_v2(damaged, limits)
+    } else {
+        let _a = try merge_updates(pair[0..2], limits)
+        let _b = try merge_updates(turned[0..2], limits)
+        let _c = try diff_update(damaged, [1, 1, 2], limits)
+        let _d = try convert_update_v1_to_v2(damaged, limits)
+        let _e = try encode_state_vector_from_update(damaged, limits)
+        let _f = try parse_update_meta(damaged, limits)
+        let _g = try obfuscate_update(damaged, limits)
+    }
+    let _h = try diff_update([0, 0], damaged, limits)
+}
+
+/// Whether the v1 functions that read a whole update refuse it. They must agree.
+priv fn refuses_v1(update: [u8], limits: y.Limits) -> bool {
+    let converted = try convert_update_v1_to_v2(update, limits)
+    let diffed = try diff_update(update, [0], limits)
+    let hidden = try obfuscate_update(update, limits)
+    let two: Vec<Vec<u8>> = [owned(update), [0, 0]]
+    let merged = try merge_updates(two[0..2], limits)
+    let refused = converted is .Err(_)
+    assert (diffed is .Err(_)) == refused
+    assert (hidden is .Err(_)) == refused
+    assert (merged is .Err(_)) == refused
+    refused
+}
+
+priv fn refuses_v2(update: [u8], limits: y.Limits) -> bool {
+    let converted = try convert_update_v2_to_v1(update, limits)
+    let diffed = try diff_update_v2(update, [0], limits)
+    let hidden = try obfuscate_update_v2(update, limits)
+    let two: Vec<Vec<u8>> = [owned(update), [0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0]]
+    let merged = try merge_updates_v2(two[0..2], limits)
+    let refused = converted is .Err(_)
+    assert (diffed is .Err(_)) == refused
+    assert (hidden is .Err(_)) == refused
+    assert (merged is .Err(_)) == refused
+    refused
+}

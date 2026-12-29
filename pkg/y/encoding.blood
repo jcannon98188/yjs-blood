@@ -314,7 +314,7 @@ pub fn Doc.encode_state_as_update_v2(doc: y.Doc, state_vector: [u8]) -> Vec<u8> 
 }
 
 priv fn state_as_update(doc: y.Doc, state_vector: [u8], v2: bool) -> Vec<u8> fails { y.Malformed } {
-    let decoded = try decode_state_vector(state_vector)
+    let decoded = try read_state_vector(state_vector)
     let .Ok(seen) = move decoded else { fail y.Malformed {} }
     let since: Vec<u64> = []
     for client in doc.store.clients {
@@ -344,8 +344,8 @@ priv fn with_pending(
         updates.push(decode_update(pending.view_of(), true)?)
     }
     if store.pending_structs is .Some(pending) {
-        updates.push(diff_update(decode_update(pending.update.view_of(), true)?, seen))
+        updates.push(diff_decoded(decode_update(pending.update.view_of(), true)?, seen))
     }
-    let merged = merge_updates(move updates)
+    let merged = merge_decoded(move updates)
     encode_merged(move merged, v2)
 }

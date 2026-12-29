@@ -316,7 +316,7 @@ priv fn read_any(mut r: std.bytes.Reader, mut budget: Budget) -> y.Value fails {
 
 /// A state vector: a clock by client ID. A client written twice keeps its last clock, and bytes
 /// past the end are ignored, as in Yjs.
-priv fn decode_state_vector(bytes: [u8]) -> std.BTreeMap<u64, u64> fails { lib0.Malformed } {
+priv fn read_state_vector(bytes: [u8]) -> std.BTreeMap<u64, u64> fails { lib0.Malformed } {
     let r = std.bytes.Reader.new(bytes)
     let clocks: std.BTreeMap<u64, u64> = std.BTreeMap.new()
     let count = lib0.read_var_uint(mut r)?

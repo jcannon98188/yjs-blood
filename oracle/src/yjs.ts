@@ -4,6 +4,7 @@ import { awarenessOracle } from './awareness.ts'
 import * as Y from 'yjs'
 import { observerOracle } from './observe.ts'
 import { syncOracle } from './sync.ts'
+import { toolOracle } from './tools.ts'
 import { positionOracle } from './positions.ts'
 import { isShared, kindIndex, kindOf, newType, rootType, type Shared } from './kinds.ts'
 import { isNode, readXml } from './xml.ts'
@@ -641,6 +642,7 @@ export function runKeeping(script: Script, docs: Y.Doc[]): Result[] {
   // The client ID each twin started with, by its index.
   const twins = new Map<number, number>()
   const sync = syncOracle(docs, log)
+  const tool = toolOracle(docs, log)
   /** Fills in what the reaction left open: the port is given the script as it was run. */
   const react = (doc: Y.Doc, reaction: Reaction) => {
     const index = docs.indexOf(doc)
@@ -787,6 +789,8 @@ export function runKeeping(script: Script, docs: Y.Doc[]): Result[] {
       case 'textByteOffset':
       case 'textUtf16Index':
         return read(() => readText(docs[step.doc].getText(step.text), step))
+      case 'tool':
+        return tool(step)
       case 'relativePosition':
       case 'readPosition':
         try {
