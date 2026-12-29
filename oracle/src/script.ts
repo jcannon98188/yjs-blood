@@ -108,6 +108,11 @@ export type Step =
    * first, so that each comes after what it builds on. Answers the updates `to` reported.
    */
   | { op: 'deliver'; to: number; count: number }
+  /**
+   * Applies to `to` one of those updates, whichever `at` falls on, however early, late or often it
+   * has had it. Leaves what `deliver` gives next as it is. Answers the updates `to` reported.
+   */
+  | { op: 'redeliver'; to: number; at: number }
   /** Applies to `to` what `from` says its state vector lacks. Answers that update, then the reports. */
   | { op: 'sync'; from: number; to: number }
   | AwarenessStep

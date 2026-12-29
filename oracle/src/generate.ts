@@ -227,14 +227,18 @@ function peerStep(peers: number): fc.Arbitrary<Step> {
       arbitrary: fc.tuple(step, peer).map(([step, doc]): Step => ('doc' in step ? { ...step, doc } : step)),
     },
     { weight: 3, arbitrary: fc.record({ op: fc.constant('deliver' as const), to: peer, count: fc.integer({ min: 1, max: 5 }) }) },
+    // Early, late and again.
+    { weight: 4, arbitrary: fc.record({ op: fc.constant('redeliver' as const), to: peer, at: fc.nat(99) }) },
+    // What a document holds while some of it may be pending.
+    { weight: 2, arbitrary: fc.record({ op: fc.constantFrom('updateV1' as const, 'stateVector' as const), doc: peer }) },
     // Of a document to itself too, which changes nothing.
     { weight: 2, arbitrary: fc.record({ op: fc.constant('sync' as const), from: peer, to: peer }) },
   )
 }
 
 /**
- * Two to five peers that edit, and exchange updates each after what it depends on. Each is read as it
- * is, then given everything and read again.
+ * Two to five peers that edit and exchange updates, in order or not. Each is read as it is, then given
+ * everything and read again.
  */
 const manyPeers: fc.Arbitrary<Script> = fc
   .uniqueArray(fc.tuple(fc.maxSafeNat(), options), { minLength: 2, maxLength: 5, selector: ([clientID]) => clientID })

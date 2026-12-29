@@ -166,7 +166,6 @@ impl verify.Sut<ModelState, ModelAction> for Exchange {
                     docs[to.to_u64()].apply_update(update.view_of(), .{}, { _, _ => })?
                 } catch {
                     y.Malformed { .. } => failed = true,
-                    y.Missing { .. } => failed = true,
                 }
             }
             .DeliverDelete { to, item } => {
@@ -176,7 +175,6 @@ impl verify.Sut<ModelState, ModelAction> for Exchange {
                     docs[to.to_u64()].apply_update(update.view_of(), .{}, { _, _ => })?
                 } catch {
                     y.Malformed { .. } => failed = true,
-                    y.Missing { .. } => failed = true,
                 }
                 let heard = sut.heard.items.slice_mut(0, sut.heard.len())
                 heard[to.to_u64()] = heard[to.to_u64()] | bit(item)

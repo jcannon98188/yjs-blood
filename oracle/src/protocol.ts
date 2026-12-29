@@ -25,6 +25,7 @@ const OP = {
   arraySlice: 18,
   arrayToVec: 19,
   arrayToValue: 20,
+  redeliver: 21,
   textLen: 32,
   textToString: 33,
   textByteOffset: 34,
@@ -206,6 +207,10 @@ class Writer {
       case 'deliver':
         this.u32(step.to)
         this.u32(step.count)
+        break
+      case 'redeliver':
+        this.u32(step.to)
+        this.u32(step.at)
         break
       case 'sync':
         this.u32(step.from)
