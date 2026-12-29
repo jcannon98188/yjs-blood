@@ -45,14 +45,10 @@ A spec and architecture for a wire-compatible implementation of Yjs 13 in Blood,
 - [Shape of sync and awareness](tickets/13-shape-of-sync-and-awareness.md): Awareness returns its changes (ADR 0005), takes its time from the app and holds no document; states are `y.Value` written as `JSON.stringify` would; sync mirrors `sync.js` and reports errors; auth and the envelope are out.
 - [How a transaction owns the document](tickets/14-how-a-transaction-owns-the-document.md): `transact` moves the document into the `Txn` and a `defer` moves it back and runs cleanup; the body may fail, the observer may not (ADR 0006), and the document inside `Txn` is private.
 - [Keeping the position tree balanced against hostile edit orders](tickets/15-keeping-the-position-tree-balanced-against-hostile-edit-orde.md): The position tree is a deterministically balanced AVL tree, not a treap, so no peer's edit order can unbalance it and there is no seed to keep secret.
+- [Which hostile-input costs the port defends against](tickets/16-which-hostile-input-costs-the-port-defends-against.md): Peers are assumed hostile; the port is never asymptotically worse than Yjs (bar a log factor), fixes shared slowness only where bytes and behaviour are unchanged, keys peer data through `BTreeMap`, caps what one update may decode to, and does not promise to survive memory exhaustion.
 
 ## Not yet specified
 
-
-- Design of the remaining features built on the core: XML types, snapshots, relative positions, rich-text formatting.
-- How benchmarks against Yjs are set up.
-- How the Blood version is pinned and upgraded while Blood is pre-alpha.
-- Writing the spec itself (`yjs-port/spec`) once the decisions are made.
 
 ## Out of scope
 
