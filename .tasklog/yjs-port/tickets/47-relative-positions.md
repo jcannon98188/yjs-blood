@@ -1,12 +1,11 @@
 ---
 kind: ticket
 title: Relative positions
-status: claimed
-claimed_by: impl-47
+status: resolved
 blocked_by: [37]
 tags: [ready-for-agent, enhancement]
 created: 2026-12-29
-updated: 2026-12-29T14:18:46Z
+updated: 2026-12-29T15:38:52Z
 ---
 
 ## Question
@@ -19,6 +18,12 @@ Milestone 7. Read the spec (`yjs-port/spec`): "Snapshots and relative positions"
 
 ## Acceptance criteria
 
-- [ ] #1 Binary and JSON forms and resolution agree with Yjs, with and without following undone deletions (undone cases are added with "Undo and redo").
-- [ ] #2 `blood test` cases cover the differences: creation past the end fails, resolving creates no root, a root name of `""` survives JSON, an unknown tag is an error.
-- [ ] #3 The operations are in the script generator; `blood check` and `blood lint` are clean.
+- [x] #1 Binary and JSON forms and resolution agree with Yjs, with and without following undone deletions (undone cases are added with "Undo and redo").
+- [x] #2 `blood test` cases cover the differences: creation past the end fails, resolving creates no root, a root name of `""` survives JSON, an unknown tag is an error.
+- [x] #3 The operations are in the script generator; `blood check` and `blood lint` are clean.
+
+## Answer
+
+An application can make a relative position, send it in binary or JSON form, and resolve it to an absolute position. Both forms and resolution agree with Yjs apart from the differences the spec lists, which have `blood test` cases in `pkg/y/position_tests.blood`. The operations are in the script generator. There is no undo manager yet, so the cases with undone deletions wait for the "Undo and redo" ticket; until then following and ignoring undo resolve the same way.
+
+Verified on the merge into `yjs-port` (cd1da79): `blood test --skip-tag slow` (188 passed), `blood check`, `blood lint`, and in `oracle/` `npm ci`, the npm tests (62 passed), typecheck and the oracle run (6016 of 6016 scripts match on every target) all pass. The deep run and growth checks were not run.

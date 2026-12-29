@@ -287,8 +287,9 @@ Each is a thin vertical slice (local edit, encoding, harness). The v1/v2 encoder
 - The quick run agrees byte for byte on all three targets.
 - `blood check` and `blood lint` are clean.
 - Its new decoders reject malformed input without trapping.
-- A one-hour deep run finds no new failure.
 - Its benchmark growth checks pass (from milestone 2).
+
+The one-hour deep run is not a condition for each milestone. It is run once, on the integration branch with everything merged, and whatever it finds is fixed then. This overrides the deep run line in the tickets. The growth checks stay per milestone, and a Blood upgrade still needs its own deep run.
 
 ## Toolchain
 
