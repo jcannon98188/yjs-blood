@@ -185,7 +185,27 @@ function formattedDeletes(n: number): Uint8Array[] {
   return runKeeping(steps, []).flatMap((result) => (result.kind === 'value' ? (result.value as Uint8Array[]) : []))
 }
 
+/** An awareness update that gives client `PEER + i` its first state, `{}`. */
+function stateOf(i: number): Uint8Array {
+  const encoder = encoding.createEncoder()
+  encoding.writeVarUint(encoder, 1)
+  encoding.writeVarUint(encoder, PEER + i)
+  encoding.writeVarUint(encoder, 0)
+  encoding.writeVarString(encoder, '{}')
+  return encoding.toUint8Array(encoder)
+}
+
 export const HOSTILE: Workload[] = [
+  {
+    name: 'awareness of many clients',
+    what: 'apply N awareness updates, each of a client not heard of before, all of which are kept',
+    n: 10_000,
+    steps: (n) => [
+      { op: 'newDoc', clientID: 1 },
+      { op: 'newAwareness', clientID: 1 },
+      ...Array.from({ length: n }, (_, i): Step => ({ op: 'awarenessApply', awareness: 0, update: stateOf(i) })),
+    ],
+  },
   {
     name: 'deletes in formatted text',
     what: 'apply the updates of a peer that formats every other letter of N, then deletes N/4 one at a time',
@@ -249,7 +269,7 @@ export const HOSTILE: Workload[] = [
   {
     name: 'text merge run',
     what: 'apply one update of N structs, each one character after the last, which cleanup joins into one',
-    n: 8_000,
+    n: 16_000,
     steps: (n) => {
       const string = 'a'
       return applied(

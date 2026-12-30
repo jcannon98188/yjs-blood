@@ -369,13 +369,15 @@ export const ENCODES = 50
 
 /**
  * `empty` is the replay on empty documents: the same script, but every transaction fails before its
- * first operation and every update or message read is only echoed, so it is read and nothing is written.
+ * first operation and every update, awareness update or message read is only echoed, so it is read
+ * and nothing is written.
  */
 export function emptied(script: Script): Script {
   return script.map((step): Step => {
     if (step.op === 'transact') return { ...step, ops: [{ op: 'fail' }, ...step.ops] }
     if (step.op === 'apply') return { op: 'echo', value: step.update }
     if (step.op === 'syncRead') return { op: 'echo', value: step.message }
+    if (step.op === 'awarenessApply') return { op: 'echo', value: step.update! }
     return step
   })
 }
