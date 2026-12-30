@@ -1,0 +1,460 @@
+// User data: which user wrote and deleted what. A store map holds one map for each user name, with
+// the user's client IDs in the array `ids` and what they deleted, each entry a v1 delete set, in the
+// array `ds`. Ported from yjs 13.6.33, `utils/PermanentUserData.js` (MIT, (c) Kevin Jahns and
+// contributors).
+//
+// Where Yjs waits for a turn of the event loop, the port queues a job and runs it after the outermost
+// call and its observers, in the order Yjs's turns would come. Each write is a transaction of its own.
+namespace y
+
+/// A handle on the user data of a document.
+@derive(Copy)
+pub struct UserData {
+    priv index: u64
+}
+
+/// Units that were deleted: `len` of them, from `clock` on, that `client` wrote.
+@derive(Copy, Eq)
+pub struct DeletedRange {
+    pub client: u64
+    pub clock: u64
+    pub len: u64
+}
+
+/// What one handle has read from its store.
+struct UserIndex {
+    /// The store map.
+    store: u64
+    /// Each client ID with the name it was last listed under, in the order first listed.
+    clients: Vec<ListedClient>
+    client_at: std.BTreeMap<u64, u64>
+    /// Each name with what it deleted, sorted and merged, in the order first seen.
+    deleted: Vec<Recorded>
+    deleted_at: std.BTreeMap<str, u64>
+    /// The `ids` and `ds` arrays of the entries read, by type.
+    watched: std.BTreeMap<u64, Watched>
+}
+
+struct ListedClient {
+    client: u64
+    name: str
+}
+
+struct Recorded {
+    name: str
+    ranges: Vec<Range>
+}
+
+struct Watched {
+    name: str
+    ids: bool
+}
+
+/// A client's local deletions are recorded under a name from the call that says so on.
+struct UserMapping {
+    data: u64
+    name: str
+    /// The entry written to: the map under the name, when last looked at.
+    entry: Option<u64>
+}
+
+enum UserJob {
+    /// The store changed: if another map is now under the name, give it what this one knows.
+    Follow(u64)
+    Record { mapping: u64, origin: y.Origin, ranges: Vec<Range> }
+}
+
+struct UserRecords {
+    indexes: Vec<UserIndex>
+    mappings: Vec<UserMapping>
+    jobs: Vec<UserJob>
+    /// Set while a caller further out is going to run the jobs.
+    held: bool
+}
+
+priv fn new_user_records() -> UserRecords {
+    UserRecords { indexes: [], mappings: [], jobs: [], held: false }
+}
+
+/// The user data kept in `store`, or in the root map `users`. It reads what is there at once.
+pub fn Doc.user_data(mut doc: y.Doc, store: Option<y.Map>) -> y.UserData fails { y.TypeMismatch } {
+    let map = match store {
+        .Some(m) => m,
+        .None => doc.map("users")?,
+    }
+    let at = doc.users.indexes.len()
+    doc.users.indexes.push(UserIndex {
+        store: map.index,
+        clients: [],
+        client_at: std.BTreeMap.new(),
+        deleted: [],
+        deleted_at: std.BTreeMap.new(),
+        watched: std.BTreeMap.new(),
+    })
+    for name in map.keys(doc) {
+        read_user(mut doc, at, name)
+    }
+    y.UserData { index: at }
+}
+
+/// Lists the client under the name, and records the document's local deletions under it from the
+/// transaction this is called in on. Nothing stops it: called twice, it records them twice.
+pub fn UserData.set_user_mapping(data: y.UserData, mut tx: y.Txn, client_id: u64, name: str) {
+    if data.index >= tx.doc.users.indexes.len() {
+        return
+    }
+    let store = y.Map { index: tx.doc.users.indexes[data.index].store }
+    if no_entry(tx.doc, store, name) {
+        let user = store.set_map(mut tx, name)
+        let _ids = user.set_array(mut tx, "ids")
+        let _ds = user.set_array(mut tx, "ds")
+    }
+    let entry = entry_of(tx.doc, store.index, name)
+    tx.doc.users.mappings.push(UserMapping { data: data.index, name: name.clone(), entry })
+    if list_of(tx.doc, entry, "ids") is .Some(ids) {
+        append(mut tx, ids, .Number(client_id.to_f64()))
+    }
+}
+
+/// The name the client is listed under: the last one read. A name is never forgotten. An empty name
+/// answers none, as in Yjs.
+pub fn UserData.user_by_client_id(data: y.UserData, doc: y.Doc, client_id: u64) -> Option<str> {
+    if data.index >= doc.users.indexes.len() {
+        return .None
+    }
+    let .Some(at) = doc.users.indexes[data.index].client_at.get_cloned(client_id) else { return .None }
+    let name = doc.users.indexes[data.index].clients[at].name.clone()
+    if name == "" { .None } else { .Some(move name) }
+}
+
+/// The name recorded as having deleted the unit: of several, the first one seen.
+pub fn UserData.user_by_deleted_id(data: y.UserData, doc: y.Doc, id: y.ClientClock) -> Option<str> {
+    if data.index >= doc.users.indexes.len() {
+        return .None
+    }
+    let count = doc.users.indexes[data.index].deleted.len()
+    for i in 0..count {
+        if names_unit(doc.users.indexes[data.index].deleted[i].ranges, id) {
+            return .Some(doc.users.indexes[data.index].deleted[i].name.clone())
+        }
+    }
+    .None
+}
+
+/// How many of the sorted ranges start at or before the unit.
+priv fn ranges_before(ranges: Vec<Range>, client: u64, clock: u64) -> u64 {
+    let low: u64 = 0
+    let high = ranges.len()
+    while low < high {
+        let middle = low + (high - low) / 2
+        let range = ranges[middle]
+        if range.client > client || (range.client == client && range.clock <= clock) {
+            low = middle + 1
+        } else {
+            high = middle
+        }
+    }
+    low
+}
+
+priv fn names_unit(ranges: Vec<Range>, id: y.ClientClock) -> bool {
+    let at = ranges_before(ranges, id.client, id.clock)
+    if at == 0 {
+        return false
+    }
+    let range = ranges[at - 1]
+    range.client == id.client && id.clock - range.clock < range.len
+}
+
+/// Whether Yjs would find nothing under the name and make an entry.
+priv fn no_entry(doc: y.Doc, store: y.Map, name: str) -> bool {
+    if !store.has(doc, name) {
+        return true
+    }
+    // A type reads as undefined, and is something.
+    if store.get_shared(doc, name).is_some() {
+        return false
+    }
+    match store.get(doc, name) {
+        .Some(value) => match value {
+            .Null => true,
+            .Undefined => true,
+            .Bool(b) => !b,
+            .Number(x) => x == 0.0 || x != x,
+            .Bigint(n) => n == 0,
+            .Str(s) => s == "",
+            _ => false,
+        },
+        .None => false,
+    }
+}
+
+priv fn entry_of(doc: y.Doc, store: u64, name: str) -> Option<u64> {
+    let map = y.Map { index: store }
+    match map.get_shared(doc, name) {
+        .Some(shared) => match shared {
+            .Map(m) => .Some(m.index),
+            _ => .None,
+        },
+        .None => .None,
+    }
+}
+
+priv fn list_of(doc: y.Doc, entry: Option<u64>, key: str) -> Option<y.Array> {
+    let .Some(index) = entry else { return .None }
+    let map = y.Map { index }
+    match map.get_shared(doc, key) {
+        .Some(shared) => match shared {
+            .Array(a) => .Some(a),
+            _ => .None,
+        },
+        .None => .None,
+    }
+}
+
+priv fn append(mut tx: y.Txn, list: y.Array, move value: y.Value) {
+    try { list.push(mut tx, [move value])? } catch { _ => assert false }
+}
+
+/// Reads the entry under `name`. What is not as `set_user_mapping` writes it is skipped.
+priv fn read_user(mut doc: y.Doc, at: u64, name: str) {
+    let entry = entry_of(doc, doc.users.indexes[at].store, name)
+    if list_of(doc, entry, "ds") is .Some(ds) {
+        doc.users.indexes[at].watched.insert(ds.index, Watched { name: name.clone(), ids: false })
+        let ranges: Vec<Range> = []
+        for value in ds.to_vec(doc) {
+            read_recorded(value, doc.decode_cap, mut ranges)
+        }
+        sort_and_merge(mut ranges)
+        // In place of what the name had before, as in Yjs.
+        let slot = recorded_at(mut doc.users.indexes[at], name)
+        doc.users.indexes[at].deleted[slot].ranges = move ranges
+    }
+    if list_of(doc, entry, "ids") is .Some(ids) {
+        doc.users.indexes[at].watched.insert(ids.index, Watched { name: name.clone(), ids: true })
+        for value in ids.to_vec(doc) {
+            list_client(mut doc.users.indexes[at], value, name)
+        }
+    }
+}
+
+priv fn recorded_at(mut index: UserIndex, name: str) -> u64 {
+    if index.deleted_at.get_cloned(name) is .Some(slot) {
+        return slot
+    }
+    let slot = index.deleted.len()
+    index.deleted_at.insert(name.clone(), slot)
+    index.deleted.push(Recorded { name: name.clone(), ranges: [] })
+    slot
+}
+
+priv fn list_client(mut index: UserIndex, value: y.Value, name: str) {
+    let .Number(x) = value else { return }
+    if !(x >= 0.0 && x <= 9007199254740991.0 && x == x.floor()) {
+        return
+    }
+    let client = x.to_u64()
+    if index.client_at.get_cloned(client) is .Some(at) {
+        index.clients[at].name = name.clone()
+        return
+    }
+    index.client_at.insert(client, index.clients.len())
+    index.clients.push(ListedClient { client, name: name.clone() })
+}
+
+/// Adds the ranges of one entry of a `ds` array, in no order; nothing if it is not a delete set.
+priv fn read_recorded(value: y.Value, cap: u64, mut ranges: Vec<Range>) {
+    let .Binary(bytes) = value else { return }
+    let read: Vec<Range> = []
+    let decoded = try decode_ranges(bytes.view_of(), cap, mut read)
+    if decoded.is_ok() {
+        for range in read {
+            if range.len > 0 {
+                ranges.push(range)
+            }
+        }
+    }
+}
+
+priv fn decode_ranges(bytes: [u8], cap: u64, mut ranges: Vec<Range>) fails { lib0.Malformed } {
+    let r = std.bytes.Reader.new(bytes)
+    let d = decoder_v1()?
+    let budget = new_budget(cap)
+    read_delete_set(mut d, mut r, mut budget, mut ranges)?
+}
+
+priv fn encode_ranges(ranges: Vec<Range>) -> Vec<u8> {
+    let e = update_encoder(false)
+    write_delete_set(mut e, ranges)
+    e.into_bytes()
+}
+
+/// Reads what the reported transaction did to the type, if a handle watches it. Cleanup calls it
+/// just before the type's observer, as Yjs's observers come before the application's.
+priv fn read_user_changes(mut doc: y.Doc, changed: u64) {
+    // Yjs's observers of the store wait a turn each, in the order the mappings were set, whichever
+    // handle set them.
+    for mapping in 0..doc.users.mappings.len() {
+        let at = doc.users.mappings[mapping].data
+        if doc.users.indexes[at].store == changed {
+            doc.users.jobs.push(.Follow(mapping))
+        }
+    }
+    for at in 0..doc.users.indexes.len() {
+        if doc.users.indexes[at].store == changed {
+            // Every key written to, also one that kept its value, which Yjs reads again.
+            for name in written_keys(doc, changed) {
+                read_user(mut doc, at, name)
+            }
+        }
+        if doc.users.indexes[at].watched.get_cloned(changed) is .Some(watched) {
+            let slot: Option<u64> = if watched.ids { .None } else {
+                .Some(recorded_at(mut doc.users.indexes[at], watched.name))
+            }
+            let list = y.Array { index: changed }
+            for element in list.added(doc) {
+                let .Value(value) = element else { continue }
+                if slot is .Some(s) {
+                    let more: Vec<Range> = []
+                    read_recorded(value, doc.decode_cap, mut more)
+                    if !more.is_empty() {
+                        let ranges = doc.users.indexes[at].deleted[s].ranges.clone()
+                        for range in more {
+                            ranges.push(range)
+                        }
+                        sort_and_merge(mut ranges)
+                        doc.users.indexes[at].deleted[s].ranges = move ranges
+                    }
+                } else {
+                    list_client(mut doc.users.indexes[at], value, watched.name)
+                }
+            }
+        }
+    }
+}
+
+priv fn written_keys(doc: y.Doc, changed: u64) -> Vec<str> {
+    let .Some(at) = doc.reporting.changed.at.get_cloned(changed) else { return [] }
+    doc.reporting.changed.types[at].keys.clone()
+}
+
+/// Queues the recording of what the reported transaction deleted, if it was made here.
+priv fn queue_deletions(mut doc: y.Doc) {
+    if !doc.reporting.local || doc.reporting.deleted.is_empty() {
+        return
+    }
+    for mapping in 0..doc.users.mappings.len() {
+        let origin = doc.reporting.origin.clone()
+        let ranges = doc.reporting.deleted.clone()
+        doc.users.jobs.push(.Record { mapping, origin, ranges })
+    }
+}
+
+/// Runs the queued writes, and those they queue in turn.
+priv fn write_user_data(
+    mut doc: y.Doc,
+    record: (y.Doc, str, y.Origin, [y.DeletedRange]) -> bool,
+    gc_filter: (y.ItemInfo) -> bool,
+    observe: (mut y.Doc, y.Event) -> (),
+) {
+    if doc.users.held || doc.users.jobs.is_empty() {
+        return
+    }
+    doc.users.held = true
+    let next: u64 = 0
+    while next < doc.users.jobs.len() {
+        match std.mem.replace(mut doc.users.jobs[next], .Follow(0)) {
+            .Follow(mapping) => follow(mut doc, mapping, gc_filter, observe),
+            .Record { mapping, origin, ranges } => {
+                let name = doc.users.mappings[mapping].name.clone()
+                let given: Vec<y.DeletedRange> = []
+                for range in ranges {
+                    given.push(.{ client: range.client, clock: range.clock, len: range.len })
+                }
+                if record(doc, name, origin, given.view_of()) {
+                    let entry = doc.users.mappings[mapping].entry
+                    // The arrays of an entry that was removed or replaced are deleted with it, so it
+                    // takes no more. Yjs throws there.
+                    write_entry(mut doc, entry, "ds", .Binary(encode_ranges(ranges)), gc_filter, observe)
+                }
+            }
+        }
+        next += 1
+    }
+    doc.users.jobs.clear()
+    doc.users.held = false
+}
+
+priv fn follow(
+    mut doc: y.Doc,
+    mapping: u64,
+    gc_filter: (y.ItemInfo) -> bool,
+    observe: (mut y.Doc, y.Event) -> (),
+) {
+    let at = doc.users.mappings[mapping].data
+    let name = doc.users.mappings[mapping].name.clone()
+    let entry = entry_of(doc, doc.users.indexes[at].store, name)
+    if entry == doc.users.mappings[mapping].entry {
+        return
+    }
+    doc.users.mappings[mapping].entry = entry
+    let clients: Vec<u64> = []
+    for listed in doc.users.indexes[at].clients {
+        if listed.name == name {
+            clients.push(listed.client)
+        }
+    }
+    for client in clients {
+        write_entry(mut doc, entry, "ids", .Number(client.to_f64()), gc_filter, observe)
+    }
+    if doc.users.indexes[at].deleted_at.get_cloned(name) is .Some(slot) {
+        let bytes = encode_ranges(doc.users.indexes[at].deleted[slot].ranges)
+        write_entry(mut doc, entry, "ds", .Binary(move bytes), gc_filter, observe)
+    }
+}
+
+/// Appends to a list of the entry, if it has one, in a transaction of its own.
+priv fn write_entry(
+    mut doc: y.Doc,
+    entry: Option<u64>,
+    key: str,
+    move value: y.Value,
+    gc_filter: (y.ItemInfo) -> bool,
+    observe: (mut y.Doc, y.Event) -> (),
+) {
+    let .Some(list) = list_of(doc, entry, key) else { return }
+    doc.transact_filtered(.{}, gc_filter, { mut tx => append(mut tx, list, value.clone()) }, observe)
+}
+
+/// `transact_filtered`, for an application that records only some deletions under a user name:
+/// `record` is asked about each recording this call and its observers lead to, with the name, the
+/// origin of the transaction and what it deleted. Yjs takes such a filter in `setUserMapping`;
+/// a document here cannot hold a function. Inside another transaction or an observer, the outer
+/// call's filter stands.
+pub fn Doc.transact_recorded(
+    mut doc: y.Doc,
+    origin: y.Origin,
+    record: (y.Doc, str, y.Origin, [y.DeletedRange]) -> bool,
+    gc_filter: (y.ItemInfo) -> bool,
+    body: (mut y.Txn) -> () fails E,
+    observe: (mut y.Doc, y.Event) -> (),
+) fails E {
+    if doc.open || doc.cleaning || doc.after_all || doc.users.held {
+        doc.transact_filtered(origin, gc_filter, body, observe)?
+    } else {
+        doc.users.held = true
+        // Run when the body fails too: what it wrote stays.
+        defer record_held(mut doc, record, gc_filter, observe)
+        doc.transact_filtered(origin, gc_filter, body, observe)?
+    }
+}
+
+priv fn record_held(
+    mut doc: y.Doc,
+    record: (y.Doc, str, y.Origin, [y.DeletedRange]) -> bool,
+    gc_filter: (y.ItemInfo) -> bool,
+    observe: (mut y.Doc, y.Event) -> (),
+) {
+    doc.users.held = false
+    write_user_data(mut doc, record, gc_filter, observe)
+}

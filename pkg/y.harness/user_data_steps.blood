@@ -1,0 +1,201 @@
+// The user data steps. `oracle/src/user_data.ts` is the other end.
+//
+// user data          = doc:u32, given:u8, map:string?   a handle, numbered in the order they are made
+// set user mapping   = data:u32, client:u64, name:string, record:u8
+//                                                       answers the updates of its transaction
+// user by client ID  = data:u32, client:u64             a name or null
+// user by deleted ID = data:u32, client:u64, clock:u64  a name or null
+// transact recorded  = doc:u32, record:u8, count:u32, operation*
+//
+// `record` names which deletions are recorded under a user name.
+namespace y.harness
+
+const USER_DATA: u8 = 140
+const SET_USER_MAPPING: u8 = 141
+const USER_BY_CLIENT_ID: u8 = 142
+const USER_BY_DELETED_ID: u8 = 143
+const TRANSACT_RECORDED: u8 = 144
+
+const RECORD_ALL: u8 = 0
+const RECORD_NONE: u8 = 1
+const RECORD_A: u8 = 2
+const RECORD_EVEN_CLOCK: u8 = 3
+const RECORD_LONG: u8 = 4
+
+/// One handle and the document it is for.
+@derive(Copy)
+struct UserHandle {
+    data: y.UserData
+    doc: u64
+}
+
+priv fn records(which: u8, name: str, ranges: [y.DeletedRange]) -> bool {
+    if which == RECORD_NONE {
+        return false
+    }
+    if which == RECORD_A {
+        return name == "a"
+    }
+    if which == RECORD_EVEN_CLOCK {
+        for i in 0..ranges.len() {
+            if ranges[i].clock % 2 == 0 {
+                return true
+            }
+        }
+        return false
+    }
+    if which == RECORD_LONG {
+        let units: u64 = 0
+        for i in 0..ranges.len() {
+            units += ranges[i].len
+        }
+        return units > 1
+    }
+    true
+}
+
+priv fn read_record(mut r: std.bytes.Reader) -> u8 fails { BadRequest } {
+    let which = read_u8(mut r)?
+    if which > RECORD_LONG {
+        fail BadRequest {}
+    }
+    which
+}
+
+/// What `ychange` answers when a text difference is labelled with user names: who wrote an added
+/// unit, and who deleted a removed one.
+priv fn user_label(users: Option<y.UserData>, doc: y.Doc, change: y.YChange, id: y.ClientClock) -> y.Value {
+    let name: Option<str> = match users {
+        .Some(data) => match change {
+            .Added => data.user_by_client_id(doc, id.client),
+            .Removed => data.user_by_deleted_id(doc, id),
+        },
+        .None => .None,
+    }
+    let o = y.Object.new()
+    let kind: str = match change {
+        .Added => "added",
+        .Removed => "removed",
+    }
+    o.set("type", .Str(kind))
+    o.set("user", match name {
+        .Some(found) => .Str(found),
+        .None => .Null,
+    })
+    .Object(o)
+}
+
+priv fn read_handle(mut r: std.bytes.Reader, users: Vec<UserHandle>) -> Option<UserHandle> fails { BadRequest } {
+    let index = read_u32(mut r)?.to_u64()
+    if index < users.len() { .Some(users[index]) } else { .None }
+}
+
+priv fn name_wire(name: Option<str>) -> Wire {
+    match name {
+        .Some(found) => string_wire(found),
+        .None => .Null,
+    }
+}
+
+priv fn user_data_step(
+    op: u8,
+    mut r: std.bytes.Reader,
+    mut docs: Vec<y.Doc>,
+    filters: Vec<u8>,
+    mut peers: Peers,
+    mut watches: Vec<Watch>,
+    mut users: Vec<UserHandle>,
+    mut response: std.bytes.Bytes,
+) fails { BadRequest } {
+    if op == USER_DATA {
+        let doc = read_doc(mut r, docs)?
+        let store: Option<str> = if read_u8(mut r)? != 0 { .Some(read_str(mut r)?) } else { .None }
+        let made: Result<y.UserData, y.TypeMismatch> = try user_data_of(mut docs[doc], store)
+        match move made {
+            .Ok(data) => {
+                users.push(UserHandle { data, doc })
+                response.push_byte(NOTHING)
+            }
+            .Err(_) => response.push_byte(ERROR),
+        }
+    } else if op == SET_USER_MAPPING {
+        let found = read_handle(mut r, users)?
+        let client = read_u64(mut r)?
+        let name = read_str(mut r)?
+        let which = read_record(mut r)?
+        let .Some(handle) = found else {
+            response.push_byte(NOTHING)
+            return
+        }
+        let updates: Vec<Wire> = []
+        let data = handle.data
+        let filter = filters[handle.doc]
+        let report_v2 = peers.report_v2
+        docs[handle.doc].transact_recorded(
+            .{},
+            { _, user, _, ranges => records(which, user, ranges) },
+            { item => collects(filter, item) },
+            { mut tx => data.set_user_mapping(mut tx, client, name) },
+            { mut d, event => hear(mut watches[handle.doc], mut d, event, filter, report_v2, mut updates) },
+        )
+        let outcome: Wire = .Array(move updates)
+        record(mut peers, outcome)
+        push_value_result(mut response, outcome)
+    } else if op == USER_BY_CLIENT_ID {
+        let found = read_handle(mut r, users)?
+        let client = read_u64(mut r)?
+        match found {
+            .Some(handle) => {
+                let name = handle.data.user_by_client_id(docs[handle.doc], client)
+                push_value_result(mut response, name_wire(name))
+            }
+            .None => response.push_byte(NOTHING),
+        }
+    } else if op == USER_BY_DELETED_ID {
+        let found = read_handle(mut r, users)?
+        let client = read_u64(mut r)?
+        let id = y.ClientClock { client, clock: read_u64(mut r)? }
+        match found {
+            .Some(handle) => {
+                let name = handle.data.user_by_deleted_id(docs[handle.doc], id)
+                push_value_result(mut response, name_wire(name))
+            }
+            .None => response.push_byte(NOTHING),
+        }
+    } else if op == TRANSACT_RECORDED {
+        let doc = read_doc(mut r, docs)?
+        let which = read_record(mut r)?
+        let operations = read_operations(mut r, 0)?
+        let updates: Vec<Wire> = []
+        let filter = filters[doc]
+        let report_v2 = peers.report_v2
+        // Out of the list, so that a copy can read the others.
+        let current = std.mem.replace(mut docs[doc], y.Doc.new(0, 0))
+        let outcome = try current.transact_recorded(
+            .{},
+            { _, user, _, ranges => records(which, user, ranges) },
+            { item => collects(filter, item) },
+            { mut tx => apply(mut tx, operations, mut docs, doc)? },
+            { mut d, event => hear(mut watches[doc], mut d, event, filter, report_v2, mut updates) },
+        )
+        let _placeholder = std.mem.replace(mut docs[doc], move current)
+        if outcome.is_err() {
+            updates.push(.Null)
+        }
+        let answer: Wire = .Array(move updates)
+        record(mut peers, answer)
+        push_value_result(mut response, answer)
+    } else {
+        fail BadRequest {}
+    }
+}
+
+priv fn user_data_of(mut doc: y.Doc, store: Option<str>) -> y.UserData fails { y.TypeMismatch } {
+    match store {
+        .Some(name) => {
+            let map = doc.map(name)?
+            doc.user_data(.Some(map))?
+        }
+        .None => doc.user_data(.None)?,
+    }
+}

@@ -64,6 +64,16 @@ function name(step: Step): string {
     case 'addToScope':
     case 'track':
       return `${step.op} of undo manager ${step.manager}`
+    case 'userData':
+      return `new user data of doc ${step.doc}`
+    case 'setUserMapping':
+      return `updates of listing ${step.client} as ${inspect(step.name)} with handle ${step.data}, recording ${step.record}`
+    case 'transactRecorded':
+      return `updates of a transaction on doc ${step.doc}, recording ${step.record}`
+    case 'userByClientId':
+      return `user of client ${step.client} by handle ${step.data}`
+    case 'userByDeletedId':
+      return `who deleted ${step.client}:${step.clock} by handle ${step.data}`
     case 'mapGet':
     case 'mapHas':
       return `${step.op} ${inspect(step.map)} ${inspect(step.key)} of doc ${step.doc}`

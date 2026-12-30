@@ -197,6 +197,8 @@ export function snapshotOracle(
   find: (doc: Y.Doc, place: Place) => Shared,
   plain: (value: unknown) => unknown,
   formatted: (value: unknown) => unknown,
+  /** The `ychange` that names users. */
+  label: (doc: Y.Doc, step: { data?: number }) => (change: 'added' | 'removed', id: Y.ID) => unknown,
 ) {
   const made: Made[] = []
 
@@ -287,6 +289,7 @@ export function snapshotOracle(
           (change: string, id: Y.ID) => ({ type: change, user: id.client, clock: id.clock }),
           () => undefined,
           () => true,
+          label(doc, step),
         ][step.ychange]
         const delta = unheard(doc, () =>
           (type as Y.Text).toDelta(snapshot && held(doc, snapshot), previous && held(doc, previous), ychange as never),
