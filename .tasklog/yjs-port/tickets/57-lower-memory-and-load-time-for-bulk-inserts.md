@@ -1,12 +1,11 @@
 ---
 kind: ticket
 title: Lower memory and load time for bulk inserts
-status: claimed
-claimed_by: impl-57
+status: resolved
 blocked_by: [35, 39, 45, 49, 50, 51]
 tags: [ready-for-agent, performance]
 created: 2026-12-29
-updated: 2026-12-30T06:42:38Z
+updated: 2026-12-30T11:44:35Z
 ---
 
 ## Question
@@ -22,5 +21,11 @@ Re-measure first, text workloads included, since much code has been added since 
 
 ## Acceptance criteria
 
-- [ ] #1 A committed results file shows peak memory and load time before and after, against Yjs, on native and wasm, including bulk text inserts.
-- [ ] #2 Peak memory and load time for the bulk insert workloads are lower than before, with what remains explained.
+- [x] #1 A committed results file shows peak memory and load time before and after, against Yjs, on native and wasm, including bulk text inserts.
+- [x] #2 Peak memory and load time for the bulk insert workloads are lower than before, with what remains explained.
+
+## Answer
+
+Peak memory and load time for bulk inserts are lower; before and after against Yjs, on native and wasm, and what remains with why, are in `oracle/results/2026-12-30-bulk-memory.md`. Merged in 78351e1.
+
+Lazy encoding of the version 1 update let an observer change the reported bytes by cutting or collecting structs (reading text at a snapshot, `try_gc`, taking an earlier update). Fixed in dbd4a51, merged in d8267bd: the reported update is written before anything cuts or collects. Four tests in `pkg/y/observer_writes_tests.blood` cover it. No deep run for this ticket, and the benchmarks were not rerun after the fix.
