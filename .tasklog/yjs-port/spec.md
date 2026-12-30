@@ -355,6 +355,9 @@ The one-hour deep run is not a condition for each milestone. It is run once, on 
 
 - Snapshot reads of arrays, maps and attributes check every part of a merged item (Yjs checks only the first). The oracle checks them against `createDocFromSnapshot`.
 - Restoring returns bytes; a snapshot ahead of the document is an ordinary error.
+- `update_at` and `delta_at` tell observers and undo managers nothing (Yjs runs a transaction for both).
+- `encode_v2` and `update_at` fail on a delete range of length zero, which only a v1 snapshot from a peer can hold.
+- Snapshot decoders reject numbers above 2^53-1.
 - Creating a relative position past the end fails. Resolving creates no root. The JSON form keeps a root name of `""`. An unknown tag is a decode error.
 
 ### Undo manager
