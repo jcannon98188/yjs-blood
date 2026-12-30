@@ -10,7 +10,7 @@ const ARRAY_PUSH: u8 = 17
 const ARRAY_UNSHIFT: u8 = 18
 const ARRAY_DELETE: u8 = 19
 
-enum ArrayOperation {
+priv enum ArrayOperation {
     Insert { array: str, index: u64, values: Vec<y.Value> }
     Push { array: str, values: Vec<y.Value> }
     Unshift { array: str, values: Vec<y.Value> }

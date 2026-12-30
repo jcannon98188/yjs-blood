@@ -7,7 +7,7 @@ namespace y
 pub struct NotObserving {}
 
 /// The text whose `Changed` the observer is being told, and its delta once read.
-struct TextEvent {
+priv struct TextEvent {
     text: u64
     delta: Option<Vec<y.Delta>>
 }
@@ -60,7 +60,7 @@ priv enum Gathering {
 }
 
 /// Yjs's `addOp` and the variables it closes over.
-struct Builder {
+priv struct Builder {
     steps: Vec<y.Delta>
     action: Gathering
     /// The units of an insert, while it is text.
@@ -68,19 +68,19 @@ struct Builder {
     retained: u64
     deleted: u64
     /// The formats that hold here.
-    current: Attrs
+    current: Formats
     /// The formats the transaction removed, or left, before here.
-    old: Attrs
+    old: Formats
     /// What a retain changes.
-    changes: Attrs
+    changes: Formats
 }
 
 /// The formats that hold here, as an insert has them.
-priv fn inserted_with(current: Attrs) -> y.Object {
+priv fn inserted_with(current: Formats) -> y.Object {
     let out = y.Object.new()
     for slot in current.slots {
-        if slot is .Some(kept) && !(kept.attr.value is .Null) {
-            out.set(kept.key, kept.attr.value.clone())
+        if slot is .Some(kept) && !(kept.format.value is .Null) {
+            out.set(kept.key, kept.format.value.clone())
         }
     }
     out
@@ -104,7 +104,7 @@ priv fn add_step(mut b: Builder) {
         }
         .Retaining => {
             if b.retained > 0 {
-                let attributes = attrs_object(b.changes)
+                let attributes = formats_object(b.changes)
                 b.steps.push(.Retain(b.retained, attributes))
             }
             b.retained = 0
@@ -134,14 +134,14 @@ priv fn insert_one(mut b: Builder, move what: y.Inserted) {
 }
 
 /// Sets or removes what a retain changes, after closing one under way.
-priv fn change_format(mut b: Builder, name: str, move attr: Attr) {
+priv fn change_format(mut b: Builder, name: str, move format: FormatValue) {
     if b.action is .Retaining {
         add_step(mut b)
     }
-    if attr.value is .Null {
+    if format.value is .Null {
         b.changes.delete(name)
     } else {
-        b.changes.set(name, move attr)
+        b.changes.set(name, move format)
     }
 }
 
@@ -164,9 +164,9 @@ priv fn read_delta_of(mut doc: y.Doc, parent: u64) -> Vec<y.Delta> {
         units: [],
         retained: 0,
         deleted: 0,
-        current: new_attrs(),
-        old: new_attrs(),
-        changes: new_attrs(),
+        current: new_formats(),
+        old: new_formats(),
+        changes: new_formats(),
     }
     let next = doc.store.types[parent].start
     while next is .Some(key) {
@@ -218,7 +218,7 @@ priv fn read_delta_of(mut doc: y.Doc, parent: u64) -> Vec<y.Delta> {
             .Format(boxed) => {
                 let format = boxed.view()
                 let name = format.key.clone()
-                let held = Attr { value: format.value.clone(), object: format.object }
+                let held = FormatValue { value: format.value.clone(), object: format.object }
                 follow_change(mut doc, mut b, key, name, move held, adds, deletes)
             }
             _ => {}
@@ -247,7 +247,7 @@ priv fn follow_change(
     mut b: Builder,
     key: std.SlotMap.Key<Item>,
     name: str,
-    move held: Attr,
+    move held: FormatValue,
     adds: bool,
     deletes: bool,
 ) {
@@ -255,12 +255,12 @@ priv fn follow_change(
     let object = held.object
     if adds {
         if !deletes {
-            if !equal_attrs(or_null(b.current.get(name)), held) {
+            if !equal_formats(or_null(b.current.get(name)), held) {
                 if b.action is .Retaining {
                     add_step(mut b)
                 }
                 // A null is kept here, to remove the format.
-                if equal_attrs(held, or_null(b.old.get(name))) {
+                if equal_formats(held, or_null(b.old.get(name))) {
                     b.changes.delete(name)
                 } else {
                     b.changes.set(name, move held)
@@ -270,9 +270,9 @@ priv fn follow_change(
             }
         }
     } else if deletes {
-        b.old.set(name, Attr { value: value.clone(), object })
+        b.old.set(name, FormatValue { value: value.clone(), object })
         let now = or_null(b.current.get(name))
-        if !equal_attrs(now, held) {
+        if !equal_formats(now, held) {
             if b.action is .Retaining {
                 add_step(mut b)
             }
@@ -280,11 +280,11 @@ priv fn follow_change(
             b.changes.set(name, move now)
         }
     } else if !item(doc.store, key).deleted {
-        b.old.set(name, Attr { value: value.clone(), object })
+        b.old.set(name, FormatValue { value: value.clone(), object })
         match b.changes.get(name) {
             .Some(changed) => {
                 if !(changed.value is .Undefined) {
-                    if !equal_attrs(changed, held) {
+                    if !equal_formats(changed, held) {
                         change_format(mut b, name, move held)
                     } else if !(changed.value is .Null) {
                         delete_item(mut doc.store, mut doc.current.deleted, key)

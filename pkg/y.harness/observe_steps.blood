@@ -16,7 +16,7 @@ const OBSERVE: u8 = 90
 const EVENTS: u8 = 91
 
 /// What the observer of one document does.
-struct Watch {
+priv struct Watch {
     on: bool
     within: Vec<Place>
     /// Whether it reads the delta of each changed text.
@@ -139,7 +139,7 @@ priv fn note_event(
     watch.log.push(.Array(record))
 }
 
-priv fn guids_wire(doc: y.Doc, entries: Vec<y.Subdoc>) -> Wire {
+priv fn guids_wire(doc: y.Doc, entries: Vec<y.SubdocEntry>) -> Wire {
     let out: Vec<Wire> = []
     for entry in entries {
         out.push(string_wire(entry.guid(doc)))

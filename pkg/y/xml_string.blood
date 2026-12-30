@@ -24,7 +24,7 @@ pub fn XmlText.to_string(t: y.XmlText, doc: y.Doc) -> str {
 }
 
 /// What is still to be written.
-enum Piece {
+priv enum Piece {
     Markup(str)
     /// A type, by its index.
     Type(u64)
@@ -118,10 +118,10 @@ priv fn push_attributes(store: Store, index: u64, mut pieces: Vec<Piece>) {
 priv fn push_delta(store: Store, index: u64, mut pieces: Vec<Piece>) {
     for run in runs(store, index) {
         let formats: Vec<(Vec<u16>, str, y.Value)> = []
-        for slot in run.attributes.slots {
+        for slot in run.formats.slots {
             let .Some(set) = slot else { continue }
             if set.key != "__proto__" {
-                formats.push((utf16_of(set.key), set.key.clone(), set.attr.value.clone()))
+                formats.push((utf16_of(set.key), set.key.clone(), set.format.value.clone()))
             }
         }
         formats.sort_by({ a, b => js_order(a.0, b.0) })

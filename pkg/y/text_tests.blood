@@ -26,6 +26,25 @@ test "inserted strings are held in UTF-16 units" {
     check_store(doc.store)
 }
 
+test "an empty write succeeds at any index and writes nothing, as in Yjs" {
+    let doc = Doc.new(7, 0)
+    let t = doc.text("t")?
+    let updates: Vec<Vec<u8>> = []
+    typed(mut doc, mut updates, { mut tx => t.insert(mut tx, 0, "ab")? })?
+    let bold = y.Object.new()
+    bold.set("b", .Bool(true))
+    typed(mut doc, mut updates, { mut tx =>
+        t.insert(mut tx, 9, "")?
+        t.insert_with(mut tx, 9, "", bold) catch { _ => assert false }
+        t.insert_embed(mut tx, 9, .Str(""), y.Object.new()) catch { _ => assert false }
+        t.format(mut tx, 9, 0, bold) catch { _ => assert false }
+        t.delete(mut tx, 9, 0)?
+    })?
+    assert updates.len() == 1
+    assert t.to_str(doc) == "ab" && t.len(doc) == 2
+    check_store(doc.store)
+}
+
 test "an insert goes after what was deleted before its place" {
     let doc = Doc.new(7, 0)
     let t = doc.text("t")?

@@ -20,12 +20,12 @@ pub struct SubdocOptions {
 /// A subdocument entry. Like a shared type's handle it is only a place in one document, and it stays
 /// good after the entry is deleted.
 @derive(Copy, Eq)
-pub struct Subdoc {
+pub struct SubdocEntry {
     priv index: u64
 }
 
 /// What the document knows of one entry. It is never removed, so a handle can always be read.
-struct DocEntry {
+priv struct DocEntry {
     guid: str
     gc: bool
     auto_load: bool
@@ -41,13 +41,13 @@ struct DocEntry {
 }
 
 /// Entry instances in the order they were first marked, with the entry of each.
-struct Marked {
+priv struct Marked {
     order: Vec<(u64, u64)>
     seen: std.BTreeMap<u64, bool>
 }
 
 /// One transaction's `subdocsAdded`, `subdocsRemoved` and `subdocsLoaded`. Each holds instances.
-struct SubdocChanges {
+priv struct SubdocChanges {
     /// By instance, which is the order they are added in: each is new when it is.
     added: std.BTreeMap<u64, u64>
     removed: Marked
@@ -118,7 +118,7 @@ priv fn note_removed(mut store: Store, index: u64) {
 }
 
 /// Tells this document to load the entry: it is reported loaded, once.
-pub fn Subdoc.load(s: y.Subdoc, mut tx: y.Txn) {
+pub fn SubdocEntry.load(s: y.SubdocEntry, mut tx: y.Txn) {
     let store_index = s.index
     let entry = tx.doc.store.docs[store_index]
     if !entry.gone && !entry.should_load {
@@ -130,7 +130,7 @@ pub fn Subdoc.load(s: y.Subdoc, mut tx: y.Txn) {
 
 /// Yjs's `Doc.destroy` on a subdocument: the entry goes back to as a peer would read it, unloaded,
 /// and is reported removed and added. Once a deletion has been reported it does nothing.
-pub fn Subdoc.destroy(s: y.Subdoc, mut tx: y.Txn) {
+pub fn SubdocEntry.destroy(s: y.SubdocEntry, mut tx: y.Txn) {
     let index = s.index
     if tx.doc.store.docs[index].gone {
         return
@@ -147,37 +147,37 @@ pub fn Subdoc.destroy(s: y.Subdoc, mut tx: y.Txn) {
     }
 }
 
-priv fn marked_entries(marked: Marked) -> Vec<y.Subdoc> {
-    let found: Vec<y.Subdoc> = []
+priv fn marked_entries(marked: Marked) -> Vec<y.SubdocEntry> {
+    let found: Vec<y.SubdocEntry> = []
     for (_instance, index) in marked.order {
-        found.push(y.Subdoc { index })
+        found.push(y.SubdocEntry { index })
     }
     found
 }
 
-priv fn mapped_entries(entries: std.BTreeMap<u64, u64>) -> Vec<y.Subdoc> {
-    let found: Vec<y.Subdoc> = []
-    entries.for_each({ _, index => found.push(y.Subdoc { index }) })
+priv fn mapped_entries(entries: std.BTreeMap<u64, u64>) -> Vec<y.SubdocEntry> {
+    let found: Vec<y.SubdocEntry> = []
+    entries.for_each({ _, index => found.push(y.SubdocEntry { index }) })
     found
 }
 
 /// The entries the reported transaction put in the document.
-pub fn Doc.subdocs_added(doc: y.Doc) -> Vec<y.Subdoc> {
+pub fn Doc.subdocs_added(doc: y.Doc) -> Vec<y.SubdocEntry> {
     mapped_entries(doc.reporting.subdocs.added)
 }
 
 /// The entries the reported transaction told this document to load.
-pub fn Doc.subdocs_loaded(doc: y.Doc) -> Vec<y.Subdoc> {
+pub fn Doc.subdocs_loaded(doc: y.Doc) -> Vec<y.SubdocEntry> {
     marked_entries(doc.reporting.subdocs.loaded)
 }
 
 /// The entries the reported transaction took out. Their GUIDs can still be read.
-pub fn Doc.subdocs_removed(doc: y.Doc) -> Vec<y.Subdoc> {
+pub fn Doc.subdocs_removed(doc: y.Doc) -> Vec<y.SubdocEntry> {
     marked_entries(doc.reporting.subdocs.removed)
 }
 
 /// The entries in the document, as of the last `Subdocs` event.
-pub fn Doc.subdocs(doc: y.Doc) -> Vec<y.Subdoc> {
+pub fn Doc.subdocs(doc: y.Doc) -> Vec<y.SubdocEntry> {
     mapped_entries(doc.store.held)
 }
 
@@ -291,7 +291,7 @@ priv fn read_entry(move guid: str, options: y.Value) -> DocEntry fails { lib0.Ma
 
 /// A document for the entry, which the app keeps and syncs (ADR 0004). It has the entry's GUID and
 /// `gc`, and this document's client ID and `collectionid`. `seed` is as in `Doc.new`.
-pub fn Doc.open_subdoc(doc: y.Doc, entry: y.Subdoc, seed: u64) -> y.Doc {
+pub fn Doc.open_subdoc(doc: y.Doc, entry: y.SubdocEntry, seed: u64) -> y.Doc {
     let opened = Doc.new(doc.client_id, seed)
     opened.guid = doc.store.docs[entry.index].guid.clone()
     opened.gc = doc.store.docs[entry.index].gc
@@ -386,11 +386,11 @@ pub fn Map.set_subdoc(
     mut tx: y.Txn,
     key: str,
     options: y.SubdocOptions,
-) -> y.Subdoc fails { y.ValueError } {
+) -> y.SubdocEntry fails { y.ValueError } {
     let entry = new_entry(mut tx.doc, options)?
     let index = keep_entry(mut tx.doc.store, move entry)
     place_entry(mut tx.doc, m.index, key, .Doc(index))
-    y.Subdoc { index }
+    y.SubdocEntry { index }
 }
 
 /// Puts a new subdocument entry before the value at `index`.
@@ -399,14 +399,14 @@ pub fn Array.insert_subdoc(
     mut tx: y.Txn,
     index: u64,
     options: y.SubdocOptions,
-) -> y.Subdoc fails { y.LengthExceeded, y.ValueError } {
+) -> y.SubdocEntry fails { y.LengthExceeded, y.ValueError } {
     let entry = new_entry(mut tx.doc, options)?
     let left = left_of(mut tx.doc, a.index, index)?
     put_subdoc(mut tx.doc, a.index, left, move entry)
 }
 
 /// Puts a new subdocument entry at the very end.
-pub fn Array.push_subdoc(a: y.Array, mut tx: y.Txn, options: y.SubdocOptions) -> y.Subdoc fails { y.ValueError } {
+pub fn Array.push_subdoc(a: y.Array, mut tx: y.Txn, options: y.SubdocOptions) -> y.SubdocEntry fails { y.ValueError } {
     let entry = new_entry(mut tx.doc, options)?
     let left = last_item(tx.doc.store, a.index)
     put_subdoc(mut tx.doc, a.index, left, move entry)
@@ -417,18 +417,18 @@ priv fn put_subdoc(
     parent: u64,
     left: Option<std.SlotMap.Key<Item>>,
     move entry: DocEntry,
-) -> y.Subdoc {
+) -> y.SubdocEntry {
     let right = match left {
         .Some(key) => item(doc.store, key).right,
         .None => doc.store.types[parent].start,
     }
     let index = keep_entry(mut doc.store, move entry)
     let _written = place_item(mut doc, parent, left, right, .Doc(index))
-    y.Subdoc { index }
+    y.SubdocEntry { index }
 }
 
 /// The entry at `index`, if the value there is one.
-pub fn Array.get_subdoc(a: y.Array, doc: y.Doc, index: u64) -> Option<y.Subdoc> {
+pub fn Array.get_subdoc(a: y.Array, doc: y.Doc, index: u64) -> Option<y.SubdocEntry> {
     if index >= visible_len(doc.store, a.index) {
         return .None
     }
@@ -437,39 +437,39 @@ pub fn Array.get_subdoc(a: y.Array, doc: y.Doc, index: u64) -> Option<y.Subdoc> 
 }
 
 /// The entry under `key`, if it is one.
-pub fn Map.get_subdoc(m: y.Map, doc: y.Doc, key: str) -> Option<y.Subdoc> {
+pub fn Map.get_subdoc(m: y.Map, doc: y.Doc, key: str) -> Option<y.SubdocEntry> {
     match doc.store.types[m.index].map.get_cloned(key) {
         .Some(current) => if item(doc.store, current).deleted { .None } else { doc_entry_of(doc.store, current) },
         .None => .None,
     }
 }
 
-priv fn doc_entry_of(store: Store, key: std.SlotMap.Key<Item>) -> Option<y.Subdoc> {
+priv fn doc_entry_of(store: Store, key: std.SlotMap.Key<Item>) -> Option<y.SubdocEntry> {
     let found = item(store, key)
     match found.content {
-        .Doc(index) => .Some(y.Subdoc { index }),
+        .Doc(index) => .Some(y.SubdocEntry { index }),
         _ => .None,
     }
 }
 
-pub fn Subdoc.guid(s: y.Subdoc, doc: y.Doc) -> str {
+pub fn SubdocEntry.guid(s: y.SubdocEntry, doc: y.Doc) -> str {
     doc.store.docs[s.index].guid.clone()
 }
 
-pub fn Subdoc.gc(s: y.Subdoc, doc: y.Doc) -> bool {
+pub fn SubdocEntry.gc(s: y.SubdocEntry, doc: y.Doc) -> bool {
     doc.store.docs[s.index].gc
 }
 
-pub fn Subdoc.auto_load(s: y.Subdoc, doc: y.Doc) -> bool {
+pub fn SubdocEntry.auto_load(s: y.SubdocEntry, doc: y.Doc) -> bool {
     doc.store.docs[s.index].auto_load
 }
 
 /// Whether this document is told to load it.
-pub fn Subdoc.should_load(s: y.Subdoc, doc: y.Doc) -> bool {
+pub fn SubdocEntry.should_load(s: y.SubdocEntry, doc: y.Doc) -> bool {
     doc.store.docs[s.index].should_load
 }
 
 /// What the app put on the entry, or null.
-pub fn Subdoc.meta(s: y.Subdoc, doc: y.Doc) -> y.Value {
+pub fn SubdocEntry.meta(s: y.SubdocEntry, doc: y.Doc) -> y.Value {
     doc.store.docs[s.index].meta.clone()
 }

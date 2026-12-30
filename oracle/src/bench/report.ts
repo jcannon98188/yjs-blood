@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { blood } from '../port.ts'
 import type { Verdict } from './check.ts'
 import type { Measured, Port } from './measure.ts'
+import type { Loaded, X100 } from './x100.ts'
 import { ENCODES, type Workload } from './workloads.ts'
 
 export type Result = { workload: Workload; small: Measured; big: Measured; verdicts: Verdict[] }
@@ -60,7 +61,25 @@ function rows(name: string, n: number, { yjs, native, wasm }: Measured): string[
   ]
 }
 
-export function report(results: Result[], reps: number): string {
+function x100Section({ bytes, yjs, native, wasm, trap }: X100): string[] {
+  const line = (side: string, { load, encode, memory }: Loaded) =>
+    `| ${side} | ${figure(load)} | ${figure(encode)} | ${mebibytes(memory)} |`
+  return [
+    '## B4x100',
+    '',
+    `The editing trace written 100 times into one text, a document of ${mebibytes(bytes)} MiB as one update. Yjs writes it: 26 million edits do not fit in one call of the harness, so the port’s apply of them is not measured, and there is no growth check.`,
+    '',
+    '| | load | encode | memory |',
+    '| --- | ---: | ---: | ---: |',
+    line('Yjs', yjs),
+    line('native', native),
+    wasm ? line('wasm', wasm) : '| wasm | trapped | | |',
+    ...(trap === undefined ? [] : ['', `The wasm run failed: ${trap}`]),
+    '',
+  ]
+}
+
+export function report(results: Result[], reps: number, x100?: X100): string {
   const failed = results.flatMap((r) => r.verdicts.filter((v) => v.failed))
   return [
     '# Benchmarks',
@@ -105,5 +124,6 @@ export function report(results: Result[], reps: number): string {
           .join(' | ')} |`,
     ),
     '',
+    ...(x100 ? x100Section(x100) : []),
   ].join('\n')
 }

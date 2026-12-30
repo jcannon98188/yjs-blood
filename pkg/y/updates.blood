@@ -4,7 +4,7 @@
 namespace y
 
 /// An update's structs, in the order they are written, and its delete set.
-struct Update {
+priv struct Update {
     structs: Vec<StructRef>
     deletes: Vec<Range>
 }
@@ -55,13 +55,13 @@ priv fn take_blocks(
 
 /// The structs of one client that are being written, and the blocks already done: a block starts
 /// with how many structs it has, which is known only at its end.
-struct StructWriter {
+priv struct StructWriter {
     client: u64
     written: u64
     blocks: Vec<Written>
 }
 
-struct Written {
+priv struct Written {
     count: u64
     bytes: Vec<u8>
 }
@@ -127,13 +127,13 @@ priv fn slice_struct(move ref: StructRef, diff: u64) -> StructRef {
 }
 
 /// The structs of one update still to be merged, the next one last.
-struct Source {
+priv struct Source {
     refs: Vec<StructRef>
 }
 
 /// Where the next struct of a source is.
 @derive(Copy)
-struct Head {
+priv struct Head {
     client: u64
     clock: u64
     end: u64
@@ -146,8 +146,11 @@ priv fn head(sources: Vec<Source>) -> Option<Head> {
     if sources.is_empty() || sources[0].refs.is_empty() {
         return .None
     }
-    let ref = sources[0].refs[sources[0].refs.len() - 1]
-    .Some(Head { client: ref.id.client, clock: ref.id.clock, end: ref.id.clock + ref.len, skip: ref.skip, gc: ref.content is .Gc })
+    .Some(head_of(sources[0].refs[sources[0].refs.len() - 1]))
+}
+
+priv fn head_of(ref: StructRef) -> Head {
+    Head { client: ref.id.client, clock: ref.id.clock, end: ref.id.clock + ref.len, skip: ref.skip, gc: ref.content is .Gc }
 }
 
 priv fn take_head(mut sources: Vec<Source>) -> Option<StructRef> {
@@ -180,16 +183,9 @@ priv fn sort_sources(mut sources: Vec<Source>) {
     let kept: Vec<u64> = []
     for i in 0..sources.len() {
         if !sources[i].refs.is_empty() {
-            let ref = sources[i].refs[sources[i].refs.len() - 1]
             kept.push(i)
             order.push(heads.len())
-            heads.push(Head {
-                client: ref.id.client,
-                clock: ref.id.clock,
-                end: ref.id.clock + ref.len,
-                skip: ref.skip,
-                gc: ref.content is .Gc,
-            })
+            heads.push(head_of(sources[i].refs[sources[i].refs.len() - 1]))
         }
     }
     let sorted = loop (i: u64 = 1) {
@@ -437,7 +433,7 @@ priv fn diff_decoded(move update: Update, state: std.BTreeMap<u64, u64>) -> Upda
     let writing: Option<u64> = .None
     while pop_last(mut refs) is .Some(next) {
         let client = next.id.client
-        if writing == Option.Some(client) {
+        if writing == .Some(client) {
             out.push(move next)
             continue
         }

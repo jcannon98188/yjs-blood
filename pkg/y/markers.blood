@@ -9,14 +9,14 @@ const MAX_MARKERS: u64 = 80
 
 /// A cached place: an item and the units before it.
 @derive(Copy)
-struct Marker {
+priv struct Marker {
     at: std.SlotMap.Key<Item>
     index: i64
     /// When it was last used.
     stamp: u64
 }
 
-struct Markers {
+priv struct Markers {
     list: Vec<Marker>
     /// Yjs's `item.marker`, by slot. It outlives the marker when the list is cleared.
     flagged: std.BTreeMap<u64, bool>

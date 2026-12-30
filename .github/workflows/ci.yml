@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      # The version workspace.blood pins.
+      BLOOD_VERSION: 0.0.26
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: oracle/package-lock.json
+
+      # clang and wasm-ld link the three targets; the benchmark tests use /usr/bin/time.
+      - name: Install system tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld time
+
+      # blood and its std-store have to stay together.
+      - name: Install Blood
+        run: |
+          set -euo pipefail
+          archive="blood-$BLOOD_VERSION-linux-x86_64.tar.gz"
+          base="https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION"
+          cd "$RUNNER_TEMP"
+          curl -fsSL "$base/$archive" -o "$archive"
+          curl -fsSL "$base/SHA256SUMS.txt" -o SHA256SUMS.txt
+          grep "  $archive\$" SHA256SUMS.txt | sha256sum -c
+          mkdir -p "$HOME/.local/blood"
+          tar -xzf "$archive" -C "$HOME/.local/blood"
+          echo "$HOME/.local/blood" >> "$GITHUB_PATH"
+
+      - run: npm ci
+        working-directory: oracle
+
+      - run: blood check
+      - run: blood lint
+      - run: blood test
+
+      # Builds native, wasm32-wasip1 and wasm32-unknown-unknown, and runs each against Yjs.
+      - name: Build every target and compare with Yjs
+        run: node oracle/src/run.ts
+
+      - run: npm run typecheck
+        working-directory: oracle
+      - run: npm test
+        working-directory: oracle

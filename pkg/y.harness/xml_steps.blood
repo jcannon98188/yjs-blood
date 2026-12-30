@@ -29,12 +29,12 @@ const XML_TEXT_KIND: u8 = 5
 const XML_HOOK_KIND: u8 = 6
 
 /// A kind of type and, for an element or a hook, its name.
-struct NewType {
+priv struct NewType {
     kind: u8
     name: str
 }
 
-enum XmlOperation {
+priv enum XmlOperation {
     Insert { fragment: str, index: u64, node: NewType }
     Push { fragment: str, node: NewType }
     Delete { fragment: str, index: u64, length: u64 }
@@ -44,7 +44,7 @@ enum XmlOperation {
 
 /// What a `WITHIN` or a root name points the child operations at.
 @derive(Copy)
-enum Parent {
+priv enum Parent {
     Fragment(y.XmlFragment)
     Element(y.XmlElement)
 }

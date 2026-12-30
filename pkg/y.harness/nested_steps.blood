@@ -32,25 +32,25 @@ const ARRAY_KIND: u8 = 0
 const MAP_KIND: u8 = 1
 const TEXT_KIND: u8 = 2
 
-enum Segment {
+priv enum Segment {
     Index(u64)
     Key(str)
 }
 
 /// A root and the way down from it.
-struct Place {
+priv struct Place {
     kind: u8
     name: str
     path: Vec<Segment>
 }
 
 /// A type to copy, in the document that holds it.
-struct Source {
+priv struct Source {
     doc: u64
     place: Place
 }
 
-enum NestedOperation {
+priv enum NestedOperation {
     InsertType { array: str, index: u64, made: NewType }
     PushType { array: str, made: NewType }
     SetType { map: str, key: str, made: NewType }
@@ -304,7 +304,7 @@ priv fn apply_nested_operation(
         }
         .InsertSubdoc { array, index, options } => {
             let handle = array_in(mut tx, array, target)?
-            let written: Option<y.Subdoc> = try handle.insert_subdoc(mut tx, index, subdoc_options(options))
+            let written: Option<y.SubdocEntry> = try handle.insert_subdoc(mut tx, index, subdoc_options(options))
             if written.is_none() {
                 fail ScriptFailed {}
             }

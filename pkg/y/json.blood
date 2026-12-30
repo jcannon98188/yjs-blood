@@ -197,7 +197,7 @@ priv fn write_number(mut out: std.bytes.Bytes, x: f64) {
 }
 
 /// An array or object that is being read.
-enum Open {
+priv enum Open {
     Items(Vec<y.Value>)
     /// The key is of the value being read.
     Properties { object: y.Object, key: str }
@@ -273,7 +273,7 @@ pub fn Value.from_json(text: str) -> y.Value fails { y.JsonError } {
     result
 }
 
-struct Parser {
+priv struct Parser {
     text: str
     at: u64
 }

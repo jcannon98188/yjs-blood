@@ -79,7 +79,7 @@ A whole-store check (list, tree order, sums, heights and balance, type lengths) 
 - One number case, an `f64`. `-0` survives. A decoded NaN keeps its bits; the constructor turns a newly made NaN into `0x7ff8000000000000`. Helpers take Blood integers and fail above 2^53.
 - The object case is its own type in JavaScript property order: keys `0` to `4294967294` in numeric order, then the rest in insertion order. The `any` decoder drops `__proto__`; JSON parsing keeps it.
 - `str` for values and keys; a lone surrogate becomes U+FFFD. Document text is `Vec<u16>`, and the API takes and returns `str`.
-- Values nest at most 512 deep. Beyond that, decoding and construction fail.
+- Values nest at most 512 deep. Beyond that, decoding, JSON reading and writing, and every call that takes a value fail. A `y.Value` built by the app is a plain enum, so its depth is checked where the library takes it, not where it is built.
 - `==` is deep and structural. Formatting uses Yjs's rule instead: a stored value equals itself; otherwise `===` for plain values, one level deep for objects and arrays, and separately created nested containers are unequal. Formatting code tracks which stored item a value came from.
 - `y` exposes JSON reading and writing of `Value` with `JSON.stringify`'s exact output, including ECMAScript number formatting and string escaping.
 
@@ -127,7 +127,7 @@ The operations, edge cases and neighbour choices are those of Yjs; the inventory
 
 - One `Delta` type for `to_delta`, `apply_delta` and event deltas: `Insert(content, attributes)`, `Retain(n, attributes)`, `Delete(n)`. Content is a string, a value (embed), a shared type handle or a subdocument entry. Empty attributes mean none; a null value in a change means the format was removed.
 - `insert(tx, i, s)` inherits the formats at `i`; `insert_with(tx, i, s, attrs)` gives exactly `attrs`. Embed methods take required attributes and inherit nothing.
-- `insert`, `insert_embed`, `delete` and `format` fail past the end.
+- `insert`, `insert_embed`, `delete` and `format` fail past the end. An empty write (inserting `""` as text or as an embed, or `delete` or `format` of length 0) does nothing and succeeds at any index, as Yjs's do.
 - `apply_delta` checks the whole delta before writing. It stays lenient past the end as Yjs is. `apply_delta_drop_final_newline` (name indicative) is `sanitize: false`.
 - A null format value removes the format; undefined is rejected.
 - `text.delta(mut doc, observe)` is the only way to read an event delta. The first read may delete redundant format items. It is cached until the observer returns and fails outside one. `to_delta` does not write.
@@ -331,7 +331,7 @@ The one-hour deep run is not a condition for each milestone. It is run once, on 
 
 ### Text and XML
 
-- Text writes past the end fail (Yjs appends, truncates, pads or ignores). `insert` does not add null keys to the caller's attributes. `apply_delta` rejects shared types and subdocuments. Undefined format values fail at the call.
+- Text writes past the end fail (Yjs appends, truncates, pads or ignores), except the empty writes, which do nothing in both. `insert` does not add null keys to the caller's attributes. `apply_delta` rejects shared types and subdocuments. Undefined format values fail at the call.
 - "Insert a copy" keeps text attributes, `XmlText` attributes and copies `XmlHook` nesting deeply, where `clone` does not.
 - `toDOM` is omitted. XML children inserted through the API are XML nodes only. Query and walker skip non-nodes where Yjs throws. Case mapping ignores locale.
 - "Insert a copy" of an element or a text also copies shared types held in its attributes (Yjs `clone` throws for an element; for a text it drops the attributes).

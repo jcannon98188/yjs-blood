@@ -5,7 +5,8 @@ import { grows } from '../src/bench/growth.ts'
 import { buildForBench, measure, type Measured, type Plant } from '../src/bench/measure.ts'
 // Before anything that loads lib0, as it sets the clock.
 import { runKeeping, runOnYjs } from '../src/yjs.ts'
-import type * as Y from 'yjs'
+import * as Y from 'yjs'
+import { b4Document, measureLoad } from '../src/bench/x100.ts'
 import { emptied, WORKLOADS } from '../src/bench/workloads.ts'
 import type { Step } from '../src/script.ts'
 
@@ -70,6 +71,41 @@ test('every text workload of B1 writes what it says, with no transaction failing
     assert.ok(last.kind === 'value' && typeof last.value === 'string', workload.name)
     // All but the two that delete leave at least a unit for each of the 100.
     if (!workload.name.includes('delete')) assert.ok(last.value.length >= 100, workload.name)
+  }
+})
+
+test('the XML and formatting workloads write what they say, with no transaction failing', () => {
+  for (const [prefix, written] of [
+    ['XML ', (doc: Y.Doc) => doc.getXmlFragment('f').toString().includes('<')],
+    ['formatting ', (doc: Y.Doc) => doc.getText('text').toDelta().some((op: { attributes?: object }) => op.attributes)],
+  ] as const) {
+    const named = WORKLOADS.filter((workload) => workload.name.startsWith(prefix))
+    assert.ok(named.some((w) => w.name.endsWith(', received')) && named.some((w) => !w.name.endsWith(', received')), prefix)
+    for (const workload of named) {
+      const docs: Y.Doc[] = []
+      const results = runKeeping(workload.steps(100), docs)
+      assert.ok(results.every((result) => result.kind === 'nothing' || result.kind !== 'error'), workload.name)
+      assert.ok(results.every((result) => result.kind !== 'value' || !(result.value as unknown[]).includes(null)), workload.name)
+      assert.ok(written(docs[0]), workload.name)
+    }
+  }
+})
+
+test('B4x100 writes the trace once for each copy, and its load is measured on all three', () => {
+  const text = (update: Uint8Array) => {
+    const doc = new Y.Doc()
+    Y.applyUpdate(doc, update)
+    return doc.getText('text').toString()
+  }
+  const once = text(b4Document(1, 500))
+  assert.ok(once.length > 100)
+  assert.equal(text(b4Document(3, 500)), once.repeat(3))
+  const builds = buildForBench()
+  try {
+    const { yjs, native, wasm } = measureLoad(builds, b4Document(2, 2_000), 1)
+    assert.ok(yjs.load > 0 && yjs.encode > 0 && native.memory > 0 && wasm !== undefined && wasm.memory > 0)
+  } finally {
+    builds.remove()
   }
 })
 

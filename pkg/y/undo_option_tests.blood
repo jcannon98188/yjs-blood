@@ -14,7 +14,7 @@ test "an observer keeps a transaction from being recorded, by what it reads of i
     let um = doc.undo_manager(.Document, .{})
     write(mut doc, t, .{}, 0, "a")
     doc.transact(.{}, { mut tx =>
-        tx.set_meta("skip", .Bool(true))
+        assert (try tx.set_meta("skip", .Bool(true))).is_ok()
         t.insert(mut tx, 1, "b") catch { y.LengthExceeded {} => assert false }
     }, { mut d, event =>
         if event is .CaptureTransaction(asking) && d.meta("skip").is_some() {
@@ -40,7 +40,7 @@ priv fn log_stack(mut seen: Vec<str>, mut doc: y.Doc, event: y.Event) {
     let marks = if stack.item.meta(doc, "n") is .Some(.Str(s)) { s } else { "" }
     let kind = if stack.stack is .Undo { "undo" } else { "redo" }
     seen.push("${name} ${kind}${marks}")
-    stack.item.set_meta(mut doc, "n", .Str("${marks}+"))
+    assert (try stack.item.set_meta(mut doc, "n", .Str("${marks}+"))).is_ok()
 }
 
 priv fn write_heard(mut doc: y.Doc, t: y.Text, mut seen: Vec<str>, s: str) {
@@ -82,7 +82,7 @@ test "a stack event follows the Changed events, and its item's meta is gone once
             seen.push("changed")
         } else if event is .StackItemAdded(added) {
             seen.push("added")
-            added.item.set_meta(mut d, "n", .Str("kept"))
+            assert (try added.item.set_meta(mut d, "n", .Str("kept"))).is_ok()
             held = .Some(added.item)
         }
     })

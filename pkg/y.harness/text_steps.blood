@@ -22,7 +22,7 @@ const TEXT_REMOVE_ATTRIBUTE: u8 = 39
 const TEXT_INSERT_INTO: u8 = 40
 const TEXT_CLEANUP: u8 = 41
 
-enum TextOperation {
+priv enum TextOperation {
     Insert { text: str, index: u64, string: str }
     Delete { text: str, index: u64, length: u64 }
     Format { text: str, index: u64, length: u64, attributes: y.Object }
@@ -197,13 +197,13 @@ priv fn inserts_wire(delta: Vec<y.Delta>) -> Wire {
     let steps: Vec<Wire> = []
     for step in delta {
         let .Insert(content, attributes) = step else { assert false }
-        let attrs = value_wire(.Object(attributes.clone()))
+        let formats = value_wire(.Object(attributes.clone()))
         steps.push(match content {
-            .Str(s) => .Array([.Number(0.0f64.to_bits()), string_wire(s), attrs]),
-            .Embed(value) => .Array([.Number(0.0f64.to_bits()), value_wire(value), attrs]),
+            .Str(s) => .Array([.Number(0.0f64.to_bits()), string_wire(s), formats]),
+            .Embed(value) => .Array([.Number(0.0f64.to_bits()), value_wire(value), formats]),
             .Shared(shared) => {
                 let kind = kind_of(shared).to_f64()
-                .Array([.Number(1.0f64.to_bits()), .Number(kind.to_bits()), attrs])
+                .Array([.Number(1.0f64.to_bits()), .Number(kind.to_bits()), formats])
             }
         })
     }

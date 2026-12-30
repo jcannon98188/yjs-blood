@@ -137,6 +137,29 @@ test "nesting up to 512 is written, and beyond that setting fails with an ordina
     assert updates == 0 && !m.has(doc, "d")
 }
 
+test "a note on a transaction or a stack item nests no deeper than any value" {
+    let doc = Doc.new(7, 0)
+    let t = doc.text("t")?
+    let um = doc.undo_manager(.Document, .{})
+    let item: Option<y.StackItem> = .None
+    doc.transact(.{}, { mut tx =>
+        tx.set_meta("k", nested(512, .Null))?
+        assert (try tx.set_meta("d", nested(513, .Null))).is_err()
+        assert tx.meta("d").is_none()
+        t.insert(mut tx, 0, "a") catch { y.LengthExceeded {} => assert false }
+    }, { mut d, event =>
+        if event is .StackItemAdded(added) {
+            item = .Some(added.item)
+        }
+        assert (try d.set_meta("d", nested(513, .Null))).is_err()
+    })?
+    let .Some(held) = item else { assert false }
+    held.set_meta(mut doc, "k", nested(512, .Null))?
+    assert (try held.set_meta(mut doc, "d", nested(513, .Null))).is_err()
+    assert held.meta(doc, "k").is_some() && held.meta(doc, "d").is_none()
+    assert um.can_undo(doc)
+}
+
 test "an object with a constructor key cannot be an entry, as Yjs throws, but can be inside one" {
     let doc = Doc.new(7, 0)
     let m = doc.map("m")?

@@ -180,11 +180,11 @@ test "an observer is told the origin, whether the change is local, and the trans
     let typist = y.Origin { kind: "typist", id: 3 }
     doc.transact(typist, { mut tx =>
         assert tx.meta("first") is .Some(a) && a == .Str("observer")
-        tx.set_meta("second", .Str("body"))
+        tx.set_meta("second", .Str("body"))?
         m.set(mut tx, "k", .Number(1.0))?
     }, { mut d, event =>
         if event == .BeforeTransaction {
-            d.set_meta("first", .Str("observer"))
+            assert (try d.set_meta("first", .Str("observer"))).is_ok()
         }
         if event == .AfterTransaction {
             assert d.origin() == typist

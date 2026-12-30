@@ -124,8 +124,9 @@ pub fn RelativePosition.encode(p: y.RelativePosition) -> Vec<u8> {
     lib0.Encoder.into_bytes(move e)
 }
 
-/// Reads the binary form. Bytes past it are ignored, as in Yjs.
-pub fn RelativePosition.decode(bytes: [u8]) -> y.RelativePosition fails { y.Malformed } {
+/// Reads the binary form. Bytes past it are ignored, as in Yjs. It takes the `limits` every decoder
+/// without a document takes; a position holds no structs, values or delete ranges for it to count.
+pub fn RelativePosition.decode(bytes: [u8], limits: y.Limits) -> y.RelativePosition fails { y.Malformed } {
     let read = try read_position(bytes)
     let .Ok(position) = move read else { fail y.Malformed {} }
     position

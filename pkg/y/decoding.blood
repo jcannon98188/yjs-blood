@@ -9,7 +9,7 @@ pub struct Malformed {}
 
 /// What one update may still decode to. A few bytes of v2 can declare millions of structs.
 @derive(Copy)
-struct Budget {
+priv struct Budget {
     left: u64
     /// Whether it ran out, which refuses the whole update.
     over: bool
@@ -29,7 +29,7 @@ priv fn spend(mut budget: Budget) fails { lib0.Malformed } {
 }
 
 /// A struct as an update holds it.
-struct StructRef {
+priv struct StructRef {
     id: Id
     len: u64
     origin: Option<Id>
@@ -52,7 +52,7 @@ struct StructRef {
 }
 
 /// The structs of one client.
-struct Refs {
+priv struct Refs {
     client: u64
     refs: Vec<StructRef>
 }
@@ -261,7 +261,7 @@ priv fn checked_end(clock: u64, len: u64) fails { lib0.Malformed } {
 }
 
 /// An array or an object still being read.
-enum Reading {
+priv enum Reading {
     Array { values: Vec<y.Value>, left: u64 }
     Object { object: y.Object, key: str, left: u64 }
 }

@@ -5,12 +5,12 @@ namespace y
 
 /// The `clock`th unit a client wrote.
 @derive(Copy, Eq)
-struct Id {
+priv struct Id {
     client: u64
     clock: u64
 }
 
-enum Content {
+priv enum Content {
     /// One value a unit.
     Any(Values)
     /// One value a unit, held in an update as JSON text each. Yjs reads it and no longer writes it
@@ -35,14 +35,14 @@ enum Content {
     Gc
 }
 
-struct FormatContent {
+priv struct FormatContent {
     key: str
     value: y.Value
     /// Tells stored values apart where Yjs compares them by identity; 0 until the item is integrated.
     object: u64
 }
 
-struct Item {
+priv struct Item {
     id: Id
     len: u64
     /// The unit this was written after, as the writer saw it.
@@ -102,7 +102,7 @@ fn TypeKind.is_map(kind: TypeKind) -> bool {
 pub struct TypeMismatch {}
 
 /// A shared type. Its index never changes.
-struct Ty {
+priv struct Ty {
     /// The root's name; empty for a nested type.
     name: str
     /// The unit that holds a nested type; none for a root.
@@ -125,18 +125,18 @@ struct Ty {
     has_formats: bool
     /// Yjs's `_hasFormatting`: a format was put into it since its kind was known. A change from a
     /// peer to a text that has it is followed by a cleanup (see `format_cleanup.blood`).
-    has_formatting: bool
+    needs_format_cleanup: bool
     /// Yjs's search markers, kept while they change what a text writes (see `markers.blood`).
     markers: Option<Markers>
 }
 
 /// The structs one client wrote, by clock.
-struct Client {
+priv struct Client {
     id: u64
     structs: Vec<std.SlotMap.Key<Item>>
 }
 
-struct Store {
+priv struct Store {
     items: std.SlotMap<Item>
     clients: Vec<Client>
     /// Client ID to index in `clients`: IDs are peer data.
@@ -165,7 +165,7 @@ struct Store {
 }
 
 /// Structs that wait for others the document does not have.
-struct PendingStructs {
+priv struct PendingStructs {
     /// The clock that was last missing, by client ID: they are retried once a client is past it.
     missing: std.BTreeMap<u64, u64>
     /// The structs, as a v2 update.
@@ -209,7 +209,7 @@ priv fn root_type(mut store: Store, name: str, kind: TypeKind) -> u64 fails { y.
         let types = store.types.items.slice_mut(0, store.types.len())
         types[index].kind = kind
         // Yjs makes a new object here, which has not seen the formats.
-        store.types[index].has_formatting = false
+        store.types[index].needs_format_cleanup = false
         if kind == .XmlElement {
             store.types[index].tag = "UNDEFINED"
         }
@@ -259,7 +259,7 @@ priv fn add_type(mut store: Store, name: str, kind: TypeKind, item: Option<Id>) 
         first: std.BTreeMap.new(),
         keys: [],
         has_formats: false,
-        has_formatting: false,
+        needs_format_cleanup: false,
         markers: .None,
     })
     index

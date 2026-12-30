@@ -76,7 +76,9 @@ pub fn StackItem.meta(item: y.StackItem, doc: y.Doc, key: str) -> Option<y.Value
     note(notes, key)
 }
 
-pub fn StackItem.set_meta(item: y.StackItem, mut doc: y.Doc, key: str, move value: y.Value) {
+/// Notes `value` on the item under `key`. Fails if it nests too deep.
+pub fn StackItem.set_meta(item: y.StackItem, mut doc: y.Doc, key: str, move value: y.Value) fails { y.ValueError } {
+    check_depth(value, MAX_DEPTH)?
     if item.manager >= doc.undo.len() {
         return
     }
@@ -87,7 +89,7 @@ pub fn StackItem.set_meta(item: y.StackItem, mut doc: y.Doc, key: str, move valu
 
 /// Deleted or inserted units, as Yjs's `DeleteSet`: the clients in the order its map holds them,
 /// which is the order undo and redo write in, and each one's ranges sorted by clock.
-struct UndoSet {
+priv struct UndoSet {
     ranges: Vec<Range>
     /// Where each client's ranges start and end in `ranges`.
     clients: std.BTreeMap<u64, (u64, u64)>
@@ -112,7 +114,7 @@ priv fn candidate(store: Store, key: std.SlotMap.Key<Item>) -> y.DeleteCandidate
 }
 
 /// What one undo, or one redo, reverses.
-struct Step {
+priv struct StackedItem {
     /// The key of its notes, which a merge keeps.
     id: u64
     insertions: UndoSet
@@ -120,20 +122,20 @@ struct Step {
 }
 
 /// What a manager's scope covers.
-struct Reach {
+priv struct Reach {
     /// Whether everything written to the document is in scope.
     whole: bool
     /// The types in scope, by index.
     types: std.BTreeMap<u64, bool>
 }
 
-struct UndoState {
+priv struct UndoState {
     reach: Reach
     tracked: Vec<y.TrackedOrigin>
     capture_timeout: u64
     ignore_remote_map_changes: bool
-    undo_stack: Vec<Step>
-    redo_stack: Vec<Step>
+    undo_stack: Vec<StackedItem>
+    redo_stack: Vec<StackedItem>
     undoing: bool
     redoing: bool
     /// The item a call of `undo` or `redo` reversed and has yet to tell of. Until it has, as in Yjs,
@@ -662,13 +664,13 @@ priv fn capture(
         let now = doc.time
         let last = doc.undo[at].last_change
         let soon = last > 0 && (now < last || now - last < doc.undo[at].capture_timeout)
-        let top: Option<Step> = .None
+        let top: Option<StackedItem> = .None
         if soon && !undoing && !redoing {
-            top = pop_last(mut doc.undo[at].undo_stack)
+            top = pop_stack(mut doc.undo[at], false)
         }
         let fresh = top.is_none()
         let added = match move top {
-            .Some(previous) => Step {
+            .Some(previous) => StackedItem {
                 id: previous.id,
                 insertions: merge_sets(previous.insertions, insertions),
                 deletions: merge_sets(previous.deletions, deletions),
@@ -677,7 +679,7 @@ priv fn capture(
                 let id = doc.undo[at].next_item
                 doc.undo[at].next_item = id + 1
                 doc.undo[at].notes.insert(id, [])
-                Step { id, insertions, deletions }
+                StackedItem { id, insertions, deletions }
             }
         }
         let event = y.StackEvent {
@@ -685,15 +687,24 @@ priv fn capture(
             stack: if undoing { .Redo } else { .Undo },
             item: y.StackItem { manager: at, id: added.id },
         }
-        if undoing {
-            doc.undo[at].redo_stack.push(move added)
-        } else {
-            doc.undo[at].undo_stack.push(move added)
-        }
+        push_stack(mut doc.undo[at], undoing, move added)
         if !undoing && !redoing {
             doc.undo[at].last_change = now
         }
         tell(mut doc, if fresh { .StackItemAdded(event) } else { .StackItemUpdated(event) }, observe)
+    }
+}
+
+/// Takes the newest item off the redo stack, or off the undo stack.
+priv fn pop_stack(mut state: UndoState, redo: bool) -> Option<StackedItem> {
+    if redo { pop_last(mut state.redo_stack) } else { pop_last(mut state.undo_stack) }
+}
+
+priv fn push_stack(mut state: UndoState, redo: bool, move added: StackedItem) {
+    if redo {
+        state.redo_stack.push(move added)
+    } else {
+        state.undo_stack.push(move added)
     }
 }
 
@@ -728,10 +739,10 @@ priv fn pop_stack_item(
     // The transaction runs even when the stack is empty, as in Yjs.
     doc.transact_filtered(um.origin(), gc_filter, { mut tx =>
         while tx.doc.undo[at].popped.is_none() {
-            let popped = if redo { pop_last(mut tx.doc.undo[at].redo_stack) } else { pop_last(mut tx.doc.undo[at].undo_stack) }
-            let .Some(entry) = move popped else { break }
-            let id = entry.id
-            if reverse(mut tx.doc, at, entry, delete_filter) {
+            let popped = pop_stack(mut tx.doc.undo[at], redo)
+            let .Some(stacked) = move popped else { break }
+            let id = stacked.id
+            if reverse(mut tx.doc, at, stacked, delete_filter) {
                 tx.doc.undo[at].popped = .Some(id)
             } else {
                 tx.doc.undo[at].dropped.push(id)
@@ -783,14 +794,14 @@ priv fn forget_places(mut doc: y.Doc) {
 priv fn reverse(
     mut doc: y.Doc,
     at: u64,
-    entry: Step,
+    stacked: StackedItem,
     delete_filter: (y.Doc, y.DeleteCandidate) -> bool,
 ) -> bool {
     // Out of the document while the callbacks below read it: they cut structs as they go.
     let reach = std.mem.replace(mut doc.undo[at].reach, Reach { whole: false, types: std.BTreeMap.new() })
     let split: Vec<Id> = []
     let to_delete: Vec<std.SlotMap.Key<Item>> = []
-    for range in entry.insertions.ranges {
+    for range in stacked.insertions.ranges {
         for_each_struct(mut doc.store, range, mut split, { mut store, key, mut split =>
             let found = item(store, key)
             if !(found.content is .Gc) {
@@ -812,11 +823,11 @@ priv fn reverse(
     // In the order found, each once.
     let to_redo: Vec<std.SlotMap.Key<Item>> = []
     let redoable: std.BTreeMap<u64, bool> = std.BTreeMap.new()
-    for range in entry.deletions.ranges {
+    for range in stacked.deletions.ranges {
         for_each_struct(mut doc.store, range, mut split, { store, key, _ =>
             let found = item(store, key)
             if !(found.content is .Gc) && in_scope(store, reach, key)
-                && !set_holds(entry.insertions, found.id) && !redoable.contains(slot(store, key))
+                && !set_holds(stacked.insertions, found.id) && !redoable.contains(slot(store, key))
             {
                 redoable.insert(slot(store, key), true)
                 to_redo.push(key)
@@ -827,7 +838,7 @@ priv fn reverse(
     doc.undo[at].reach = reach
     let performed = false
     for key in to_redo {
-        if redo_item(mut doc, at, key, redoable, entry.insertions) {
+        if redo_item(mut doc, at, key, redoable, stacked.insertions) {
             performed = true
         }
     }
@@ -1009,9 +1020,9 @@ priv fn traced(
     }
 }
 
-priv fn stack_deletes(stack: Vec<Step>, id: Id) -> bool {
-    for entry in stack {
-        if set_holds(entry.deletions, id) {
+priv fn stack_deletes(stack: Vec<StackedItem>, id: Id) -> bool {
+    for stacked in stack {
+        if set_holds(stacked.deletions, id) {
             return true
         }
     }

@@ -310,40 +310,42 @@ priv fn first_at_most(ranges: Vec<Range>, client: u64) -> u64 {
 /// unit is asked whether the snapshot has it.
 pub fn Array.to_vec_at(a: y.Array, doc: y.Doc, snapshot: y.Snapshot) -> Vec<y.Value> {
     let values: Vec<y.Value> = []
-    let next = doc.store.types[a.index].start
-    while next is .Some(key) {
-        let it = item(doc.store, key)
-        if countable(it) {
-            for i in 0..it.len {
-                if snapshot.shows(Id { client: it.id.client, clock: it.id.clock + i }) {
-                    values.push(value_at(it, i))
-                }
-            }
-        }
-        next = it.right
-    }
+    walk_shown(doc.store, a.index, snapshot, { key, unit =>
+        values.push(value_at(item(doc.store, key), unit))
+        true
+    })
     values
 }
 
 /// The shared type at `index` of `to_vec_at`, if it is one.
 pub fn Array.get_shared_at(a: y.Array, doc: y.Doc, snapshot: y.Snapshot, index: u64) -> Option<y.Shared> {
     let before: u64 = 0
-    let next = doc.store.types[a.index].start
+    let found: Option<y.Shared> = .None
+    walk_shown(doc.store, a.index, snapshot, { key, _unit =>
+        if before == index {
+            found = held_by(doc.store, key)
+            return false
+        }
+        before += 1
+        true
+    })
+    found
+}
+
+/// Gives `visit` each unit of `parent`'s sequence that the snapshot has, until it answers false.
+priv fn walk_shown(store: Store, parent: u64, snapshot: y.Snapshot, visit: (std.SlotMap.Key<Item>, u64) -> bool) {
+    let next = store.types[parent].start
     while next is .Some(key) {
-        let it = item(doc.store, key)
+        let it = item(store, key)
         if countable(it) {
             for i in 0..it.len {
-                if snapshot.shows(Id { client: it.id.client, clock: it.id.clock + i }) {
-                    if before == index {
-                        return held_by(doc.store, key)
-                    }
-                    before += 1
+                if snapshot.shows(Id { client: it.id.client, clock: it.id.clock + i }) && !visit(key, i) {
+                    return
                 }
             }
         }
         next = it.right
     }
-    .None
 }
 
 /// The item and the unit in it that was the value under `key` at `snapshot`: the last unit the
@@ -473,7 +475,7 @@ priv fn runs_at(
     ychange: (y.Doc, y.YChange, y.ClientClock) -> y.Value,
 ) -> Vec<Run> {
     let out: Vec<Run> = []
-    let current = new_attrs()
+    let current = new_formats()
     let units: Vec<u16> = []
     let next = doc.store.types[parent].start
     while next is .Some(key) {
@@ -497,7 +499,7 @@ priv fn runs_at(
                     if !marks(mark, it.id.client, kind) {
                         push_string(mut out, mut units, current)
                         let id: y.ClientClock = .{ client: it.id.client, clock: it.id.clock }
-                        current.set("ychange", Attr { value: ychange(doc, kind, id), object: 0 })
+                        current.set("ychange", FormatValue { value: ychange(doc, kind, id), object: 0 })
                     }
                 } else if mark is .Some(set) && set.value != .Undefined {
                     push_string(mut out, mut units, current)
@@ -509,14 +511,14 @@ priv fn runs_at(
             }
             .Embed(value) => {
                 push_string(mut out, mut units, current)
-                out.push(Run { what: .Embed(value.get()), held: 0, attributes: copy_attrs(current) })
+                out.push(Run { what: .Embed(value.get()), held: 0, formats: copy_formats(current) })
             }
             .Type(index) => {
                 push_string(mut out, mut units, current)
                 out.push(Run {
                     what: .Type(doc.store.types[index].kind),
                     held: index,
-                    attributes: copy_attrs(current),
+                    formats: copy_formats(current),
                 })
             }
             .Format(boxed) => {
@@ -535,7 +537,7 @@ priv fn runs_at(
 }
 
 /// Whether the `ychange` in force already says that this client's units were changed this way.
-priv fn marks(mark: Option<Attr>, client: u64, kind: y.YChange) -> bool {
+priv fn marks(mark: Option<FormatValue>, client: u64, kind: y.YChange) -> bool {
     let .Some(set) = mark else { return false }
     let .Object(o) = set.value else { return false }
     let name: str = match kind {

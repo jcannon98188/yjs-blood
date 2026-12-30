@@ -22,7 +22,7 @@ pub struct DeletedRange {
 }
 
 /// What one handle has read from its store.
-struct UserIndex {
+priv struct UserIndex {
     /// The store map.
     store: u64
     /// Each client ID with the name it was last listed under, in the order first listed.
@@ -35,36 +35,36 @@ struct UserIndex {
     watched: std.BTreeMap<u64, Watched>
 }
 
-struct ListedClient {
+priv struct ListedClient {
     client: u64
     name: str
 }
 
-struct Recorded {
+priv struct Recorded {
     name: str
     ranges: Vec<Range>
 }
 
-struct Watched {
+priv struct Watched {
     name: str
     ids: bool
 }
 
 /// A client's local deletions are recorded under a name from the call that says so on.
-struct UserMapping {
+priv struct UserMapping {
     data: u64
     name: str
     /// The entry written to: the map under the name, when last looked at.
     entry: Option<u64>
 }
 
-enum UserJob {
+priv enum UserJob {
     /// The store changed: if another map is now under the name, give it what this one knows.
     Follow(u64)
     Record { mapping: u64, origin: y.Origin, ranges: Vec<Range> }
 }
 
-struct UserRecords {
+priv struct UserRecords {
     indexes: Vec<UserIndex>
     mappings: Vec<UserMapping>
     jobs: Vec<UserJob>

@@ -371,7 +371,7 @@ test "a position that names a format resolves to the units before it" {
         t.format(mut tx, 1, 1, attr_of("b", .Bool(true)))?
     }, { _, _ => {} })?
     // Client 7, clock 2 is where bold starts; associated with what is before it.
-    let at = y.RelativePosition.decode([0, 7, 2, 65])?
+    let at = y.RelativePosition.decode([0, 7, 2, 65], y.Limits {})?
     let .Some(found) = doc.absolute_position(at) else { assert false }
     assert found.index == 1
 }

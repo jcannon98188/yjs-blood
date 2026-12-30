@@ -44,7 +44,7 @@ const DELETE_IN_ARRAYS: u8 = 4
 
 /// One manager and the document it is for.
 @derive(Copy)
-struct Managed {
+priv struct Managed {
     um: y.UndoManager
     doc: u64
     /// Its place in the order the script made them.
@@ -88,7 +88,7 @@ priv fn hear_stacks(mut watch: Watch, mut doc: y.Doc, event: y.Event) {
         string_wire(marks),
     ]
     watch.stacks.push(.Array(move record))
-    found.item.set_meta(mut doc, "n", .Str("${marks}+"))
+    found.item.set_meta(mut doc, "n", .Str("${marks}+")) catch { _ => assert false }
 }
 
 priv fn number_of(managers: Vec<Managed>, um: y.UndoManager) -> u64 {

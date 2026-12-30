@@ -69,7 +69,7 @@ priv fn read_position_step(mut r: std.bytes.Reader, doc: y.Doc, mut response: st
     let read: Option<y.RelativePosition> = if form == 0 {
         let len = read_u32(mut r)?.to_u64()
         let .Some(bytes) = r.take(len) else { fail BadRequest {} }
-        try y.RelativePosition.decode(bytes)
+        try y.RelativePosition.decode(bytes, y.Limits {})
     } else if form == 1 {
         let text = read_str(mut r)?
         let parsed: Option<y.Value> = try y.Value.from_json(text)

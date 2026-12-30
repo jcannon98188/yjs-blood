@@ -22,43 +22,43 @@ pub fn Text.insert(t: y.Text, mut tx: y.Txn, index: u64, s: str) fails { y.Lengt
     }
     reaches(tx.doc.store, t.index, index)?
     let pos = text_position(mut tx.doc, t.index, index, true)
-    let inherited = copy_attrs(pos.current)
+    let inherited = copy_formats(pos.current)
     let _held = insert_formatted(mut tx.doc, t.index, mut pos, .String(utf16_of(s)), move inherited)
 }
 
-/// Puts `s` at `index` with exactly the formats in `attributes`.
+/// Puts `s` at `index` with exactly the formats given.
 pub fn Text.insert_with(
     t: y.Text,
     mut tx: y.Txn,
     index: u64,
     s: str,
-    attributes: y.Object,
+    formats: y.Object,
 ) fails { y.LengthExceeded, y.ValueError } {
-    check_attributes(attributes)?
+    check_formats(formats)?
     if s.is_empty() {
         return
     }
     reaches(tx.doc.store, t.index, index)?
     let pos = text_position(mut tx.doc, t.index, index, false)
-    let _held = insert_formatted(mut tx.doc, t.index, mut pos, .String(utf16_of(s)), caller_attrs(attributes))
+    let _held = insert_formatted(mut tx.doc, t.index, mut pos, .String(utf16_of(s)), caller_formats(formats))
 }
 
-/// Puts a value at `index`, one unit long, with exactly the formats in `attributes`.
+/// Puts a value at `index`, one unit long, with exactly the formats given.
 pub fn Text.insert_embed(
     t: y.Text,
     mut tx: y.Txn,
     index: u64,
     embed: y.Value,
-    attributes: y.Object,
+    formats: y.Object,
 ) fails { y.LengthExceeded, y.ValueError } {
     check_embed(embed)?
-    check_attributes(attributes)?
+    check_formats(formats)?
     if embed == y.Value.Str("") {
         return
     }
     reaches(tx.doc.store, t.index, index)?
     let pos = text_position(mut tx.doc, t.index, index, false)
-    let _held = insert_formatted(mut tx.doc, t.index, mut pos, embedded(embed), caller_attrs(attributes))
+    let _held = insert_formatted(mut tx.doc, t.index, mut pos, embedded(embed), caller_formats(formats))
 }
 
 /// Puts an empty array at `index` as `insert_embed` does, and answers it.
@@ -66,9 +66,9 @@ pub fn Text.insert_array(
     t: y.Text,
     mut tx: y.Txn,
     index: u64,
-    attributes: y.Object,
+    formats: y.Object,
 ) -> y.Array fails { y.LengthExceeded, y.ValueError } {
-    y.Array { index: insert_held(mut tx.doc, t.index, index, .Array, attributes)? }
+    y.Array { index: insert_held(mut tx.doc, t.index, index, .Array, formats)? }
 }
 
 /// Puts an empty map at `index` as `insert_embed` does, and answers it.
@@ -76,9 +76,9 @@ pub fn Text.insert_map(
     t: y.Text,
     mut tx: y.Txn,
     index: u64,
-    attributes: y.Object,
+    formats: y.Object,
 ) -> y.Map fails { y.LengthExceeded, y.ValueError } {
-    y.Map { index: insert_held(mut tx.doc, t.index, index, .Map, attributes)? }
+    y.Map { index: insert_held(mut tx.doc, t.index, index, .Map, formats)? }
 }
 
 /// Puts an empty text at `index` as `insert_embed` does, and answers it.
@@ -86,9 +86,9 @@ pub fn Text.insert_text(
     t: y.Text,
     mut tx: y.Txn,
     index: u64,
-    attributes: y.Object,
+    formats: y.Object,
 ) -> y.Text fails { y.LengthExceeded, y.ValueError } {
-    y.Text { index: insert_held(mut tx.doc, t.index, index, .Text, attributes)? }
+    y.Text { index: insert_held(mut tx.doc, t.index, index, .Text, formats)? }
 }
 
 priv fn insert_held(
@@ -96,12 +96,12 @@ priv fn insert_held(
     parent: u64,
     index: u64,
     kind: TypeKind,
-    attributes: y.Object,
+    formats: y.Object,
 ) -> u64 fails { y.LengthExceeded, y.ValueError } {
-    check_attributes(attributes)?
+    check_formats(formats)?
     reaches(doc.store, parent, index)?
     let pos = text_position(mut doc, parent, index, false)
-    insert_formatted(mut doc, parent, mut pos, .Type(kind), caller_attrs(attributes))
+    insert_formatted(mut doc, parent, mut pos, .Type(kind), caller_formats(formats))
 }
 
 /// The shared type at `index`, if it is one.
@@ -119,16 +119,16 @@ priv fn reaches(store: Store, parent: u64, index: u64) fails { y.LengthExceeded 
     }
 }
 
-/// Gives the `len` units from `index` on the formats in `attributes`; a null value removes one.
+/// Gives the `len` units from `index` on the formats given; a null value removes one.
 /// Past the end it fails and writes nothing.
 pub fn Text.format(
     t: y.Text,
     mut tx: y.Txn,
     index: u64,
     len: u64,
-    attributes: y.Object,
+    formats: y.Object,
 ) fails { y.LengthExceeded, y.ValueError } {
-    check_attributes(attributes)?
+    check_formats(formats)?
     if len == 0 {
         return
     }
@@ -137,7 +137,7 @@ pub fn Text.format(
         fail y.LengthExceeded {}
     }
     let pos = text_position(mut tx.doc, t.index, index, false)
-    format_range(mut tx.doc, t.index, mut pos, len, caller_attrs(attributes))
+    format_range(mut tx.doc, t.index, mut pos, len, caller_formats(formats))
 }
 
 /// Deletes the characters, embeds and shared types in the `len` units from `index` on, and the
