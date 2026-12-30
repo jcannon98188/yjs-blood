@@ -90,13 +90,17 @@ export function undoOracle(docs: Y.Doc[], calls: Calls) {
     const um = new Y.UndoManager(step.scope === null ? doc : scope, {
       doc,
       captureTimeout: step.captureTimeout,
-      captureTransaction: (transaction) => !made.has(transaction),
+      captureTransaction: (transaction) => !made.has(transaction) && (step.capture === undefined || captures[step.capture](transaction)),
+      ...(step.deletes ? { deleteFilter: deletions[step.deletes] } : {}),
+      ignoreRemoteMapChanges: step.ignoreRemoteMapChanges ?? false,
       ...(step.tracked ? { trackedOrigins: new Set(step.tracked.map(tracked)) } : {}),
     })
+    watch(um, doc, managers.length)
     managers.push({ um, doc })
     // The port's managers hear a transaction before its observer does, whichever came first.
     const listeners: Set<unknown> = (doc as any)._observers.get('afterTransaction')
-    const first = managers.filter((m) => m.doc === doc).map((m) => m.um.afterTransactionHandler as unknown)
+    // A destroyed manager no longer listens, and is not to be put back.
+    const first = managers.map((m) => m.um.afterTransactionHandler as unknown).filter((handler) => listeners.has(handler))
     const rest = [...listeners].filter((listener) => !first.includes(listener))
     listeners.clear()
     for (const listener of [...first, ...rest]) listeners.add(listener)
@@ -107,6 +111,40 @@ export function undoOracle(docs: Y.Doc[], calls: Calls) {
     if (managers.length === 0) return undefined
     step.manager %= managers.length
     return managers[step.manager]
+  }
+
+  /** What the observer of each document was told of its managers' stacks. */
+  const stacks = new Map<Y.Doc, Value[]>()
+
+  const kindOfOrigin = (given: unknown) => [...kinds].find(([, type]) => given instanceof type)?.[0] ?? ''
+
+  /** The named filters, which `pkg/y.harness/undo_steps.blood` has too. */
+  const captures = {
+    notA: (transaction: Y.Transaction) => kindOfOrigin(transaction.origin) !== 'a',
+    local: (transaction: Y.Transaction) => transaction.local,
+  }
+  const deletions = {
+    nothing: () => false,
+    notEntries: (item: Y.Item) => item.parentSub === null,
+    notTypes: (item: Y.Item) => !(item.content instanceof Y.ContentType),
+    inArrays: (item: Y.Item) => item.parent instanceof Y.Array,
+  }
+
+  /** Records each stack event, and marks the note on its item, as the port's harness does. */
+  function watch(um: Y.UndoManager, doc: Y.Doc, number: number) {
+    let records = stacks.get(doc)
+    if (!records) stacks.set(doc, (records = []))
+    const hear = (name: string) => ({ stackItem, type }: { stackItem: { meta: Map<any, any> }; type: string }) => {
+      const marks: string = stackItem.meta.get('n') ?? ''
+      stacks.get(doc)!.push([name, number, type, marks])
+      stackItem.meta.set('n', marks + '+')
+    }
+    um.on('stack-item-added', hear('added'))
+    um.on('stack-item-updated', hear('updated'))
+    um.on('stack-item-popped', hear('popped'))
+    um.on('stack-cleared', ({ undoStackCleared, redoStackCleared }) => {
+      stacks.get(doc)!.push(['cleared', number, undoStackCleared, redoStackCleared])
+    })
   }
 
   const nothing: Result = { kind: 'nothing' }
@@ -147,11 +185,17 @@ export function undoOracle(docs: Y.Doc[], calls: Calls) {
         times.set(docs[step.doc], step.ms)
         return nothing
       }
+      if (step.op === 'stackEvents') {
+        const doc = docs[step.doc]
+        const value = stacks.get(doc) ?? []
+        stacks.set(doc, [])
+        return { kind: 'value', value }
+      }
       const found = managed(step)
       if (step.op === 'addToScope') {
         // The port reads the places whether or not there is a manager, so they are filled in.
-        if (found) found.um.addToScope(types(found.doc, step.types))
-        else for (const place of step.types) (place.path ??= []), delete place.picks
+        if (found) found.um.addToScope(step.types === null ? found.doc : types(found.doc, step.types))
+        else for (const place of step.types ?? []) (place.path ??= []), delete place.picks
         return nothing
       }
       if (!found) return nothing
@@ -168,7 +212,7 @@ export function undoOracle(docs: Y.Doc[], calls: Calls) {
             return { kind: 'value', value: [performed, ...can(), ...updates] }
           }
           case 'clear': {
-            const updates = calls.reporting(doc, () => um.clear())
+            const updates = calls.reporting(doc, () => um.clear(step.stack !== 'redo', step.stack !== 'undo'))
             return { kind: 'value', value: [...can(), ...updates] }
           }
           case 'stopCapturing':

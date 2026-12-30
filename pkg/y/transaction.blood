@@ -360,7 +360,9 @@ priv fn clean_up(
 ) {
     // For the format cleanup, which only a peer's changes call for, and for an undo manager, which writes
     // in the order Yjs's delete set holds the clients. Sorting loses it.
-    let order: Vec<u64> = if done.local && doc.undo.is_empty() { [] } else { client_order(done.deleted) }
+    // Asked whether or not there is a manager: an observer below can make one, which records this
+    // transaction.
+    let order = client_order(done.deleted)
     sort_and_merge(mut done.deleted)
     // All asked now: the observers below may write, and the store then holds that too.
     let after = states(doc.store)
@@ -376,9 +378,7 @@ priv fn clean_up(
     for index in types {
         // An observer before this one may have deleted it.
         if !parent_deleted(doc.store, index) {
-            if !doc.undo.is_empty() {
-                told.push(index)
-            }
+            told.push(index)
             // Yjs drops the search markers of a type a peer changed just before its event, so what
             // observers write until then goes by the old ones.
             if remote && doc.store.types[index].markers.is_some() {

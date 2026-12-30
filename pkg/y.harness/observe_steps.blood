@@ -26,10 +26,13 @@ struct Watch {
     log: Vec<Wire>
     /// The calls the observer has yet to make.
     reactions: Vec<Reaction>
+    /// The undo managers of the document, and what the observer told of their stacks.
+    managers: Vec<Managed>
+    stacks: Vec<Wire>
 }
 
 priv fn new_watch() -> Watch {
-    Watch { on: false, within: [], deltas: false, found: [], log: [], reactions: [] }
+    Watch { on: false, within: [], deltas: false, found: [], log: [], reactions: [], managers: [], stacks: [] }
 }
 
 priv fn observe_step(
@@ -107,6 +110,12 @@ priv fn note_event(
                 record.push(text_delta_wire(mut watch, mut doc, t.as_text(), filter, report_v2, mut results))
             }
         }
+        // Yjs has no event for the first, and the rest are its managers' own (see undo_steps.blood).
+        .CaptureTransaction(_) => return,
+        .StackItemAdded(_) => return,
+        .StackItemUpdated(_) => return,
+        .StackItemPopped(_) => return,
+        .StackCleared(_) => return,
         .AfterTransaction => record.push(string_wire("afterTransaction")),
         .AfterTransactionCleanup => record.push(string_wire("afterTransactionCleanup")),
         .Update => {

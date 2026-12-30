@@ -5,7 +5,7 @@ import { before, describe, test } from 'node:test'
 import { runOnYjs } from '../src/yjs.ts'
 import { compare } from '../src/compare.ts'
 import { buildPort, TARGETS, type Port } from '../src/port.ts'
-import type { Operation, Place, Script, Step } from '../src/script.ts'
+import type { CaptureFilter, DeleteFilter, Operation, Place, Script, Step } from '../src/script.ts'
 
 const me = { kind: 'me', id: 1 }
 
@@ -82,6 +82,7 @@ function peers(gc: boolean, captureTimeout: number): Script {
     { op: 'clear', manager: 0 },
     { op: 'canUndo', manager: 0 },
     { op: 'events', doc: 0 },
+    { op: 'stackEvents', doc: 0 },
     ...state(0),
     ...state(1),
   ]
@@ -135,6 +136,114 @@ function options(): Script {
     { op: 'clear', manager: 1 },
     { op: 'canUndo', manager: 1 },
     { op: 'events', doc: 0 },
+    { op: 'stackEvents', doc: 0 },
+    ...state(0),
+  ]
+}
+
+/** Writes, deletions and overwrites by two peers, taken back through each named filter. */
+function filtered(capture: CaptureFilter | undefined, deletes: DeleteFilter | undefined, ignoreRemoteMapChanges: boolean): Script {
+  const a = { kind: 'a', id: 0 }
+  const look: Step[] = [{ op: 'stackEvents', doc: 0 }, ...state(0)]
+  return [
+    { op: 'reportV2' },
+    { op: 'newDoc', clientID: 5 },
+    { op: 'newDoc', clientID: 7 },
+    write(0, { op: 'set', map: 'm', key: 'a', value: 'first' }, { op: 'push', array: 'x', values: ['old'] }),
+    {
+      op: 'undoManager',
+      doc: 0,
+      scope: null,
+      tracked: [{ kind: '', id: 0 }, a],
+      captureTimeout: 500,
+      ...(capture ? { capture } : {}),
+      ...(deletes ? { deletes } : {}),
+      ignoreRemoteMapChanges,
+    },
+    { op: 'setTime', doc: 0, ms: 1000 },
+    write(
+      0,
+      { op: 'set', map: 'm', key: 'a', value: 'mine' },
+      { op: 'set', map: 'm', key: 'fresh', value: 1 },
+      { op: 'push', array: 'x', values: ['new'] },
+      { op: 'pushType', array: 'x', type: 'map' },
+      { op: 'setType', map: 'm', key: 'n', type: 'array' },
+      { op: 'textInsert', text: 't', index: 0, string: 'abc' },
+    ),
+    { op: 'setTime', doc: 0, ms: 1100 },
+    { op: 'transact', doc: 0, origin: a, ops: [{ op: 'textInsert', text: 't', index: 0, string: 'z' }] },
+    { op: 'sync', from: 0, to: 1 },
+    { op: 'setTime', doc: 0, ms: 2000 },
+    write(1, { op: 'set', map: 'm', key: 'a', value: 'theirs' }, { op: 'textInsert', text: 't', index: 1, string: 'T' }),
+    { op: 'sync', from: 1, to: 0 },
+    ...look,
+    ...[1, 2, 3].flatMap((): Step[] => [{ op: 'undo', manager: 0 }, ...look]),
+    ...[1, 2, 3].flatMap((): Step[] => [{ op: 'redo', manager: 0 }, ...look]),
+    { op: 'undo', manager: 0 },
+    { op: 'clear', manager: 0, stack: 'redo' },
+    ...look,
+    { op: 'clear', manager: 0, stack: 'redo' },
+    { op: 'clear', manager: 0, stack: 'undo' },
+    ...look,
+    { op: 'sync', from: 0, to: 1 },
+    ...state(1),
+  ]
+}
+
+/** Stack events as managers come and go: several on one document, a wider scope, destroy, and calls from observers. */
+function stackEvents(): Script {
+  const text = (name: string): Operation => ({ op: 'textInsert', text: name, index: 0, string: name })
+  const look: Step = { op: 'stackEvents', doc: 0 }
+  const t: Place = { kind: 'text', root: 't', path: [] }
+  return [
+    { op: 'newDoc', clientID: 5 },
+    { op: 'undoManager', doc: 0, scope: [t], captureTimeout: 500 },
+    { op: 'undoManager', doc: 0, scope: null, captureTimeout: 0 },
+    { op: 'observe', doc: 0, within: [] },
+    write(0, text('t')),
+    look,
+    write(0, text('u')),
+    { op: 'addToScope', manager: 0, types: null },
+    write(0, text('u')),
+    look,
+    { op: 'react', doc: 0, reactions: [{ on: 'afterTransaction', undo: 1 }] },
+    { op: 'undo', manager: 0 },
+    look,
+    { op: 'redo', manager: 0 },
+    { op: 'clear', manager: 1 },
+    look,
+    write(0, text('t')),
+    { op: 'destroy', manager: 0 },
+    { op: 'undo', manager: 0 },
+    { op: 'clear', manager: 0 },
+    look,
+    { op: 'textToString', doc: 0, text: 't' },
+    { op: 'textToString', doc: 0, text: 'u' },
+    { op: 'events', doc: 0 },
+    { op: 'updateV1', doc: 0 },
+  ]
+}
+
+/** A peer's update that leaves formatting to clean up, which a manager records as any other write. */
+function cleanedUp(): Script {
+  const format = (doc: number, index: number, length: number, b: boolean | null): Step =>
+    write(doc, { op: 'textFormat', text: 't', index, length, attributes: { b } })
+  return [
+    { op: 'newDoc', clientID: 5 },
+    { op: 'newDoc', clientID: 7 },
+    write(0, { op: 'textInsert', text: 't', index: 0, string: 'abcdefgh' }),
+    { op: 'sync', from: 0, to: 1 },
+    { op: 'undoManager', doc: 0, scope: null, captureTimeout: 0 },
+    format(0, 1, 5, true),
+    format(1, 2, 2, true),
+    { op: 'sync', from: 1, to: 0 },
+    { op: 'stackEvents', doc: 0 },
+    { op: 'undo', manager: 0 },
+    ...state(0),
+    { op: 'undo', manager: 0 },
+    ...state(0),
+    { op: 'redo', manager: 0 },
+    { op: 'stackEvents', doc: 0 },
     ...state(0),
   ]
 }
@@ -162,6 +271,21 @@ for (const target of TARGETS) {
 
     test("a manager's scope, origins, merging, clear and destroy agree with Yjs", () => {
       agrees(options())
+    })
+
+    test('named filters and ignoreRemoteMapChanges agree with Yjs, with the stack events and notes', () => {
+      for (const capture of [undefined, 'notA', 'local'] as const) {
+        for (const ignore of [false, true]) agrees(filtered(capture, undefined, ignore))
+      }
+      for (const deletes of ['nothing', 'notEntries', 'notTypes', 'inArrays'] as const) agrees(filtered(undefined, deletes, false))
+    })
+
+    test('stack events of several managers agree with Yjs', () => {
+      agrees(stackEvents())
+    })
+
+    test('formatting cleanup is recorded and undone as in Yjs', () => {
+      agrees(cleanedUp())
     })
   })
 }
