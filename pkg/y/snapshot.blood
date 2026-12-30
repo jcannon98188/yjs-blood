@@ -1,0 +1,545 @@
+// Snapshots and reading a document as of one. Ported from yjs 13.6.33, `utils/Snapshot.js`, the
+// snapshot reads of `types/AbstractType.js` (MIT, (c) Kevin Jahns and contributors). Every byte
+// given to a decoder here is peer data.
+namespace y
+
+/// What a document held at one moment, without the contents: the deleted units and each client's
+/// next clock. Equal when both say the same, however they were written.
+pub struct Snapshot {
+    /// By client ID, highest first, each client's in the order it was written.
+    priv deletes: Vec<Range>
+    /// In the order Yjs's map holds them, which a restored document's bytes follow.
+    priv state: Clocks
+}
+
+impl std.Eq for y.Snapshot {
+    fn eq(a: y.Snapshot, b: y.Snapshot) -> bool {
+        if a.state.entries.len() != b.state.entries.len() || !same_ranges(a.deletes, b.deletes) {
+            return false
+        }
+        for entry in a.state.entries {
+            let .Some(at) = b.state.index.get_cloned(entry.client) else { return false }
+            if b.state.entries[at].clock != entry.clock {
+                return false
+            }
+        }
+        true
+    }
+}
+
+/// A snapshot of the document as it is now.
+pub fn Doc.snapshot(doc: y.Doc) -> y.Snapshot {
+    let state = Clocks.new()
+    for i in 0..doc.store.clients.len() {
+        state.set(doc.store.clients[i].id, client_state(doc.store, i))
+    }
+    y.Snapshot { deletes: deletes_in(doc.store), state }
+}
+
+/// The v1 binary form.
+pub fn Snapshot.encode(s: y.Snapshot) -> Vec<u8> {
+    write_snapshot(s, false)
+}
+
+/// The v2 binary form. Fails on a range of no units, which only a v1 snapshot from a peer can hold
+/// and v2 has no way to write.
+pub fn Snapshot.encode_v2(s: y.Snapshot) -> Vec<u8> fails { y.Malformed } {
+    for range in s.deletes {
+        if range.len == 0 {
+            fail y.Malformed {}
+        }
+    }
+    write_snapshot(s, true)
+}
+
+priv fn write_snapshot(s: y.Snapshot, v2: bool) -> Vec<u8> {
+    let e = update_encoder(v2)
+    write_delete_set(mut e, s.deletes)
+    let clocks = s.state.entries.clone()
+    clocks.sort_by({ a, b => b.client.cmp(a.client) })
+    e.write_count(clocks.len())
+    for entry in clocks {
+        e.write_client_clock(entry.client, entry.clock)
+    }
+    // A snapshot has no columns, in v2 either.
+    std.mem.replace(mut e.rest, lib0.Encoder.new()).into_bytes()
+}
+
+priv fn UpdateEncoder.write_client_clock(mut e: UpdateEncoder, client: u64, clock: u64) {
+    e.rest.write_var_uint(client)
+    e.rest.write_var_uint(clock)
+}
+
+/// Reads the v1 binary form. `limits` caps the delete ranges and state entries together. A number
+/// above 2^53-1 is refused, and bytes after the snapshot are ignored.
+pub fn Snapshot.decode(bytes: [u8], limits: y.Limits) -> y.Snapshot fails { y.Malformed } {
+    let read = try read_snapshot(bytes, false, limits.decode_cap)
+    let .Ok(snapshot) = move read else { fail y.Malformed {} }
+    snapshot
+}
+
+/// Reads the v2 binary form, as `decode` reads v1.
+pub fn Snapshot.decode_v2(bytes: [u8], limits: y.Limits) -> y.Snapshot fails { y.Malformed } {
+    let read = try read_snapshot(bytes, true, limits.decode_cap)
+    let .Ok(snapshot) = move read else { fail y.Malformed {} }
+    snapshot
+}
+
+priv fn read_snapshot(bytes: [u8], v2: bool, cap: u64) -> y.Snapshot fails { lib0.Malformed } {
+    let r = std.bytes.Reader.new(bytes)
+    let d = decoder_v1()?
+    // The v2 form has no columns and no feature flag: only its delete set is written another way.
+    d.v2 = v2
+    let budget = new_budget(cap)
+    let written: Vec<Range> = []
+    read_delete_set(mut d, mut r, mut budget, mut written)?
+    let state = Clocks.new()
+    let entries = lib0.read_var_uint(mut r)?
+    for _ in 0..entries {
+        spend(mut budget)?
+        let client = lib0.read_var_uint(mut r)?
+        state.set(client, lib0.read_var_uint(mut r)?)
+    }
+    y.Snapshot { deletes: by_client_descending(written), state }
+}
+
+/// The ranges by client ID, highest first, each client's left in the order they are in.
+priv fn by_client_descending(ranges: Vec<Range>) -> Vec<Range> {
+    let order: Vec<ClientClock> = []
+    for i in 0..ranges.len() {
+        order.push(ClientClock { client: ranges[i].client, clock: i })
+    }
+    order.sort_by({ a, b =>
+        if a.client != b.client { b.client.cmp(a.client) } else { a.clock.cmp(b.clock) }
+    })
+    let sorted: Vec<Range> = []
+    for at in order {
+        sorted.push(ranges[at.clock])
+    }
+    sorted
+}
+
+/// Whether the v1 `update` holds nothing that `snapshot` lacks: no struct past its state, and no
+/// deletion outside its delete set. As in Yjs, the update is read no further than the first struct
+/// the snapshot lacks, and a snapshot whose ranges are not sorted and joined contains no update.
+pub fn snapshot_contains_update(snapshot: y.Snapshot, update: [u8], limits: y.Limits) -> bool fails { y.Malformed } {
+    let read = try contains(snapshot, update, false, limits.decode_cap)
+    let .Ok(held) = move read else { fail y.Malformed {} }
+    held
+}
+
+/// As `snapshot_contains_update`, for a v2 update.
+pub fn snapshot_contains_update_v2(snapshot: y.Snapshot, update: [u8], limits: y.Limits) -> bool fails { y.Malformed } {
+    let read = try contains(snapshot, update, true, limits.decode_cap)
+    let .Ok(held) = move read else { fail y.Malformed {} }
+    held
+}
+
+priv fn contains(snapshot: y.Snapshot, update: [u8], v2: bool, cap: u64) -> bool fails { lib0.Malformed } {
+    let r = std.bytes.Reader.new(update)
+    let d = if v2 { decoder_v2(mut r)? } else { decoder_v1()? }
+    let budget = new_budget(cap)
+    let blocks = lib0.read_var_uint(mut r)?
+    for _ in 0..blocks {
+        let structs = lib0.read_var_uint(mut r)?
+        let client = d.read_client(mut r)?
+        let held = snapshot.state_of(client)
+        let clock = lib0.read_var_uint(mut r)?
+        loop (left: u64 = structs, clock: u64 = clock) {
+            if left == 0 {
+                break
+            }
+            spend(mut budget)?
+            let end = clock + read_struct(mut d, mut r, mut budget, Id { client, clock })?.len
+            if held < end {
+                return false
+            }
+            continue(left - 1, end)
+        }
+    }
+    let ranges = snapshot.deletes.clone()
+    read_delete_set(mut d, mut r, mut budget, mut ranges)?
+    sort_and_merge(mut ranges)
+    same_ranges(ranges, snapshot.deletes)
+}
+
+/// The next clock of `client`: 0 for one the snapshot does not have.
+priv fn Snapshot.state_of(s: y.Snapshot, client: u64) -> u64 {
+    match s.state.index.get_cloned(client) {
+        .Some(at) => s.state.entries[at].clock,
+        .None => 0,
+    }
+}
+
+priv fn same_ranges(a: Vec<Range>, b: Vec<Range>) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if a[i].client != b[i].client || a[i].clock != b[i].clock || a[i].len != b[i].len {
+            return false
+        }
+    }
+    true
+}
+
+/// A document restored from a snapshot needs the contents of what has since been deleted, which
+/// this document has dropped or will drop: `gc` is on.
+@derive(Copy, Eq)
+pub struct GcEnabled {}
+
+/// The snapshot says of some client that it had more units than this document has.
+@derive(Copy, Eq)
+pub struct MissingData {}
+
+/// The v2 update that makes an empty document hold what this one held at `snapshot`: what Yjs's
+/// `createDocFromSnapshot` applies to the document it makes. Items are cut at the snapshot's
+/// edges and joined again. No observer is told anything. Fails with `Malformed` on a delete range of
+/// no units, which only a v1 snapshot from a peer can hold and v2 cannot write.
+pub fn Doc.update_at(
+    mut doc: y.Doc,
+    snapshot: y.Snapshot,
+) -> Vec<u8> fails { y.GcEnabled, y.MissingData, y.Malformed } {
+    if doc.gc {
+        fail y.GcEnabled {}
+    }
+    let clients: u64 = 0
+    for entry in snapshot.state.entries {
+        if entry.clock > 0 {
+            let .Some(index) = doc.store.client_index.get_cloned(entry.client) else { fail y.MissingData {} }
+            if entry.clock > client_state(doc.store, index) {
+                fail y.MissingData {}
+            }
+            clients += 1
+        }
+    }
+    for range in snapshot.deletes {
+        if range.len == 0 {
+            fail y.Malformed {}
+        }
+    }
+    let e = update_encoder(true)
+    e.rest.write_var_uint(clients)
+    let held = doc.current.split.len()
+    for entry in snapshot.state.entries {
+        if entry.clock > 0 {
+            write_blocks_before(mut doc, mut e, entry.client, entry.clock)
+        }
+    }
+    write_delete_set(mut e, snapshot.deletes)
+    join_again(mut doc, held)
+    e.into_bytes()
+}
+
+/// The structs of `client` before `clock`, cutting the one that crosses it unless it is collected,
+/// which is then written whole.
+priv fn write_blocks_before(mut doc: y.Doc, mut e: UpdateEncoder, client: u64, clock: u64) {
+    let .Some(index) = doc.store.client_index.get_cloned(client) else { assert false }
+    if clock < client_state(doc.store, index) {
+        let _right = clean_start(mut doc, Id { client, clock })
+    }
+    let last = find_index(doc.store, index, clock - 1)
+    e.write_count(last + 1)
+    e.write_client(client)
+    e.rest.write_var_uint(0)
+    for i in 0..(last + 1) {
+        write_item(mut e, doc.store, doc.store.clients[index].structs[i], 0)
+    }
+}
+
+/// Sees that the cuts made since the open transaction had `held` of them are joined again: by that
+/// transaction, by the next one to close if cleanup is running, and otherwise now.
+priv fn join_again(mut doc: y.Doc, held: u64) {
+    if doc.open {
+        return
+    }
+    let cut: Vec<Id> = []
+    for i in held..doc.current.split.len() {
+        cut.push(doc.current.split[i])
+    }
+    doc.current.split.truncate(held)
+    if doc.cleaning {
+        doc.store.revisit.append_move(move cut)
+    } else {
+        merge_split(mut doc.store, cut)
+    }
+}
+
+/// Whether the snapshot has the unit `id` and does not have it deleted.
+priv fn Snapshot.shows(s: y.Snapshot, id: Id) -> bool {
+    s.state_of(id.client) > id.clock && !s.has_deleted(id)
+}
+
+/// Whether the snapshot has `id` deleted: the binary search of Yjs's `findIndexDS`, whose answer
+/// over the unsorted ranges a v1 peer can send is part of what it does.
+priv fn Snapshot.has_deleted(s: y.Snapshot, id: Id) -> bool {
+    let first = first_at_most(s.deletes, id.client)
+    let past = if id.client == 0 { s.deletes.len() } else { first_at_most(s.deletes, id.client - 1) }
+    loop (left: u64 = first, right: u64 = past) {
+        if left >= right {
+            break false
+        }
+        let mid = left + (right - left - 1) / 2
+        let range = s.deletes[mid]
+        if range.clock <= id.clock {
+            if id.clock < range.clock + range.len {
+                break true
+            }
+            continue(mid + 1, right)
+        }
+        continue(left, mid)
+    }
+}
+
+/// Where the ranges of clients at most `client` start, in ranges by client, highest first.
+priv fn first_at_most(ranges: Vec<Range>, client: u64) -> u64 {
+    loop (low: u64 = 0, high: u64 = ranges.len()) {
+        if low == high {
+            break low
+        }
+        let mid = low + (high - low) / 2
+        if ranges[mid].client > client {
+            continue(mid + 1, high)
+        }
+        continue(low, mid)
+    }
+}
+
+/// Every value the array held at `snapshot`, in order. A shared type reads as `Undefined`:
+/// `get_shared_at` answers the type. Unlike Yjs, which asks only of an item's first unit, each
+/// unit is asked whether the snapshot has it.
+pub fn Array.to_vec_at(a: y.Array, doc: y.Doc, snapshot: y.Snapshot) -> Vec<y.Value> {
+    let values: Vec<y.Value> = []
+    let next = doc.store.types[a.index].start
+    while next is .Some(key) {
+        let it = item(doc.store, key)
+        if countable(it) {
+            for i in 0..it.len {
+                if snapshot.shows(Id { client: it.id.client, clock: it.id.clock + i }) {
+                    values.push(value_at(it, i))
+                }
+            }
+        }
+        next = it.right
+    }
+    values
+}
+
+/// The shared type at `index` of `to_vec_at`, if it is one.
+pub fn Array.get_shared_at(a: y.Array, doc: y.Doc, snapshot: y.Snapshot, index: u64) -> Option<y.Shared> {
+    let before: u64 = 0
+    let next = doc.store.types[a.index].start
+    while next is .Some(key) {
+        let it = item(doc.store, key)
+        if countable(it) {
+            for i in 0..it.len {
+                if snapshot.shows(Id { client: it.id.client, clock: it.id.clock + i }) {
+                    if before == index {
+                        return held_by(doc.store, key)
+                    }
+                    before += 1
+                }
+            }
+        }
+        next = it.right
+    }
+    .None
+}
+
+/// The item and the unit in it that was the value under `key` at `snapshot`: the last unit the
+/// snapshot has of the newest item it has any of, unless it has that unit deleted.
+priv fn entry_at(store: Store, parent: u64, snapshot: y.Snapshot, key: str) -> Option<(std.SlotMap.Key<Item>, u64)> {
+    let next = store.types[parent].map.get_cloned(key)
+    while next is .Some(current) {
+        let it = item(store, current)
+        let held = snapshot.state_of(it.id.client)
+        if it.id.clock < held {
+            let unit = std.num.min(it.len, held - it.id.clock) - 1
+            if snapshot.has_deleted(Id { client: it.id.client, clock: it.id.clock + unit }) {
+                return .None
+            }
+            return .Some((current, unit))
+        }
+        next = it.left
+    }
+    .None
+}
+
+/// The value under `key` at `snapshot`. One whose content has been collected since reads as
+/// `Undefined`, as in Yjs.
+pub fn Map.get_at(m: y.Map, doc: y.Doc, snapshot: y.Snapshot, key: str) -> Option<y.Value> {
+    let .Some((found, unit)) = entry_at(doc.store, m.index, snapshot, key) else { return .None }
+    let it = item(doc.store, found)
+    if it.content is .Deleted {
+        return .Some(.Undefined)
+    }
+    .Some(value_at(it, unit))
+}
+
+/// The shared type under `key` at `snapshot`, if it was one.
+pub fn Map.get_shared_at(m: y.Map, doc: y.Doc, snapshot: y.Snapshot, key: str) -> Option<y.Shared> {
+    let .Some((found, _unit)) = entry_at(doc.store, m.index, snapshot, key) else { return .None }
+    held_by(doc.store, found)
+}
+
+/// The entries the map had at `snapshot`, in the order their keys were first set.
+pub fn Map.entries_at(m: y.Map, doc: y.Doc, snapshot: y.Snapshot) -> Vec<y.MapEntry> {
+    let entries: Vec<y.MapEntry> = []
+    for key in doc.store.types[m.index].keys {
+        if m.get_at(doc, snapshot, key) is .Some(value) {
+            entries.push(y.MapEntry { key: key.clone(), value })
+        }
+    }
+    entries
+}
+
+/// Which side of a comparison of two snapshots a piece of text is missing from.
+@derive(Copy, Eq)
+pub enum YChange {
+    /// The previous snapshot does not have it.
+    Added
+    /// The snapshot does not have it.
+    Removed
+}
+
+/// The text as `toDelta` of Yjs reads it with snapshots: as of `snapshot`, or as it is now, and with
+/// `previous` given also what that had and `snapshot` does not. Both kinds of difference carry a
+/// `ychange` attribute holding what `ychange` answers, which it is asked once for each run it
+/// marks: a run ends where the answer's `user` or `type` is not that of the next unit. Items are
+/// cut at the snapshots' edges and joined again.
+pub fn Text.delta_at(
+    t: y.Text,
+    mut doc: y.Doc,
+    snapshot: Option<y.Snapshot>,
+    previous: Option<y.Snapshot>,
+    ychange: (y.Doc, y.YChange, y.ClientClock) -> y.Value,
+) -> Vec<y.Delta> {
+    let held = doc.current.split.len()
+    if snapshot is .Some(s) {
+        cut_at(mut doc, s)
+    }
+    if previous is .Some(p) {
+        cut_at(mut doc, p)
+    }
+    let out = inserts(doc.store, runs_at(doc, t.index, snapshot, previous, ychange))
+    join_again(mut doc, held)
+    out
+}
+
+/// Cuts items where the snapshot's state and delete ranges begin and end, as Yjs's
+/// `splitSnapshotAffectedStructs` does.
+priv fn cut_at(mut doc: y.Doc, snapshot: y.Snapshot) {
+    for entry in snapshot.state.entries {
+        if doc.store.client_index.get_cloned(entry.client) is .Some(index) {
+            if entry.clock < client_state(doc.store, index) {
+                let _right = clean_start(mut doc, Id { client: entry.client, clock: entry.clock })
+            }
+        }
+    }
+    // Yjs leaves a client's ranges at the first that starts past what it has.
+    let left: Option<u64> = .None
+    for range in snapshot.deletes {
+        if left == .Some(range.client) {
+            continue
+        }
+        let .Some(index) = doc.store.client_index.get_cloned(range.client) else { continue }
+        let state = client_state(doc.store, index)
+        if range.clock >= state {
+            left = .Some(range.client)
+        } else if range.len > 0 {
+            let _first = clean_start(mut doc, Id { client: range.client, clock: range.clock })
+            if range.clock + range.len < state {
+                let _past = clean_start(mut doc, Id { client: range.client, clock: range.clock + range.len })
+            }
+        }
+    }
+}
+
+/// Whether `it`, which the cuts have made wholly one or the other, is in the snapshot, or with none
+/// given is in the document now.
+priv fn visible(it: Item, snapshot: Option<y.Snapshot>) -> bool {
+    if snapshot is .Some(s) {
+        s.shows(it.id)
+    } else {
+        !it.deleted
+    }
+}
+
+priv fn runs_at(
+    doc: y.Doc,
+    parent: u64,
+    snapshot: Option<y.Snapshot>,
+    previous: Option<y.Snapshot>,
+    ychange: (y.Doc, y.YChange, y.ClientClock) -> y.Value,
+) -> Vec<Run> {
+    let out: Vec<Run> = []
+    let current = new_attrs()
+    let units: Vec<u16> = []
+    let next = doc.store.types[parent].start
+    while next is .Some(key) {
+        let it = item(doc.store, key)
+        next = it.right
+        let now = visible(it, snapshot)
+        if !now && !(previous.is_some() && visible(it, previous)) {
+            continue
+        }
+        match it.content {
+            .String(run) => {
+                let change: Option<y.YChange> = if snapshot.is_some() && !now {
+                    .Some(.Removed)
+                } else if previous.is_some() && !visible(it, previous) {
+                    .Some(.Added)
+                } else {
+                    .None
+                }
+                let mark = current.get("ychange")
+                if change is .Some(kind) {
+                    if !marks(mark, it.id.client, kind) {
+                        push_string(mut out, mut units, current)
+                        let id: y.ClientClock = .{ client: it.id.client, clock: it.id.clock }
+                        current.set("ychange", Attr { value: ychange(doc, kind, id), object: 0 })
+                    }
+                } else if mark is .Some(set) && set.value != .Undefined {
+                    push_string(mut out, mut units, current)
+                    current.delete("ychange")
+                }
+                for unit in run.view_of() {
+                    units.push(unit)
+                }
+            }
+            .Embed(value) => {
+                push_string(mut out, mut units, current)
+                out.push(Run { what: .Embed(value.clone()), held: 0, attributes: copy_attrs(current) })
+            }
+            .Type(index) => {
+                push_string(mut out, mut units, current)
+                out.push(Run {
+                    what: .Type(doc.store.types[index].kind),
+                    held: index,
+                    attributes: copy_attrs(current),
+                })
+            }
+            .Format { key: borrowed, value, object } => {
+                if now {
+                    let name = borrowed.clone()
+                    push_string(mut out, mut units, current)
+                    follow_format(mut current, name, value, object)
+                }
+            }
+            _ => {}
+        }
+    }
+    push_string(mut out, mut units, current)
+    out
+}
+
+/// Whether the `ychange` in force already says that this client's units were changed this way.
+priv fn marks(mark: Option<Attr>, client: u64, kind: y.YChange) -> bool {
+    let .Some(set) = mark else { return false }
+    let .Object(o) = set.value else { return false }
+    let name: str = match kind {
+        .Added => "added",
+        .Removed => "removed",
+    }
+    o.get("user") == .Some(y.Value.Number(client.to_f64())) && o.get("type") == .Some(y.Value.Str(name))
+}
