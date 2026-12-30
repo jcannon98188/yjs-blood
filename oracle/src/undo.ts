@@ -61,9 +61,11 @@ export function undoOracle(docs: Y.Doc[], calls: Calls) {
 
   // Yjs makes the type of a root when it is first asked for, and an array or XML fragment then
   // inserts its nothing in a transaction of its own, which a manager of the whole document records.
-  // The port has no type objects, so asking for a root is no change there, and managers here are not
-  // shown those transactions.
+  // The port has no type objects, so outside an observer asking for a root is no change there, and
+  // managers here are not shown those transactions. From an observer the port queues the empty
+  // transaction as Yjs does, and its managers record it.
   const made = new WeakSet<Y.Transaction>()
+  let observing = false
   const prepared = new Set<Y.Doc>()
   function prepare(doc: Y.Doc) {
     if (prepared.has(doc)) return
@@ -74,6 +76,7 @@ export function undoOracle(docs: Y.Doc[], calls: Calls) {
     })
     const get = doc.get
     doc.get = function (this: Y.Doc, ...args: Parameters<Y.Doc['get']>) {
+      if (observing) return get.apply(this, args)
       making++
       try {
         return get.apply(this, args)
@@ -151,6 +154,16 @@ export function undoOracle(docs: Y.Doc[], calls: Calls) {
 
   return {
     origin,
+    /** Makes a fetch that an observer makes. */
+    fromObserver<T>(fetch: () => T): T {
+      const outer = observing
+      observing = true
+      try {
+        return fetch()
+      } finally {
+        observing = outer
+      }
+    },
     timeOf: (doc: Y.Doc) => times.get(doc) ?? 0,
     /** The document of the manager a step is for, if there is one. */
     docOf: (step: { manager: number }) => managed(step)?.doc,

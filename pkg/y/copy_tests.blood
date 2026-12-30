@@ -156,3 +156,52 @@ test "a copy stops at a value the new type cannot take, and keeps what it wrote 
     assert updates[0] == expected
     check_store(doc.store)
 }
+
+// A peer's `<d><text/><p/></d>`, whose text is "ab" with a bold embed between: `NaN`, which v1 sends as
+// null. Yjs's `clone` throws at it once the format is written, logs that and goes on with the rest.
+test "a copy of a text stops at a peer's null embed, as Yjs's clone does, and copies the rest" {
+    let update: [u8] = [
+        1, 8, 5, 0, 7, 1, 1, 102, 3, 1, 100, 7, 0, 5, 0, 6, 135, 5, 1, 3, 1, 112, 4, 0, 5, 1, 1, 97,
+        132, 5, 3, 1, 98, 198, 5, 3, 5, 4, 4, 98, 111, 108, 100, 4, 116, 114, 117, 101, 197, 5, 5, 5,
+        4, 4, 110, 117, 108, 108, 198, 5, 6, 5, 4, 4, 98, 111, 108, 100, 4, 110, 117, 108, 108, 0,
+    ]
+    let doc = Doc.new(7, 0)
+    doc.apply_update(update, .{}, { _, _ => })?
+    let expected: Vec<u8> = [
+        1, 5, 7, 0, 71, 5, 0, 3, 1, 100, 7, 0, 7, 0, 6, 4, 0, 7, 1, 1, 97, 134, 7, 2, 4, 98, 111, 108,
+        100, 4, 116, 114, 117, 101, 135, 7, 1, 3, 1, 112, 0,
+    ]
+    assert copy_of_first_child(mut doc)? == expected
+    check_store(doc.store)
+}
+
+// The same with an embed of undefined, which only a v2 peer can write and `apply_delta` passes over.
+test "a copy of a text leaves out a peer's embed of undefined, as Yjs's clone does" {
+    let update: [u8] = [
+        0, 3, 0, 3, 1, 2, 69, 9, 7, 0, 2, 0, 4, 0, 4, 2, 3, 8, 1, 0, 13, 7, 1, 135, 0, 4, 0, 132, 0,
+        198, 0, 197, 0, 198, 18, 13, 102, 100, 112, 97, 98, 98, 111, 108, 100, 98, 111, 108, 100, 65,
+        3, 68, 0, 3, 1, 0, 0, 3, 3, 6, 3, 0, 1, 8, 0, 120, 127, 126, 0,
+    ]
+    let doc = Doc.new(7, 0)
+    doc.apply_update_v2(update, .{}, { _, _ => })?
+    let expected: Vec<u8> = [
+        1, 4, 7, 0, 71, 5, 0, 3, 1, 100, 7, 0, 7, 0, 6, 4, 0, 7, 1, 2, 97, 98, 135, 7, 1, 3, 1, 112, 0,
+    ]
+    assert copy_of_first_child(mut doc)? == expected
+    check_store(doc.store)
+}
+
+/// Puts a copy of the first child of the fragment `f` before it, and answers the update.
+priv fn copy_of_first_child(mut doc: y.Doc) -> Vec<u8> fails { y.TypeMismatch } {
+    let f = doc.xml_fragment("f")?
+    let .Some(element) = f.get(doc, 0) else { assert false }
+    let .Shared(shared) = element else { assert false }
+    let .XmlElement(e) = shared else { assert false }
+    let updates: Vec<Vec<u8>> = []
+    run_on(mut doc, mut updates, { mut tx =>
+        let _copy = f.insert_copy(mut tx, 0, .Element(e)) catch {
+            _ => assert false,
+        }
+    })
+    updates[0].clone()
+}

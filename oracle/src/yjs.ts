@@ -758,7 +758,7 @@ export function runKeeping(script: Script, docs: Y.Doc[]): Result[] {
             : 'fragment' in reaction
               ? (['fragment', reaction.fragment] as const)
               : (['element', reaction.element] as const)
-        if (doc.share.has(name)) rootType(doc, kind, name)
+        if (doc.share.has(name)) undo.fromObserver(() => rootType(doc, kind, name))
         else {
           // Yjs registers a new root only after its empty transaction, so a fetch of the name from
           // that transaction's observers makes a second array, whose content can never be encoded. A

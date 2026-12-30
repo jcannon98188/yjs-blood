@@ -443,15 +443,8 @@ priv fn insert_formatted(mut doc: y.Doc, parent: u64, mut pos: Pos, move what: I
     held
 }
 
-/// `insert_formatted` without what closes the formats, which are left in `negated`.
-priv fn open_insert(
-    mut doc: y.Doc,
-    parent: u64,
-    mut pos: Pos,
-    move what: Insertion,
-    move wanted: Attrs,
-    mut negated: Attrs,
-) -> u64 {
+/// Writes the formats that make exactly `wanted` hold at `pos`, and answers what closes them.
+priv fn open_wanted(mut doc: y.Doc, parent: u64, mut pos: Pos, move wanted: Attrs) -> Attrs {
     let attrs = wanted
     for slot in pos.current.slots {
         if slot is .Some(kept) {
@@ -470,7 +463,19 @@ priv fn open_insert(
         }
     }
     minimize_changes(doc.store, mut pos, attrs)
-    negated = open_formats(mut doc, parent, mut pos, attrs)
+    open_formats(mut doc, parent, mut pos, attrs)
+}
+
+/// `insert_formatted` without what closes the formats, which are left in `negated`.
+priv fn open_insert(
+    mut doc: y.Doc,
+    parent: u64,
+    mut pos: Pos,
+    move what: Insertion,
+    move wanted: Attrs,
+    mut negated: Attrs,
+) -> u64 {
+    negated = open_wanted(mut doc, parent, mut pos, move wanted)
     let held: u64 = 0
     let content: Content = match move what {
         .String(units) => .String(units_of(move units)),

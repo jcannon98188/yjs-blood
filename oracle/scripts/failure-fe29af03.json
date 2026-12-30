@@ -1,0 +1,27 @@
+[
+  { "op": "newDoc", "clientID": 4585776607715971 },
+  { "op": "newDoc", "clientID": 633413768579753 },
+  { "op": "newDoc", "clientID": 6572289460355691 },
+  { "op": "newDoc", "clientID": 4585776607715971, "seed": 3225729498380935, "twin": true },
+  { "op": "undoManager", "doc": 0, "scope": null, "captureTimeout": 0 },
+  { "op": "undoManager", "doc": 0, "scope": [{ "kind": "text", "root": "t", "path": [] }], "captureTimeout": 0 },
+  { "op": "undoManager", "doc": 1, "scope": null, "captureTimeout": 0 },
+  { "op": "undoManager", "doc": 1, "scope": [{ "kind": "text", "root": "t", "path": [] }], "captureTimeout": 0 },
+  { "op": "undoManager", "doc": 2, "scope": null, "captureTimeout": 0 },
+  { "op": "transact", "doc": 0, "ops": [{ "op": "xmlPush", "fragment": "g", "node": "hook", "name": "" }] },
+  { "op": "redeliver", "to": 2, "at": 0, "v2": false },
+  {
+    "op": "react",
+    "doc": 2,
+    "reactions": [
+      { "on": "changed", "fragment": "g" },
+      {
+        "on": "beforeTransaction",
+        "ops": [{ "op": "set", "map": "m", "key": "a", "value": { "$": "bigint", "value": "0" } }]
+      },
+      { "on": "beforeAllTransactions", "array": "p" }
+    ]
+  },
+  { "op": "undo", "manager": 4 },
+  { "op": "stackEvents", "doc": 2 }
+]
