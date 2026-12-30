@@ -376,6 +376,9 @@ The one-hour deep run is not a condition for each milestone. It is run once, on 
 ### Subdocuments
 
 - A shared type yields an entry handle, not a `Doc`; instances are not inserted.
+- "Insert a copy" of a type that holds an entry writes a new entry with the same GUID and load options (Yjs `clone` puts the one `Doc` in both places). The oracle overrides Yjs's `clone` to match.
+- A peer's entry whose options are null or undefined, or whose options name a `guid` that is not a string, is refused as malformed (Yjs throws on the first and writes the second back).
+- A document has no GUID unless it is given one (Yjs draws a random one).
 - `isSynced`, `isLoaded`, `whenSynced`, `whenLoaded`, the `sync` and `load` events, `Doc.destroy` on a top-level document and destroying subdocuments with the parent are omitted.
 
 ### User data
