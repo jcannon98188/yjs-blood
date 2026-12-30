@@ -61,3 +61,15 @@ test "text of every UTF-8 width loads as it was written" {
     assert loaded.len(doc) == 12
     assert loaded.to_str(doc) == written
 }
+
+// Every text insert without attributes makes one.
+test "an empty object allocates nothing" {
+    let before = std.perf.heap_allocs()
+    let empty = y.Object.new()
+    assert std.perf.heap_allocs() == before
+    assert empty.len() == 0
+    assert !empty.contains("a")
+    assert empty.get("a") == .None
+    assert empty.keys().is_empty()
+    assert empty == y.Object.new()
+}
