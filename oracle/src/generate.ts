@@ -5,7 +5,7 @@
 import * as fc from 'fast-check'
 import { toolStep } from './generate-tools.ts'
 import { EVENTS, GC_FILTERS } from './script.ts'
-import type { Operation, Reaction, Script, Step, TypeKind, Value } from './script.ts'
+import type { Operation, Reaction, Script, SnapshotArg, Step, TypeKind, Value } from './script.ts'
 
 // The first of each list is what a shrunk script ends up with.
 const map = fc.constantFrom('m', 'n', '')
@@ -395,7 +395,62 @@ const xml: Family = {
   ],
 }
 
-export const families = [maps, arrays, texts, nested, json, observers, positions, xml]
+const snapshotPick = (damaged: boolean) => fc.record({
+  // Mostly a recent one.
+  from: fc.integer({ min: -4, max: 3 }),
+  form: fc.constantFrom(0 as const, 1 as const),
+  damage: fc.oneof(
+    { weight: 6, arbitrary: fc.constant('none' as const) },
+    ...(damaged ? [{ weight: 1, arbitrary: fc.constantFrom('cut' as const, 'flip' as const, 'append' as const) }] : []),
+  ),
+  at: fc.nat(99),
+  byte: fc.nat(255),
+})
+const snapshotArg = snapshotPick(true).map((pick): SnapshotArg => ({ pick }))
+// Yjs reads a damaged one as it is, unsorted ranges and all, and restores it otherwise.
+const takenArg = snapshotPick(false).map((pick): SnapshotArg => ({ pick }))
+
+// Mostly the roots that `snapshotEdits` writes to, which hold the most.
+const atRoot = fc.constant<number[]>([])
+const readPlace = fc.oneof(
+  { weight: 4, arbitrary: fc.record({ kind: fc.constant('array' as const), root: fc.constant('x'), picks: atRoot }) },
+  { weight: 3, arbitrary: fc.record({ kind: fc.constant('map' as const), root: fc.constant('m'), picks: atRoot }) },
+  { weight: 2, arbitrary: fc.record({ kind: fc.constant('array' as const), root: array, picks }) },
+  { weight: 2, arbitrary: fc.record({ kind: fc.constant('map' as const), root: map, picks }) },
+  { weight: 2, arbitrary: xmlPlace },
+)
+const textPlace = fc.oneof(
+  { weight: 6, arbitrary: fc.record({ kind: fc.constant('text' as const), root: fc.constant('t'), picks: atRoot }) },
+  { weight: 1, arbitrary: fc.record({ kind: fc.constant('text' as const), root: textRoot, picks }) },
+  { weight: 1, arbitrary: fc.record({ kind: fc.constant('xmltext' as const), root: fc.constant('w'), picks }) },
+)
+
+const takeSnapshot = fc.record({ op: fc.constant('snapshot' as const), doc })
+
+/** Snapshots taken, sent and read back as the document goes on. */
+const snapshots: Family = {
+  operations: [],
+  reads: [
+    { weight: 2, arbitrary: takeSnapshot },
+    { weight: 1, arbitrary: fc.record({ op: fc.constant('snapshotRead' as const), first: snapshotArg, second: snapshotArg }) },
+    {
+      weight: 1,
+      arbitrary: fc.record({ op: fc.constant('snapshotContains' as const), of: snapshotArg, v2: fc.boolean(), at: fc.nat(99), whole: fc.boolean() }),
+    },
+    { weight: 1, arbitrary: fc.record({ op: fc.constant('restore' as const), doc, of: takenArg }) },
+    { weight: 1, arbitrary: fc.record({ op: fc.constant('readAt' as const), doc, of: takenArg, at: readPlace }) },
+    {
+      weight: 1,
+      arbitrary: fc.record(
+        { op: fc.constant('deltaAt' as const), doc, at: textPlace, snapshot: takenArg, previous: takenArg, ychange: fc.nat(3) },
+        { requiredKeys: ['op', 'doc', 'at', 'ychange'] },
+      ),
+    },
+  ],
+  finalReads: [],
+}
+
+export const families = [maps, arrays, texts, nested, json, observers, positions, xml, snapshots]
 
 /** Most documents are watched from the start. */
 const watching = fc.oneof(
@@ -468,17 +523,17 @@ export const options = fc.oneof(
 const reportV2: Step = { op: 'reportV2' }
 
 /** What scripts are made of: their steps, their observers, and the reads they end with. */
-type World = { step: fc.Arbitrary<Step>; watching: fc.Arbitrary<Step[]>; finalReads: Step[] }
+type World = { step: fc.Arbitrary<Step>; watching: fc.Arbitrary<Step[]>; finalReads: Step[]; options?: typeof options }
 
 /** One peer: transactions and reads, then everything it holds. */
-const onePeer = ({ step, watching, finalReads }: World): fc.Arbitrary<Script> => fc
-  .tuple(fc.maxSafeNat(), options, watching, fc.array(step, { minLength: 1, maxLength: 12, size: 'max' }))
+const onePeer = ({ step, watching, finalReads, options: made = options }: World): fc.Arbitrary<Script> => fc
+  .tuple(fc.maxSafeNat(), made, watching, fc.array(step, { minLength: 1, maxLength: 12, size: 'max' }))
   .map(([clientID, options, watching, steps]) => [
     reportV2,
     { op: 'newDoc', clientID, ...options },
     ...watching,
-    // A tool step reads the updates again, where Yjs keeps a `__proto__` key as a prototype.
-    ...(steps.some((step) => step.op === 'tool') ? withoutProto(steps) : steps),
+    // A tool step, and a read as of a snapshot, reads the updates again, where Yjs keeps a `__proto__` key as a prototype.
+    ...(steps.some((step) => step.op === 'tool' || step.op === 'readAt') ? withoutProto(steps) : steps),
     ...finalReads,
     { op: 'stateVector', doc: 0 },
     { op: 'updateV1', doc: 0 },
@@ -522,7 +577,7 @@ function peerStep(step: fc.Arbitrary<Step>, peers: number): fc.Arbitrary<Step> {
 type NewDoc = Extract<Step, { op: 'newDoc' }>
 
 /** The documents of several peers. Sometimes one more shares the first one's client ID, which gives it a clash. */
-const peerDocs: fc.Arbitrary<NewDoc[]> = fc
+const peerDocs = (options: World['options'] & {}): fc.Arbitrary<NewDoc[]> => fc
   .tuple(
     fc.uniqueArray(fc.tuple(fc.maxSafeNat(), options), { minLength: 2, maxLength: 4, selector: ([clientID]) => clientID }),
     fc.option(fc.tuple(fc.maxSafeNat(), options), { freq: 2 }),
@@ -537,7 +592,7 @@ const peerDocs: fc.Arbitrary<NewDoc[]> = fc
  * Two to five peers that edit and exchange updates, in order or not, in either format. Each is read as
  * it is, then given everything and read again.
  */
-const manyPeers = ({ step, watching, finalReads }: World): fc.Arbitrary<Script> => peerDocs.chain((peers) =>
+const manyPeers = ({ step, watching, finalReads, options: made = options }: World): fc.Arbitrary<Script> => peerDocs(made).chain((peers) =>
   fc
     .tuple(
       fc.array(peerStep(step, peers.length), { minLength: 1, maxLength: 24, size: 'max' }),
@@ -602,3 +657,29 @@ const xmlWorld: World = {
 
 /** Peers that mostly build XML trees. */
 export const xmlScripts: fc.Arbitrary<Script> = fc.oneof(onePeer(xmlWorld), manyPeers(xmlWorld))
+
+// A snapshot shows something only of a document that keeps what it deleted and changes after, most
+// where the changes are to the same few types.
+const rooted = (operation: fc.Arbitrary<Operation>) =>
+  operation.map((made): Operation => {
+    const fixed = { text: 't', array: 'x', map: 'm' }
+    return { ...made, ...Object.fromEntries(Object.entries(fixed).filter(([key]) => key in made)) } as Operation
+  })
+const snapshotEdit = fc.oneof(
+  { weight: 4, arbitrary: rooted(textOperation) },
+  { weight: 3, arbitrary: rooted(arrayOperation) },
+  { weight: 3, arbitrary: rooted(fc.oneof(...maps.operations)) },
+  { weight: 2, arbitrary: fc.oneof(...[nested, xml].flatMap((family) => family.operations)) },
+)
+const snapshotEdits = fc.array(snapshotEdit, { minLength: 1, maxLength: 8, size: 'max' })
+const edit = fc.record({ op: fc.constant('transact' as const), doc, ops: snapshotEdits })
+const snapshotWorld: World = {
+  step: fc.oneof({ weight: 8, arbitrary: edit }, { weight: 3, arbitrary: takeSnapshot }, ...snapshots.reads),
+  // Something to go back to. Updates travel to other peers, so no `__proto__` key, as in `manyPeers`.
+  watching: fc.tuple(edit, takeSnapshot).map(withoutProto),
+  finalReads: [],
+  options: fc.oneof({ weight: 5, arbitrary: fc.constant({ gc: false }) }, { weight: 1, arbitrary: fc.constant({}) }),
+}
+
+/** Peers that change documents and go back over what they held. */
+export const snapshotScripts: fc.Arbitrary<Script> = fc.oneof(onePeer(snapshotWorld), manyPeers(snapshotWorld))

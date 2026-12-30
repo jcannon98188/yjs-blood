@@ -213,6 +213,8 @@ priv fn step(
     } else if op == XML_READ {
         let doc = read_doc(mut r, docs)?
         xml_read_step(mut r, mut docs[doc], mut response)?
+    } else if op >= SNAPSHOT && op <= DELTA_AT {
+        snapshot_step(op, mut r, mut docs, mut response)?
     } else if op >= RELATIVE_POSITION {
         position_step(op, mut r, mut docs, mut response)?
     } else {
