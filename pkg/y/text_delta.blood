@@ -179,7 +179,7 @@ priv fn read_delta_of(mut doc: y.Doc, parent: u64) -> Vec<y.Delta> {
                 if adds {
                     if !deletes {
                         gather(mut b, move .Inserting)
-                        for unit in units {
+                        for unit in units.view_of() {
                             b.units.push(unit)
                         }
                     }
