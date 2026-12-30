@@ -179,8 +179,8 @@ priv fn from_start(index: i64, len: u64) -> i64 {
 /// The value at `offset` in an item that is not deleted.
 priv fn value_at(it: Item, offset: u64) -> y.Value {
     match it.content {
-        .Any(values) => values[offset].clone(),
-        .Json(values) => values[offset].clone(),
+        .Any(values) => values.view_of()[offset].clone(),
+        .Json(values) => values.view_of()[offset].clone(),
         .Binary(bytes) => .Binary(bytes.clone()),
         // A peer's text read as values: one unit each, and half a pair is U+FFFD.
         .String(units) => .Str(str_of(units.view_of()[offset..(offset + 1)])),
@@ -246,7 +246,7 @@ priv fn write_run(
     if run.is_empty() {
         return left
     }
-    place_item(mut doc, parent, left, right, .Any(move run))
+    place_item(mut doc, parent, left, right, .Any(values_of(move run)))
 }
 
 priv fn place_item(

@@ -237,7 +237,7 @@ priv fn leave_out(
     for waiting in stack {
         let client = waiting.id.client
         let kept: Vec<StructRef> = []
-        if left.clients.get_cloned(client).is_none() {
+        if !left.clients.contains(client) {
             // Both have the next struct last, so what is still queued is a prefix of `all`.
             let .Some(all) = structs.get_cloned(client) else { assert false }
             let remaining: u64 = 0
@@ -356,8 +356,8 @@ priv fn integrate_ref(mut doc: y.Doc, move ref: StructRef) fails { lib0.Malforme
     let content = std.mem.replace(mut ref.content, .Deleted)
     if offset > 0 {
         match move content {
-            .Any(values) => content = .Any(values.slice(offset, values.len())),
-            .Json(values) => content = .Json(values.slice(offset, values.len())),
+            .Any(values) => content = .Any(split_values(mut values, offset)),
+            .Json(values) => content = .Json(split_values(mut values, offset)),
             // As `ContentString.splice` cuts it, half a pair and all.
             .String(units) => content = .String(split_units(mut units, offset)),
             other => content = move other,
@@ -413,6 +413,7 @@ priv fn clean_end(mut doc: y.Doc, id: Id) -> std.SlotMap.Key<Item> {
 /// update, if there are any.
 priv fn apply_delete_set(mut doc: y.Doc, move ranges: Vec<Range>) -> Option<Vec<u8>> fails { lib0.Malformed } {
     let unapplied: Vec<Range> = []
+    let held: Vec<Range> = []
     for range in ranges {
         let Range { client, clock, len } = range
         // Both are at most 2^53 - 1, so the sum cannot overflow.
@@ -425,7 +426,11 @@ priv fn apply_delete_set(mut doc: y.Doc, move ranges: Vec<Range>) -> Option<Vec<
         if state < end {
             unapplied.push(Range { client, clock: state, len: end - state })
         }
-        delete_range(mut doc, Id { client, clock }, end)
+        // Cut to what is here: a piece of it that starts past the end names nothing.
+        held.push(Range { client, clock, len: std.num.min(end, state) - clock })
+    }
+    for range in not_named_before(move held) {
+        delete_range(mut doc, Id { client: range.client, clock: range.clock }, range.clock + range.len)
     }
     if unapplied.is_empty() {
         return .None

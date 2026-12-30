@@ -73,6 +73,8 @@ priv fn integrate(mut store: Store, mut deleted: Vec<Range>, move new: NewItem) 
         set_right(mut store, l, .Some(key))
     } else if sub.is_none() {
         store.types[parent].start = .Some(key)
+    } else if sub is .Some(name) {
+        store.types[parent].first.insert(name.clone(), key)
     }
     if right is .Some(r) {
         set_left(mut store, r, .Some(key))
@@ -99,11 +101,7 @@ priv fn integrate(mut store: Store, mut deleted: Vec<Range>, move new: NewItem) 
 /// The first item of a sequence, or of the history of a map entry.
 priv fn first_of(store: Store, parent: u64, sub: Option<str>) -> Option<std.SlotMap.Key<Item>> {
     let .Some(name) = sub else { return store.types[parent].start }
-    let .Some(last) = store.types[parent].map.get_cloned(name) else { return .None }
-    loop (key: std.SlotMap.Key<Item> = last) {
-        let .Some(before) = item(store, key).left else { return .Some(key) }
-        continue(before)
-    }
+    store.types[parent].first.get_cloned(name)
 }
 
 /// The item to go after, among those written concurrently between the new item's neighbours.
@@ -247,13 +245,11 @@ priv fn split_item(mut store: Store, key: std.SlotMap.Key<Item>, at: u64) -> (st
     let tail: Content = .Deleted
     match move content {
         .Any(values) => {
-            tail = .Any(values.slice(at, values.len()))
-            values.truncate(at)
+            tail = .Any(split_values(mut values, at))
             items[place].content = .Any(move values)
         }
         .Json(values) => {
-            tail = .Json(values.slice(at, values.len()))
-            values.truncate(at)
+            tail = .Json(split_values(mut values, at))
             items[place].content = .Json(move values)
         }
         .String(units) => {

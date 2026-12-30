@@ -8,6 +8,7 @@ namespace y
 pub struct Malformed {}
 
 /// What one update may still decode to. A few bytes of v2 can declare millions of structs.
+@derive(Copy)
 struct Budget {
     left: u64
     /// Whether it ran out, which refuses the whole update.
@@ -92,7 +93,7 @@ priv fn read_structs(
     let blocks = read_blocks(mut d, mut r, mut budget)?
     while pop_last(mut blocks) is .Some(block) {
         let next = block
-        if clients.get_cloned(next.client).is_none() {
+        if !clients.contains(next.client) {
             let refs = std.mem.replace(mut next.refs, [])
             refs.reverse()
             clients.insert(next.client, move refs)
@@ -162,7 +163,7 @@ priv fn read_struct(
     } else if kind == STRING_REF {
         let units = d.read_units(mut r)?
         len = units.len()
-        content = .String(move units)
+        content = .String(units_of(move units))
     } else if kind == JSON_REF {
         len = d.read_len(mut r)?
         let values: Vec<y.Value> = []
@@ -171,14 +172,14 @@ priv fn read_struct(
             let text = d.read_string(mut r)?
             values.push(if text == "undefined" { .Undefined } else { parse_json(text)? })
         }
-        content = .Json(move values)
+        content = .Json(values_of(move values))
     } else if kind == ANY_REF {
         len = d.read_len(mut r)?
         let values: Vec<y.Value> = []
         for _ in 0..len {
             values.push(read_any(mut r, mut budget)?)
         }
-        content = .Any(move values)
+        content = .Any(values_of(move values))
     } else if kind == FORMAT_REF {
         let key = d.read_key(mut r)?
         content = .Format { key, value: read_json(mut d, mut r, mut budget)?, object: 0 }

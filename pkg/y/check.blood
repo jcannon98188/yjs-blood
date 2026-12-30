@@ -21,6 +21,11 @@ priv fn check_store(store: Store) {
         for name in store.types[parent].keys {
             let .Some(key) = store.types[parent].map.get_cloned(name) else { assert false }
             assert item(store, key).right.is_none()
+            let first = key
+            while item(store, first).left is .Some(before) {
+                first = before
+            }
+            assert store.types[parent].first.get_cloned(name) == Option.Some(first)
         }
     }
     // Every item of a sequence is in exactly one list.

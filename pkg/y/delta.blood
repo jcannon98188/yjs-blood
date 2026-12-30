@@ -43,7 +43,7 @@ priv fn runs(store: Store, parent: u64) -> Vec<Run> {
         }
         match it.content {
             .String(run) => {
-                for unit in run {
+                for unit in run.view_of() {
                     units.push(unit)
                 }
             }

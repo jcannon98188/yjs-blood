@@ -100,6 +100,7 @@ priv fn collect_children(mut store: Store, holder: u64) {
         store.types[parent].start = .None
         store.types[parent].root = .None
         store.types[parent].map = std.BTreeMap.new()
+        store.types[parent].first = std.BTreeMap.new()
         store.types[parent].keys = []
     }
 }
@@ -174,14 +175,13 @@ priv fn merge_split(mut store: Store, split: Vec<Id>) {
 /// structs that removed.
 priv fn merge_with_lefts(mut store: Store, client: u64, pos: u64) -> u64 {
     let into = pos
-    while into > 0 {
-        let left = store.clients[client].structs[into - 1]
-        let right = store.clients[client].structs[into]
-        if !mergeable(store, left, right) {
-            break
-        }
-        merge(mut store, left, right)
+    // What can be joined is found first, then each is appended once. Yjs appends from the right, so
+    // that what it has joined so far is copied again at every step (ADR 0007).
+    while into > 0 && mergeable(store, store.clients[client].structs[into - 1], store.clients[client].structs[into]) {
         into -= 1
+    }
+    for i in (into + 1)..(pos + 1) {
+        merge(mut store, store.clients[client].structs[into], store.clients[client].structs[i])
     }
     let merged = pos - into
     if merged > 0 {
@@ -247,17 +247,17 @@ priv fn merge(mut store: Store, left: std.SlotMap.Key<Item>, right: std.SlotMap.
     match move content {
         .Any(values) => {
             let .Any(tail) = move more else { assert false }
-            values.append_move(tail)
+            values.append(move tail)
             items[at].content = .Any(move values)
         }
         .Json(values) => {
             let .Json(tail) = move more else { assert false }
-            values.append_move(tail)
+            values.append(move tail)
             items[at].content = .Json(move values)
         }
         .String(units) => {
             let .String(tail) = move more else { assert false }
-            units.append_move(tail)
+            units.append(move tail)
             items[at].content = .String(move units)
         }
         // Refused by `mergeable`.
