@@ -164,6 +164,15 @@ priv fn read_struct(
         let units = d.read_units(mut r)?
         len = units.len()
         content = .String(units_of(move units))
+    } else if kind == JSON_REF {
+        len = d.read_len(mut r)?
+        let values: Vec<y.Value> = []
+        for _ in 0..len {
+            spend(mut budget)?
+            let text = d.read_string(mut r)?
+            values.push(if text == "undefined" { .Undefined } else { parse_json(text)? })
+        }
+        content = .Json(values_of(move values))
     } else if kind == ANY_REF {
         len = d.read_len(mut r)?
         let values: Vec<y.Value> = []
@@ -214,7 +223,10 @@ priv fn read_json(
     if d.v2 {
         return read_any(mut r, mut budget)?
     }
-    let text = lib0.read_var_string(mut r)?
+    parse_json(lib0.read_var_string(mut r)?)?
+}
+
+priv fn parse_json(text: str) -> y.Value fails { lib0.Malformed } {
     let parsed: Result<y.Value, y.JsonError> = try y.Value.from_json(text)
     let .Ok(value) = move parsed else { fail lib0.Malformed {} }
     value
@@ -317,7 +329,7 @@ priv fn read_any(mut r: std.bytes.Reader, mut budget: Budget) -> y.Value fails {
 
 /// A state vector: a clock by client ID. A client written twice keeps its last clock, and bytes
 /// past the end are ignored, as in Yjs.
-priv fn decode_state_vector(bytes: [u8]) -> std.BTreeMap<u64, u64> fails { lib0.Malformed } {
+priv fn read_state_vector(bytes: [u8]) -> std.BTreeMap<u64, u64> fails { lib0.Malformed } {
     let r = std.bytes.Reader.new(bytes)
     let clocks: std.BTreeMap<u64, u64> = std.BTreeMap.new()
     let count = lib0.read_var_uint(mut r)?

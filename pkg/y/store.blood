@@ -13,6 +13,9 @@ struct Id {
 enum Content {
     /// One value a unit.
     Any(Values)
+    /// One value a unit, held in an update as JSON text each. Yjs reads it and no longer writes it
+    /// for new content, but keeps it apart from `Any`.
+    Json(Values)
     /// One byte string, one unit.
     Binary(Vec<u8>)
     /// Characters, a UTF-16 unit each.

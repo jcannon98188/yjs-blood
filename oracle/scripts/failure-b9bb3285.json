@@ -1,0 +1,36 @@
+[
+  { "op": "newDoc", "clientID": 0 },
+  { "op": "newDoc", "clientID": 1 },
+  { "op": "newDoc", "clientID": 2 },
+  {
+    "op": "transact",
+    "doc": 1,
+    "ops": [
+      { "op": "setType", "map": "m", "key": "a", "type": "map", "name": "p" },
+      { "op": "set", "map": "m", "key": "c", "value": false }
+    ]
+  },
+  { "op": "deliver", "to": 0, "count": 1, "v2": false },
+  {
+    "op": "transact",
+    "doc": 0,
+    "ops": [
+      {
+        "op": "xmlInsertCopy",
+        "fragment": "f",
+        "from": { "kind": "element", "root": "e", "doc": 0, "path": [] },
+        "index": 0
+      },
+      {
+        "op": "within",
+        "at": { "kind": "fragment", "root": "f", "path": [0] },
+        "inner": {
+          "op": "setCopy",
+          "map": "m",
+          "key": "a",
+          "from": { "kind": "text", "root": "m", "doc": 0, "path": [] }
+        }
+      }
+    ]
+  }
+]

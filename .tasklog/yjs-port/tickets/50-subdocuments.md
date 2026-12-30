@@ -22,3 +22,7 @@ Milestone 7. Read the spec (`yjs-port/spec`): "Subdocuments", and ADR 0004.
 - [ ] #2 GUIDs are UUID v4 form from seed, client ID and counter; given GUIDs are kept.
 - [ ] #3 A copied entry's bytes are confirmed against Yjs.
 - [ ] #4 The operations are in the script generator; `blood check` and `blood lint` are clean.
+
+## Comments
+
+From yjs-port/39: the update tools' decoding (`decode_update`), slicing (`slice_struct`) and obfuscating (`hide`) must learn about subdocuments, and subdocuments must be added to the generator's tool steps.

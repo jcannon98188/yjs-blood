@@ -248,3 +248,29 @@ test "an array takes no undefined, bigint or constructor key, and keeps what Yjs
     assert third.is_none() && a.to_vec(doc) == [.Null, .Number(1.0)]
     check_store(doc.store)
 }
+
+// A root one peer uses as a text and another as an array holds the formats in its list. Yjs
+// deletes them as it comes to them, each counting one.
+test "deleting from an array that holds formats deletes and counts them too" {
+    let writer = Doc.new(5, 0)
+    let t = writer.text("a")?
+    writer.transact(.{}, { mut tx =>
+        let bold = y.Object.new()
+        bold.set("b", .Bool(true))
+        t.insert_with(mut tx, 0, "x", bold)?
+    }, { _, _ => })?
+    let written = writer.encode_state_as_update([0])?
+    for (index, len, left, fails_after) in [(0u64, 1u64, 1u64, false), (0, 3, 0, false), (1, 1, 1, false), (0, 4, 0, true)] {
+        let doc = Doc.new(7, 0)
+        doc.apply_update(written.view_of(), .{}, { _, _ => {} })?
+        let a = doc.array("a")?
+        let failed = [false]
+        doc.transact(.{}, { mut tx =>
+            try { a.delete(mut tx, index, len)? } catch {
+                y.LengthExceeded { .. } => failed[0] = true,
+            }
+        }, { _, _ => })
+        assert a.len(doc) == left && failed[0] == fails_after
+        check_store(doc.store)
+    }
+}

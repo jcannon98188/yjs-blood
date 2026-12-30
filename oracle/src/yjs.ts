@@ -4,6 +4,7 @@ import { awarenessOracle } from './awareness.ts'
 import * as Y from 'yjs'
 import { observerOracle } from './observe.ts'
 import { syncOracle } from './sync.ts'
+import { toolOracle } from './tools.ts'
 import { positionOracle } from './positions.ts'
 import { isShared, kindIndex, kindOf, newType, rootType, type Shared } from './kinds.ts'
 import { isNode, readXml } from './xml.ts'
@@ -12,8 +13,8 @@ import type { ArrayOperation, GcFilter, NestedOperation, Operation, Pick, Place,
 class ScriptFailed extends Error {}
 
 // Yjs's `clone` of a text drops its attributes, and puts the same instance of a type it holds into
-// both texts. The port's copy keeps the first and copies the second, which a Blood test covers, so
-// Yjs is given a `clone` that does both.
+// both texts. The port's copy keeps the first and copies the second, and a type held in an attribute,
+// which Blood tests cover, so Yjs is given a `clone` that does the same.
 Y.Text.prototype.clone = function (this: Y.Text) {
   const copy = new Y.Text()
   copy.applyDelta(
@@ -22,10 +23,60 @@ Y.Text.prototype.clone = function (this: Y.Text) {
     ),
   )
   for (const [key, item] of this._map) {
-    if (!item.deleted) copy.setAttribute(key, this.getAttribute(key) as {})
+    const value: unknown = this.getAttribute(key)
+    if (!item.deleted) copy.setAttribute(key, (value instanceof Y.AbstractType ? value.clone() : value) as {})
   }
   return copy
 }
+
+// Where two writers have used one client ID, the units a document holds of a struct can be in another
+// list than the rest of it. Yjs links the rest into that list and files it under its own type. The
+// port refuses it, which a Blood test covers, so Yjs is made to refuse it too.
+const integrate = Y.Item.prototype.integrate
+Y.Item.prototype.integrate = function (this: Y.Item, transaction: Y.Transaction, offset: number) {
+  // Without a parent, or beside a GC struct, both put a GC struct here.
+  if (offset > 0 && this.parent) {
+    const held = Y.getItem(transaction.doc.store, Y.createID(this.id.client, this.id.clock + offset - 1))
+    if (held instanceof Y.Item && (held.parent !== this.parent || held.parentSub !== this.parentSub)) {
+      throw new ScriptFailed()
+    }
+  }
+  integrate.call(this, transaction, offset)
+}
+
+// An array that holds formats is a root a peer uses as a text. Yjs does not count them when it moves
+// its search markers, so where it then writes depends on the places it happened to cache. The port
+// follows the list, which a Blood test covers, so Yjs is made to do without markers there.
+// Only a document that has integrated a format is walked for one: a walk on every write of every array
+// would make Yjs quadratic where the benchmark compares the port against it.
+const holdingFormats = new WeakSet<Y.Doc>()
+const integrateFormat = Y.ContentFormat.prototype.integrate
+Y.ContentFormat.prototype.integrate = function (this: Y.ContentFormat, transaction: Y.Transaction, item: Y.Item) {
+  holdingFormats.add(transaction.doc)
+  integrateFormat.call(this, transaction, item)
+}
+for (const method of ['insert', 'delete'] as const) {
+  const write = Y.Array.prototype[method] as (this: Y.Array<unknown>, ...args: unknown[]) => void
+  ;(Y.Array.prototype as any)[method] = function (this: any, ...args: unknown[]) {
+    for (let item = holdingFormats.has(this.doc) && this._searchMarker && this._start; item; item = item.right) {
+      if (!item.deleted && item.content instanceof Y.ContentFormat) {
+        this._searchMarker = null
+        break
+      }
+    }
+    write.apply(this, args)
+  }
+}
+
+// A fetch that turns an unfetched root into an XML fragment or element runs an empty transaction
+// while the type still holds its preliminary list of children, so to that transaction's observers it
+// has none, and a `push` goes in front. The port appends, which a Blood test covers.
+const fragmentLength = Object.getOwnPropertyDescriptor(Y.XmlFragment.prototype, 'length')!
+Object.defineProperty(Y.XmlFragment.prototype, 'length', {
+  get(this: any) {
+    return this.doc === null ? fragmentLength.get!.call(this) : this._length
+  },
+})
 
 /**
  * What Yjs throws for a call the script is meant to make and see fail. A map refuses a plain object
@@ -76,7 +127,8 @@ function forget(array: Y.Array<unknown>, call: () => void) {
   try {
     call()
   } catch (error) {
-    ;(array as unknown as { _searchMarker: unknown[] })._searchMarker.length = 0
+    const markers = (array as unknown as { _searchMarker: unknown[] | null })._searchMarker
+    if (markers) markers.length = 0
     throw error
   }
 }
@@ -543,10 +595,19 @@ function transact(docs: Docs, operations: Operation[], v2: boolean): (Report | n
   return updates
 }
 
-/** Applies `update` and answers the updates the document reported. */
-function deliver(doc: Y.Doc, update: Uint8Array, v2: boolean, report: boolean): Report[] {
-  const updates: Report[] = []
-  collecting(doc, report, updates, () => (v2 ? Y.applyUpdateV2 : Y.applyUpdate)(doc, update))
+/** Applies `update` and answers the updates the document reported, then null if it was refused. */
+function deliver(doc: Y.Doc, update: Uint8Array, v2: boolean, report: boolean): (Report | null)[] {
+  const updates: (Report | null)[] = []
+  let failed = false
+  collecting(doc, report, updates, () => {
+    try {
+      ;(v2 ? Y.applyUpdateV2 : Y.applyUpdate)(doc, update)
+    } catch (error) {
+      if (!expected(error)) throw error
+      failed = true
+    }
+  })
+  if (failed) updates.push(null)
   return updates
 }
 
@@ -572,6 +633,29 @@ function drawFromSeed(doc: Y.Doc, seed: number) {
   doc.on('afterTransactionCleanup', () => {
     if (doc.clientID !== id) id = doc.clientID = next()
   })
+}
+
+/** Whether a text shows a format: what gives a Yjs text no search markers to go stale. */
+function formatted(text: Y.Text): boolean {
+  for (let item = text._start; item !== null; item = item.right) {
+    if (!item.deleted && item.content instanceof Y.ContentFormat) return true
+  }
+  return false
+}
+
+/**
+ * Yjs does not move search markers for what a peer writes, and drops those of a type only just before
+ * its own event, so what an observer writes until then lands elsewhere or throws. The port follows the
+ * list, which a Blood test covers, so the markers are dropped as soon as the peer's change is in. Not
+ * those of a text with formats: it has some only if first fetched after them, and the port then keeps
+ * the same ones (`pkg/y/markers.blood`).
+ */
+function forgetStale(transaction: Y.Transaction) {
+  if (transaction.local) return
+  for (const type of transaction.changed.keys() as Iterable<any>) {
+    // With none to drop, the text is not walked: the benchmarks time this.
+    if (type._searchMarker?.length && !(type instanceof Y.Text && formatted(type))) type._searchMarker.length = 0
+  }
 }
 
 /** Runs `run` without the line Yjs prints for each change of a client ID. */
@@ -618,6 +702,7 @@ export function runKeeping(script: Script, docs: Y.Doc[]): Result[] {
   // The client ID each twin started with, by its index.
   const twins = new Map<number, number>()
   const sync = syncOracle(docs, log)
+  const tool = toolOracle(docs, log)
   /** Fills in what the reaction left open: the port is given the script as it was run. */
   const react = (doc: Y.Doc, reaction: Reaction) => {
     const index = docs.indexOf(doc)
@@ -644,6 +729,8 @@ export function runKeeping(script: Script, docs: Y.Doc[]): Result[] {
       } else {
         reaction.update = log.length === 0 ? Y.encodeStateAsUpdate(new Y.Doc()) : log[reaction.at % log.length]
         Y.applyUpdate(doc, reaction.update)
+        // From an observer the update joins the open transaction, or waits its turn to be cleaned up.
+        ;(doc as unknown as { _transactionCleanups: Y.Transaction[] })._transactionCleanups.forEach(forgetStale)
       }
     } catch (error) {
       if (!expected(error)) throw error
@@ -653,7 +740,7 @@ export function runKeeping(script: Script, docs: Y.Doc[]): Result[] {
   const receive = (doc: Y.Doc, update: Uint8Array, v2: boolean) =>
     observer.during(doc, () => deliver(doc, update, v2, reportV2))
   /** Applies the logged updates at `indexes`, in v1 or v2. */
-  const give = (to: number, indexes: number[], v2 = false): Report[] =>
+  const give = (to: number, indexes: number[], v2 = false): (Report | null)[] =>
     indexes.flatMap((i) => {
       const update = v2 ? logV2[i] : log[i]
       return update === undefined ? [] : receive(docs[to], update, v2)
@@ -665,6 +752,8 @@ export function runKeeping(script: Script, docs: Y.Doc[]): Result[] {
         const doc = new Y.Doc({ gc: step.gc ?? true, gcFilter: step.gcFilter ? gcFilters[step.gcFilter] : () => true })
         doc.clientID = step.clientID
         drawFromSeed(doc, step.seed ?? 0)
+        // Before the observer's listeners, so before its first write.
+        doc.on('beforeObserverCalls', forgetStale)
         // The port does not yet clean up formats after a peer's changes (ticket 43).
         doc.on('afterTransaction', (transaction) => {
           transaction._needFormattingCleanup = false
@@ -760,6 +849,8 @@ export function runKeeping(script: Script, docs: Y.Doc[]): Result[] {
       case 'textByteOffset':
       case 'textUtf16Index':
         return read(() => readText(docs[step.doc].getText(step.text), step))
+      case 'tool':
+        return tool(step)
       case 'relativePosition':
       case 'readPosition':
         try {

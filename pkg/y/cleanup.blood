@@ -7,6 +7,8 @@ namespace y
 @derive(Copy, Eq)
 pub enum ContentKind {
     Any
+    /// Values written as JSON text, which only a peer's update can hold.
+    Json
     Binary
     String
     /// Only a length: collected before, or written that way.
@@ -41,6 +43,7 @@ priv fn info(store: Store, it: Item) -> y.ItemInfo {
         key: it.sub.clone(),
         content: match it.content {
             .Any(_) => .Any,
+            .Json(_) => .Json,
             .Binary(_) => .Binary,
             .String(_) => .String,
             .Deleted => .Deleted,
@@ -200,6 +203,7 @@ priv fn mergeable(store: Store, left_key: std.SlotMap.Key<Item>, right_key: std.
     }
     let same_kind = match left.content {
         .Any(_) => right.content is .Any(_),
+        .Json(_) => right.content is .Json(_),
         .Binary(_) => false,
         .String(_) => right.content is .String(_),
         .Deleted => right.content is .Deleted,
@@ -245,6 +249,11 @@ priv fn merge(mut store: Store, left: std.SlotMap.Key<Item>, right: std.SlotMap.
             let .Any(tail) = move more else { assert false }
             values.append(move tail)
             items[at].content = .Any(move values)
+        }
+        .Json(values) => {
+            let .Json(tail) = move more else { assert false }
+            values.append(move tail)
+            items[at].content = .Json(move values)
         }
         .String(units) => {
             let .String(tail) = move more else { assert false }

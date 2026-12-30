@@ -1,12 +1,11 @@
 ---
 kind: ticket
 title: Observers that write
-status: claimed
-claimed_by: impl-41
+status: resolved
 blocked_by: [40]
 tags: [ready-for-agent, enhancement]
 created: 2026-12-29
-updated: 2026-12-29T16:11:30Z
+updated: 2026-12-30T00:42:11Z
 ---
 
 ## Question
@@ -19,6 +18,10 @@ Milestone 6. Read the spec (`yjs-port/spec`): "Documents and transactions".
 
 ## Acceptance criteria
 
-- [ ] #1 Update bytes agree when observers write, including writes during remote updates.
-- [ ] #2 Creating a root array inside an observer queues Yjs's empty transaction.
-- [ ] #3 Writing observers are in the script generator; `blood check` and `blood lint` are clean.
+- [x] #1 Update bytes agree when observers write, including writes during remote updates.
+- [x] #2 Creating a root array inside an observer queues Yjs's empty transaction.
+- [x] #3 Writing observers are in the script generator; `blood check` and `blood lint` are clean.
+
+## Answer
+
+Observers may start their own transactions: they are queued and reported as in Yjs, and fetching a new root array, XML fragment or XML element from one queues Yjs's empty transaction. Writing observers are in the script generator. Departures from Yjs are listed in the spec under "Differences from Yjs".

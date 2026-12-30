@@ -1,0 +1,80 @@
+[
+  { "op": "newDoc", "clientID": 9007199254740971 },
+  { "op": "newDoc", "clientID": 8337989398002893 },
+  { "op": "newDoc", "clientID": 9007199254740985 },
+  {
+    "op": "react",
+    "doc": 2,
+    "reactions": [
+      {
+        "on": "beforeAllTransactions",
+        "ops": [
+          {
+            "op": "within",
+            "at": { "kind": "fragment", "root": "f", "path": [] },
+            "inner": { "op": "xmlInsert", "fragment": "f", "node": "element", "name": "p", "index": 0 }
+          }
+        ]
+      },
+      {
+        "on": "beforeAllTransactions",
+        "ops": [{ "op": "set", "map": "m", "key": "a", "value": { "$": "binary", "value": [] } }]
+      },
+      { "on": "changed", "at": 0, "update": { "$": "binary", "value": [0, 0] } }
+    ]
+  },
+  { "op": "syncRead", "doc": 2, "message": { "$": "binary", "value": [1, 2, 0, 0] } },
+  {
+    "op": "syncRead",
+    "doc": 2,
+    "message": {
+      "$": "binary",
+      "value": [
+        1,
+        42,
+        2,
+        1,
+        235,
+        255,
+        255,
+        255,
+        255,
+        255,
+        255,
+        15,
+        0,
+        39,
+        1,
+        1,
+        109,
+        1,
+        97,
+        1,
+        1,
+        185,
+        208,
+        130,
+        145,
+        14,
+        0,
+        8,
+        1,
+        1,
+        120,
+        2,
+        123,
+        68,
+        75,
+        26,
+        228,
+        214,
+        226,
+        239,
+        80,
+        125,
+        0,
+        0
+      ]
+    }
+  }
+]

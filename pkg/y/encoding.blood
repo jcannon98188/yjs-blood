@@ -10,6 +10,7 @@ const BINARY_REF: u8 = 3
 const STRING_REF: u8 = 4
 const TYPE_REF: u8 = 7
 const ANY_REF: u8 = 8
+const JSON_REF: u8 = 2
 const EMBED_REF: u8 = 5
 const FORMAT_REF: u8 = 6
 // A struct with no content at all: Yjs's `GC`.
@@ -165,6 +166,7 @@ priv fn write_head(
 ) {
     let kind = match content {
         .Any(_) => ANY_REF,
+        .Json(_) => JSON_REF,
         .Binary(_) => BINARY_REF,
         .String(_) => STRING_REF,
         .Deleted => DELETED_REF,
@@ -201,6 +203,20 @@ priv fn write_content(
             e.write_len(values.len() - offset)
             for i in offset..values.len() {
                 e.write_any(values.view_of()[i])
+            }
+        }
+        .Json(values) => {
+            e.write_len(values.len() - offset)
+            for i in offset..values.len() {
+                // As `ContentJSON.write` does: `undefined` has a word of its own.
+                let written = try values.view_of()[i].to_json()
+                // It was read from JSON, so it can be written as JSON.
+                let .Ok(text) = move written else { assert false }
+                if text is .Some(json) {
+                    e.write_string(json)
+                } else {
+                    e.write_string("undefined")
+                }
             }
         }
         // One unit, so there is never an offset into it.
@@ -314,7 +330,7 @@ pub fn Doc.encode_state_as_update_v2(doc: y.Doc, state_vector: [u8]) -> Vec<u8> 
 }
 
 priv fn state_as_update(doc: y.Doc, state_vector: [u8], v2: bool) -> Vec<u8> fails { y.Malformed } {
-    let decoded = try decode_state_vector(state_vector)
+    let decoded = try read_state_vector(state_vector)
     let .Ok(seen) = move decoded else { fail y.Malformed {} }
     let since: Vec<u64> = []
     for client in doc.store.clients {
@@ -344,8 +360,8 @@ priv fn with_pending(
         updates.push(decode_update(pending.view_of(), true)?)
     }
     if store.pending_structs is .Some(pending) {
-        updates.push(diff_update(decode_update(pending.update.view_of(), true)?, seen))
+        updates.push(diff_decoded(decode_update(pending.update.view_of(), true)?, seen))
     }
-    let merged = merge_updates(move updates)
+    let merged = merge_decoded(move updates)
     encode_merged(move merged, v2)
 }

@@ -248,6 +248,10 @@ priv fn split_item(mut store: Store, key: std.SlotMap.Key<Item>, at: u64) -> (st
             tail = .Any(split_values(mut values, at))
             items[place].content = .Any(move values)
         }
+        .Json(values) => {
+            tail = .Json(split_values(mut values, at))
+            items[place].content = .Json(move values)
+        }
         .String(units) => {
             tail = .String(split_units(mut units, at))
             items[place].content = .String(move units)
@@ -311,6 +315,7 @@ priv fn insert_struct(mut store: Store, client: u64, position: u64, key: std.Slo
 priv fn content_len(content: Content) -> u64 {
     match content {
         .Any(values) => values.len(),
+        .Json(values) => values.len(),
         .Binary(_) => 1,
         .String(units) => units.len(),
         .Type(_) => 1,

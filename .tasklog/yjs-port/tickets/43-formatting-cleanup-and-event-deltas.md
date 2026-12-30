@@ -1,11 +1,12 @@
 ---
 kind: ticket
 title: Formatting cleanup and event deltas
-status: open
+status: claimed
+claimed_by: impl-43
 blocked_by: [41, 42]
 tags: [ready-for-agent, enhancement]
 created: 2026-12-29
-updated: 2026-12-29
+updated: 2026-12-30T00:42:12Z
 ---
 
 ## Question

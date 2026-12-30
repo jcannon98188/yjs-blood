@@ -357,6 +357,7 @@ priv fn integrate_ref(mut doc: y.Doc, move ref: StructRef) fails { lib0.Malforme
     if offset > 0 {
         match move content {
             .Any(values) => content = .Any(split_values(mut values, offset)),
+            .Json(values) => content = .Json(split_values(mut values, offset)),
             // As `ContentString.splice` cuts it, half a pair and all.
             .String(units) => content = .String(split_units(mut units, offset)),
             other => content = move other,
