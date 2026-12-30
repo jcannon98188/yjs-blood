@@ -22,12 +22,12 @@ test('the deep run takes fresh seeds for the time given and reports the Yjs bran
   const firstSeed = (run: string) => run.match(/^\d+ seeds, the first (\d+)$/m)?.[1]
   assert.ok(firstSeed(first.stdout), first.stdout)
 
-  // Map writes reach Item.js; nothing generated yet makes an undo manager.
+  // Map writes reach Item.js, and generated undo managers reach theirs.
   assert.match(first.stdout, /^ +[1-9]\d*\/\d+ +src\/structs\/Item\.js$/m)
-  assert.match(first.stdout, /^ +0\/\d+ +src\/utils\/UndoManager\.js$/m)
+  assert.match(first.stdout, /^ +[1-9]\d*\/\d+ +src\/utils\/UndoManager\.js$/m)
   assert.match(first.stdout, /^Yjs branches reached: [1-9]\d* of [1-9]\d*$/m)
   const list = first.stdout.match(/^branches not reached: (.+)$/m)?.[1]
-  assert.match(readFileSync(list!, 'utf8'), /^src\/utils\/UndoManager\.js:\d+ /m)
+  assert.match(readFileSync(list!, 'utf8'), /^src\/\S+\.js:\d+ /m)
 
   const second = deep('0.001')
   assert.equal(second.status, 0, second.stdout + second.stderr)

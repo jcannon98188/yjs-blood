@@ -1,0 +1,203 @@
+// The undo manager steps. Their opcodes start at 120. A manager is named by its place in the order
+// the script made them, and a step for one that was not made answers nothing.
+//
+// origin       = kind:string, id:u64
+// tracked      = 0, origin | 1, kind:string
+// UNDO_MANAGER = doc:u32, whole:u8, count:u32, place*, defaults:u8, (count:u32, tracked*)?,
+//                capture_timeout:u64
+// SET_TIME     = doc:u32, ms:u64
+// UNDO, REDO, CLEAR, STOP_CAPTURING, DESTROY, CAN_UNDO = manager:u32
+// ADD_TO_SCOPE = manager:u32, count:u32, place*
+// TRACK        = manager:u32, remove:u8, tracked
+// TRANSACT_AS  = doc:u32, origin, count:u32, operation*
+//
+// UNDO and REDO answer [whether there was something to reverse, can undo, can redo, update*], CLEAR
+// [can undo, can redo, update*], CAN_UNDO [can undo, can redo], TRANSACT_AS as TRANSACT does, and the
+// others nothing.
+namespace y.harness
+
+const UNDO_MANAGER: u8 = 120
+const SET_TIME: u8 = 121
+const UNDO: u8 = 122
+const REDO: u8 = 123
+const CLEAR_STACKS: u8 = 124
+const STOP_CAPTURING: u8 = 125
+const DESTROY: u8 = 126
+const ADD_TO_SCOPE: u8 = 127
+const TRACK: u8 = 128
+const CAN_UNDO: u8 = 129
+const TRANSACT_AS: u8 = 130
+
+/// One manager and the document it is for.
+@derive(Copy)
+struct Managed {
+    um: y.UndoManager
+    doc: u64
+}
+
+priv fn undo_step(
+    op: u8,
+    mut r: std.bytes.Reader,
+    mut docs: Vec<y.Doc>,
+    filters: Vec<u8>,
+    mut peers: Peers,
+    mut watches: Vec<Watch>,
+    mut managers: Vec<Managed>,
+    mut response: std.bytes.Bytes,
+) fails { BadRequest } {
+    if op == UNDO_MANAGER {
+        new_manager_step(mut r, mut docs, mut managers)?
+        response.push_byte(NOTHING)
+    } else if op == SET_TIME {
+        let doc = read_doc(mut r, docs)?
+        let ms = read_u64(mut r)?
+        docs[doc].set_time(ms)
+        response.push_byte(NOTHING)
+    } else if op == TRANSACT_AS {
+        let doc = read_doc(mut r, docs)?
+        let origin = read_origin(mut r)?
+        let outcome = transact_step(mut r, mut docs, doc, origin, filters[doc], peers.report_v2, mut watches[doc])?
+        record(mut peers, outcome)
+        push_value_result(mut response, outcome)
+    } else {
+        manager_step(op, mut r, mut docs, filters, mut peers, mut watches, managers, mut response)?
+    }
+}
+
+priv fn new_manager_step(
+    mut r: std.bytes.Reader,
+    mut docs: Vec<y.Doc>,
+    mut managers: Vec<Managed>,
+) fails { BadRequest } {
+    let doc = read_doc(mut r, docs)?
+    let whole = read_u8(mut r)? != 0
+    let types = read_types(mut r, mut docs[doc])?
+    let scope: y.UndoScope = if whole { .Document } else { .Types(move types) }
+    let tracked: Option<Vec<y.TrackedOrigin>> = .None
+    if read_u8(mut r)? == 0 {
+        let count = read_u32(mut r)?
+        let given: Vec<y.TrackedOrigin> = []
+        for _ in 0..count {
+            given.push(read_tracked(mut r)?)
+        }
+        tracked = .Some(move given)
+    }
+    let capture_timeout = read_u64(mut r)?
+    let um = match move tracked {
+        .Some(tracked_origins) => docs[doc].undo_manager(scope, .{ capture_timeout, tracked_origins }),
+        .None => docs[doc].undo_manager(scope, .{ capture_timeout }),
+    }
+    managers.push(Managed { um, doc })
+}
+
+/// The types at the places given, leaving out a place that leads to none.
+priv fn read_types(mut r: std.bytes.Reader, mut doc: y.Doc) -> Vec<y.Shared> fails { BadRequest } {
+    let count = read_u32(mut r)?
+    let types: Vec<y.Shared> = []
+    for _ in 0..count {
+        let place = read_place(mut r)?
+        let found: Option<y.Shared> = try place_of(mut doc, place)
+        if found is .Some(shared) {
+            types.push(shared)
+        }
+    }
+    types
+}
+
+priv fn read_origin(mut r: std.bytes.Reader) -> y.Origin fails { BadRequest } {
+    let kind = read_str(mut r)?
+    y.Origin { kind, id: read_u64(mut r)? }
+}
+
+priv fn read_tracked(mut r: std.bytes.Reader) -> y.TrackedOrigin fails { BadRequest } {
+    let form = read_u8(mut r)?
+    if form == 0 {
+        return .Origin(read_origin(mut r)?)
+    }
+    if form != 1 {
+        fail BadRequest {}
+    }
+    .Kind(read_str(mut r)?)
+}
+
+/// A step for one manager.
+priv fn manager_step(
+    op: u8,
+    mut r: std.bytes.Reader,
+    mut docs: Vec<y.Doc>,
+    filters: Vec<u8>,
+    mut peers: Peers,
+    mut watches: Vec<Watch>,
+    managers: Vec<Managed>,
+    mut response: std.bytes.Bytes,
+) fails { BadRequest } {
+    let index = read_u32(mut r)?.to_u64()
+    let found: Option<Managed> = if index < managers.len() { .Some(managers[index]) } else { .None }
+    if op == ADD_TO_SCOPE {
+        // The places are read whether or not there is a manager.
+        let none = y.Doc.new(0, 0)
+        if found is .Some(m) {
+            let types = read_types(mut r, mut docs[m.doc])?
+            m.um.add_to_scope(mut docs[m.doc], types)
+        } else {
+            let _types = read_types(mut r, mut none)?
+        }
+        response.push_byte(NOTHING)
+        return
+    }
+    let remove = op == TRACK && read_u8(mut r)? != 0
+    let tracked: Option<y.TrackedOrigin> = if op == TRACK { .Some(read_tracked(mut r)?) } else { .None }
+    let .Some(m) = found else {
+        response.push_byte(NOTHING)
+        return
+    }
+    let um = m.um
+    let doc = m.doc
+    if op == UNDO || op == REDO || op == CLEAR_STACKS {
+        let results: Vec<Wire> = []
+        let answer: Vec<Wire> = []
+        let filter = filters[doc]
+        if op == CLEAR_STACKS {
+            um.clear_filtered(mut docs[doc], { item => collects(filter, item) }, { mut d, event =>
+                hear(mut watches[doc], mut d, event, filter, peers.report_v2, mut results)
+            })
+        } else {
+            let performed = if op == UNDO {
+                um.undo_filtered(mut docs[doc], { item => collects(filter, item) }, { mut d, event =>
+                    hear(mut watches[doc], mut d, event, filter, peers.report_v2, mut results)
+                })
+            } else {
+                um.redo_filtered(mut docs[doc], { item => collects(filter, item) }, { mut d, event =>
+                    hear(mut watches[doc], mut d, event, filter, peers.report_v2, mut results)
+                })
+            }
+            answer.push(.Bool(performed))
+        }
+        answer.push(.Bool(um.can_undo(docs[doc])))
+        answer.push(.Bool(um.can_redo(docs[doc])))
+        answer.append_move(move results)
+        let outcome: Wire = .Array(move answer)
+        record(mut peers, outcome)
+        push_value_result(mut response, outcome)
+        return
+    }
+    if op == STOP_CAPTURING {
+        um.stop_capturing(mut docs[doc])
+    } else if op == DESTROY {
+        um.destroy(mut docs[doc])
+    } else if op == TRACK {
+        let .Some(origin) = move tracked else { assert false }
+        if remove {
+            um.remove_tracked_origin(mut docs[doc], origin)
+        } else {
+            um.add_tracked_origin(mut docs[doc], move origin)
+        }
+    } else if op == CAN_UNDO {
+        let can: Vec<Wire> = [.Bool(um.can_undo(docs[doc])), .Bool(um.can_redo(docs[doc]))]
+        push_value_result(mut response, .Array(move can))
+        return
+    } else {
+        fail BadRequest {}
+    }
+    response.push_byte(NOTHING)
+}

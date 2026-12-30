@@ -68,6 +68,8 @@ priv fn integrate(mut store: Store, mut deleted: Vec<Range>, move new: NewItem) 
         sub: new.sub,
         deleted: deleted_content,
         content: move content,
+        keep: false,
+        redone: .None,
         node: loose_node(),
     })
     if left is .Some(l) {
@@ -167,6 +169,8 @@ priv fn integrate_gc(mut store: Store, id: Id, len: u64) {
         sub: .None,
         deleted: true,
         content: .Gc,
+        keep: false,
+        redone: .None,
         node: loose_node(),
     })
     let client = client_slot(mut store, id.client)
@@ -174,22 +178,24 @@ priv fn integrate_gc(mut store: Store, id: Id, len: u64) {
     store.clients[client].structs.push(key)
 }
 
-/// Deletes an item and, if it holds a type, everything in it: a worklist, as peers choose how deep
-/// types nest. Ported from `Item.delete` and `ContentType.delete`.
+/// Deletes an item and, if it holds a type, everything in it, in Yjs's order: what a child holds
+/// before the child's next sibling. A list stands for the recursion, as peers choose how deep types
+/// nest. Ported from `Item.delete` and `ContentType.delete`.
 priv fn delete_item(mut store: Store, mut deleted: Vec<Range>, key: std.SlotMap.Key<Item>) {
     if !mark_deleted(mut store, mut deleted, key) {
         return
     }
-    let marked = item(store, key)
-    if !(marked.content is .Type(_)) {
-        return
-    }
-    let pending: Vec<std.SlotMap.Key<Item>> = [key]
+    // What is still to delete, the next one last.
+    let pending: Vec<std.SlotMap.Key<Item>> = []
+    let holder = key
     loop () {
-        let .Some(holder) = pop_last(mut pending) else { break }
         let parent: u64 = match item(store, holder).content {
             .Type(index) => index,
-            _ => continue,
+            _ => {
+                let .Some(next) = next_to_delete(mut store, mut deleted, mut pending) else { break }
+                holder = next
+                continue
+            }
         }
         forget_changed(mut store, parent)
         let children: Vec<std.SlotMap.Key<Item>> = []
@@ -203,14 +209,27 @@ priv fn delete_item(mut store: Store, mut deleted: Vec<Range>, key: std.SlotMap.
                 children.push(current)
             }
         }
-        for child in children {
-            if mark_deleted(mut store, mut deleted, child) {
-                pending.push(child)
-            } else {
-                let id = item(store, child).id
-                store.revisit.push(id)
-            }
+        for i in 0..children.len() {
+            pending.push(children[children.len() - 1 - i])
         }
+        let .Some(next) = next_to_delete(mut store, mut deleted, mut pending) else { break }
+        holder = next
+    }
+}
+
+/// Marks the next of `pending` that was not deleted before, noting those that were.
+priv fn next_to_delete(
+    mut store: Store,
+    mut deleted: Vec<Range>,
+    mut pending: Vec<std.SlotMap.Key<Item>>,
+) -> Option<std.SlotMap.Key<Item>> {
+    loop () {
+        let .Some(child) = pop_last(mut pending) else { return .None }
+        if mark_deleted(mut store, mut deleted, child) {
+            return .Some(child)
+        }
+        let id = item(store, child).id
+        store.revisit.push(id)
     }
 }
 
@@ -272,6 +291,11 @@ priv fn split_item(mut store: Store, key: std.SlotMap.Key<Item>, at: u64) -> (st
     let deleted = items[place].deleted
     let right_origin = items[place].right_origin
     let sub = items[place].sub.clone()
+    let keep = items[place].keep
+    let redone: Option<Id> = match items[place].redone {
+        .Some(to) => .Some(Id { client: to.client, clock: to.clock + at }),
+        .None => .None,
+    }
     let last = Id { client: id.client, clock: id.clock - 1 }
     let right = store.items.insert(Item {
         id,
@@ -284,6 +308,8 @@ priv fn split_item(mut store: Store, key: std.SlotMap.Key<Item>, at: u64) -> (st
         sub,
         deleted,
         content: move tail,
+        keep,
+        redone,
         node: loose_node(),
     })
     set_right(mut store, key, .Some(right))

@@ -1,11 +1,12 @@
 ---
 kind: ticket
 title: Subdocuments
-status: open
+status: claimed
+claimed_by: impl-50
 blocked_by: [38, 48]
 tags: [ready-for-agent, enhancement]
 created: 2026-12-29
-updated: 2026-12-29
+updated: 2026-12-30T02:32:22Z
 ---
 
 ## Question

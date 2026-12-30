@@ -42,6 +42,7 @@ priv fn transact_step(
     mut r: std.bytes.Reader,
     mut docs: Vec<y.Doc>,
     current: u64,
+    origin: y.Origin,
     filter: u8,
     report_v2: bool,
     mut watch: Watch,
@@ -50,7 +51,7 @@ priv fn transact_step(
     let updates: Vec<Wire> = []
     // Out of the list, so that a copy can read the others.
     let doc = std.mem.replace(mut docs[current], y.Doc.new(0, 0))
-    let outcome = try doc.transact_filtered(.{}, { item => collects(filter, item) }, { mut tx =>
+    let outcome = try doc.transact_filtered(origin, { item => collects(filter, item) }, { mut tx =>
         apply(mut tx, operations, mut docs, current)?
     }, { mut d, event => hear(mut watch, mut d, event, filter, report_v2, mut updates) })
     let _placeholder = std.mem.replace(mut docs[current], move doc)

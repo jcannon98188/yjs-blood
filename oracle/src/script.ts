@@ -233,6 +233,29 @@ export type ToolStep = {
   updates?: Uint8Array[]
   state?: Uint8Array
 }
+/** Who made a transaction: the port's `Origin`. The default has an empty kind and ID 0. */
+export type Origin = { kind: string; id: number }
+
+/** A tracked origin: one kind and ID, or a whole kind. */
+export type Tracked = Origin | { kind: string }
+
+/**
+ * The undo manager steps. `manager` is a manager in creation order; running the script on Yjs takes
+ * one that has been made, and a step before any was made answers nothing.
+ */
+export type UndoStep =
+  /** A null `scope` is the whole document; no `tracked` is the default origin. */
+  | { op: 'undoManager'; doc: number; scope: Place[] | null; tracked?: Tracked[]; captureTimeout: number }
+  /** The time the managers of `doc` read from now on. Before it, nothing merges. */
+  | { op: 'setTime'; doc: number; ms: number }
+  /**
+   * `undo` and `redo` answer whether there was something to reverse, whether each can now be
+   * called, then the updates reported; `clear` all but the first, and `canUndo` only the middle two.
+   */
+  | { op: 'undo' | 'redo' | 'clear' | 'stopCapturing' | 'destroy' | 'canUndo'; manager: number }
+  | { op: 'addToScope'; manager: number; types: Place[] }
+  | { op: 'track'; manager: number; remove: boolean; tracked: Tracked }
+
 /** What an observer is told, in the order of the port's `Event`. */
 export const EVENTS = [
   'beforeAllTransactions',
@@ -256,6 +279,9 @@ export type Reaction = { on: (typeof EVENTS)[number] } & (
   | { fragment: string }
   | { element: string }
   | { at: number; update?: Uint8Array }
+  /** Calls of a manager of the observer's own document. */
+  | { undo: number }
+  | { redo: number }
 )
 
 /** `doc` is the index of a document in creation order. */
@@ -278,7 +304,8 @@ export type Step =
   /** Answers `JSON.parse` of the text and its `JSON.stringify`, or false if it was refused. */
   | { op: 'parseJson'; text: string }
   /** Answers the updates the document reported, then null if the body failed. */
-  | { op: 'transact'; doc: number; ops: Operation[] }
+  | { op: 'transact'; doc: number; ops: Operation[]; origin?: Origin }
+  | UndoStep
   | { op: 'mapGet'; doc: number; map: string; key: string }
   | { op: 'mapHas'; doc: number; map: string; key: string }
   | { op: 'mapSize'; doc: number; map: string }

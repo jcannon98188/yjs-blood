@@ -48,6 +48,10 @@ struct Item {
     sub: Option<str>
     deleted: bool
     content: Content
+    /// Kept from collection, as an undo manager may write it again. Local: no update holds it.
+    keep: bool
+    /// The item that undo or redo wrote in its place. Local too.
+    redone: Option<Id>
     /// Its place in the position tree. Items of a map entry are in none.
     node: Node
 }
