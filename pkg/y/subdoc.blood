@@ -433,18 +433,18 @@ pub fn Array.get_subdoc(a: y.Array, doc: y.Doc, index: u64) -> Option<y.Subdoc> 
         return .None
     }
     let (key, _offset) = find_position(doc.store, a.index, index)
-    entry_of(doc.store, key)
+    doc_entry_of(doc.store, key)
 }
 
 /// The entry under `key`, if it is one.
 pub fn Map.get_subdoc(m: y.Map, doc: y.Doc, key: str) -> Option<y.Subdoc> {
     match doc.store.types[m.index].map.get_cloned(key) {
-        .Some(current) => if item(doc.store, current).deleted { .None } else { entry_of(doc.store, current) },
+        .Some(current) => if item(doc.store, current).deleted { .None } else { doc_entry_of(doc.store, current) },
         .None => .None,
     }
 }
 
-priv fn entry_of(store: Store, key: std.SlotMap.Key<Item>) -> Option<y.Subdoc> {
+priv fn doc_entry_of(store: Store, key: std.SlotMap.Key<Item>) -> Option<y.Subdoc> {
     let found = item(store, key)
     match found.content {
         .Doc(index) => .Some(y.Subdoc { index }),

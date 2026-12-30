@@ -381,7 +381,8 @@ The one-hour deep run is not a condition for each milestone. It is run once, on 
 ### User data
 
 - Malformed data in the store is skipped, and a removed user entry gets no further writes (Yjs throws).
-- Deletions are written after each outermost call, not after an event-loop turn.
+- Delayed writes (recorded deletions, and the copy into an entry that replaced another) happen after the outermost call and its observers, not after an event-loop turn.
+- The filter is not stored on the mapping: `doc.transact_recorded` takes it for one call, because a `Doc` can hold no function. Every other call records all its local deletions, and inside another transaction or an observer the outer call's filter stands.
 - The filter gets ranges, not a `Transaction`; a handle replaces the constructor's listeners.
 
 ### Sync and awareness

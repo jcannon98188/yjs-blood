@@ -8,6 +8,7 @@ import { toolOracle } from './tools.ts'
 import { positionOracle } from './positions.ts'
 import { snapshotOracle } from './snapshots.ts'
 import { undoOracle } from './undo.ts'
+import { userOracle } from './user_data.ts'
 import { at } from './clock.ts'
 import { isShared, kindIndex, kindOf, newType, rootType, type Shared } from './kinds.ts'
 import { isNode, readXml } from './xml.ts'
@@ -786,7 +787,17 @@ export function runKeeping(script: Script, docs: Y.Doc[]): Result[] {
       return update === undefined ? [] : receive(docs[to], update, v2)
     })
   const position = positionOracle(docs, find, deepWellFormed)
-  const snapshots = snapshotOracle(docs, log, logV2, find, plain, deepWellFormed)
+  const users = userOracle(docs, {
+    expected,
+    reporting: (doc, call) => {
+      const updates: (Report | null)[] = []
+      collecting(doc, reportV2, updates, () => observer.during(doc, call))
+      keep(updates)
+      return { kind: 'value', value: updates }
+    },
+    transact: (step) => answer({ op: 'transact', doc: step.doc, ops: step.ops }),
+  })
+  const snapshots = snapshotOracle(docs, log, logV2, find, plain, deepWellFormed, users.label)
   const undo = undoOracle(docs, {
     find,
     expected,
@@ -810,7 +821,9 @@ export function runKeeping(script: Script, docs: Y.Doc[]): Result[] {
       ? docs[step.to]
       : 'doc' in step
         ? docs[step.doc]
-        : undefined
+        : 'data' in step
+          ? users.docOf(step as { data: number })
+          : undefined
   const answer = (step: Step): Result => {
     switch (step.op) {
       case 'newDoc': {
@@ -845,9 +858,15 @@ export function runKeeping(script: Script, docs: Y.Doc[]): Result[] {
         return { kind: 'value', value: parseJson(step.text) }
       case 'trap':
         throw new Error('Yjs has no trap step')
+      case 'userData':
+      case 'setUserMapping':
+      case 'transactRecorded':
+      case 'userByClientId':
+      case 'userByDeletedId':
+        return users.step(step)
       case 'transact': {
         // Written into the script, so that the port is given the same.
-        if (twins.get(step.doc) === docs[step.doc].clientID) step.ops = []
+        if (twins.get(step.doc) === docs[step.doc].clientID) step.ops.length = 0
         const origin = step.origin ? undo.origin(step.origin) : null
         const updates = observer.during(docs[step.doc], () => transact({ all: docs, current: step.doc }, step.ops, reportV2, origin))
         keep(updates)
@@ -959,5 +978,9 @@ export function runKeeping(script: Script, docs: Y.Doc[]): Result[] {
       const doc = stepped(step)
       return doc && step.op !== 'undoManager' && step.op !== 'setTime' ? at(undo.timeOf(doc), () => answer(step)) : answer(step)
     })
-  return quietly(run)
+  try {
+    return quietly(run)
+  } finally {
+    users.done()
+  }
 }

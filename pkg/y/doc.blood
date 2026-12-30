@@ -38,6 +38,8 @@ pub struct Doc {
     /// The undo managers, in the order they were made, and the time their merging goes by.
     priv undo: Vec<UndoState>
     priv time: u64
+    /// User data: what its handles have read, and the writes still to make.
+    priv users: UserRecords
 }
 
 /// The app chooses the client ID, at most 2^53 - 1, and a seed: the library draws no randomness.
@@ -62,5 +64,6 @@ pub fn Doc.new(client_id: u64, seed: u64) -> Doc {
         update_v2: [],
         undo: [],
         time: 0,
+        users: new_user_records(),
     }
 }

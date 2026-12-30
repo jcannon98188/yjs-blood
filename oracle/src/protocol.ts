@@ -1,7 +1,7 @@
 // The test protocol, little-endian. It has its own format and never goes through lib0.
 // `pkg/y.harness` is the other end and documents the layout.
 import { EVENTS, GC_FILTERS } from './script.ts'
-import type { Operation, Origin, Place, Result, Script, SnapshotArg, Step, Tracked, TypeKind, Value } from './script.ts'
+import type { RecordFilter, Operation, Origin, Place, Result, Script, SnapshotArg, Step, Tracked, TypeKind, Value } from './script.ts'
 
 const VERSION = 1
 const OP = {
@@ -74,6 +74,11 @@ const OP = {
   stopCapturing: 125,
   destroy: 126,
   addToScope: 127,
+  userData: 140,
+  setUserMapping: 141,
+  userByClientId: 142,
+  userByDeletedId: 143,
+  transactRecorded: 144,
   track: 128,
   canUndo: 129,
   transactAs: 130,
@@ -83,6 +88,7 @@ const TOOL = { merge: 1, convert: 2, diff: 3, stateVector: 4, meta: 5, obfuscate
 /** The document's default, which Yjs has no counterpart of. */
 const DECODE_CAP = 10_000_000n
 const MODIFICATION = { keep: 0, wrap: 1, null: 2, zero: 3, forget: 4 } as const
+const RECORD: Record<RecordFilter, number> = { all: 0, none: 1, a: 2, evenClock: 3, long: 4 }
 const OPERATION = { set: 1, delete: 2, transact: 3, fail: 4, clear: 5, insert: 16, push: 17, unshift: 18, remove: 19, textInsert: 32, textDelete: 33, textFormat: 34, textInsertWith: 35, textEmbed: 36, textApplyDelta: 37, textSetAttribute: 38, textRemoveAttribute: 39, textInsertInto: 40, textCleanup: 41, within: 48, insertType: 49, pushType: 50, setType: 51, insertCopy: 52, pushCopy: 53, setCopy: 54, setSubdoc: 55, insertSubdoc: 56, pushSubdoc: 57, loadSubdoc: 58, destroySubdoc: 59, xmlInsert: 100, xmlPush: 101, xmlDelete: 102, xmlInsertCopy: 103, xmlPushCopy: 104 } as const
 const TYPE_KIND: Record<TypeKind, number> = { array: 0, map: 1, text: 2, fragment: 3, element: 4, xmltext: 5, hook: 6 }
 const KIND = { nothing: 0, bytes: 1, value: 2, error: 3 } as const
@@ -538,6 +544,31 @@ class Writer {
       case 'canUndo':
         this.u32(step.manager)
         break
+      case 'userData':
+        this.u32(step.doc)
+        this.u8(step.store === undefined ? 0 : 1)
+        if (step.store !== undefined) this.string(step.store)
+        break
+      case 'setUserMapping':
+        this.u32(step.data)
+        this.u64(BigInt(step.client))
+        this.string(step.name)
+        this.u8(RECORD[step.record])
+        break
+      case 'transactRecorded':
+        this.u32(step.doc)
+        this.u8(RECORD[step.record])
+        this.operations(step.ops)
+        break
+      case 'userByClientId':
+        this.u32(step.data)
+        this.u64(BigInt(step.client))
+        break
+      case 'userByDeletedId':
+        this.u32(step.data)
+        this.u64(BigInt(step.client))
+        this.u64(BigInt(step.clock))
+        break
       case 'clear':
         this.u32(step.manager)
         this.u8([undefined, 'undo', 'redo'].indexOf(step.stack))
@@ -648,6 +679,7 @@ class Writer {
           if (snapshot) this.snapshot(snapshot)
         }
         this.u8(step.ychange)
+        if (step.ychange === 4) this.u32(step.data ?? 0)
         break
       case 'syncStep1':
         this.u32(step.doc)

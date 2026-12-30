@@ -1,5 +1,6 @@
 // A script is a self-contained list of steps, run identically on Yjs and on the port.
 
+
 /** Plain data: what a document holds, as GLOSSARY.md has it. */
 export type Value =
   | undefined
@@ -171,7 +172,8 @@ export type SnapshotStep =
    * The delta of the text at a place as of `snapshot`, marking what changed since `previous`.
    * `ychange` is what the call for each mark answers.
    */
-  | { op: 'deltaAt'; doc: number; at: Place; snapshot?: SnapshotArg; previous?: SnapshotArg; ychange: number }
+  /** `ychange` 4 names users by the handle `data`. */
+  | { op: 'deltaAt'; doc: number; at: Place; snapshot?: SnapshotArg; previous?: SnapshotArg; ychange: number; data?: number }
 
 export type PositionStep =
   /** Answers the binary and JSON forms of a place in an array or text, or false past its end. */
@@ -275,6 +277,23 @@ export type UndoStep =
   | { op: 'stackEvents'; doc: number }
   | { op: 'track'; manager: number; remove: boolean; tracked: Tracked }
 
+/**
+ * The user data steps. `data` is a handle in the order they are made; running the script on Yjs takes
+ * one that has been made, and a step before any was made answers nothing.
+ */
+/** Which of its deletions a recording filter lets through: see user_data.ts. */
+export type RecordFilter = 'all' | 'none' | 'a' | 'evenClock' | 'long'
+
+export type UserStep =
+  /** `store` is a root map, `users` if left out. */
+  | { op: 'userData'; doc: number; store?: string }
+  /** In a transaction of its own, whose updates it answers. */
+  | { op: 'setUserMapping'; data: number; client: number; name: string; record: RecordFilter }
+  /** A `transact` whose application records only what `record` lets through. */
+  | { op: 'transactRecorded'; doc: number; record: RecordFilter; ops: Operation[] }
+  | { op: 'userByClientId'; data: number; client: number }
+  | { op: 'userByDeletedId'; data: number; client: number; clock: number }
+
 /** What an observer is told, in the order of the port's `Event`. */
 export const EVENTS = [
   'beforeAllTransactions',
@@ -326,6 +345,7 @@ export type Step =
   /** Answers the updates the document reported, then null if the body failed. */
   | { op: 'transact'; doc: number; ops: Operation[]; origin?: Origin }
   | UndoStep
+  | UserStep
   | { op: 'mapGet'; doc: number; map: string; key: string }
   | { op: 'mapHas'; doc: number; map: string; key: string }
   | { op: 'mapSize'; doc: number; map: string }
