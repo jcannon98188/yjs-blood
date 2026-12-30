@@ -374,19 +374,6 @@ priv fn tracks(state: UndoState, at: u64, origin: y.Origin) -> bool {
     false
 }
 
-/// The clients of `ranges` in the order each first has one.
-priv fn client_order(ranges: Vec<Range>) -> Vec<u64> {
-    let order: Vec<u64> = []
-    let seen: std.BTreeMap<u64, bool> = std.BTreeMap.new()
-    for range in ranges {
-        if !seen.contains(range.client) {
-            seen.insert(range.client, true)
-            order.push(range.client)
-        }
-    }
-    order
-}
-
 priv fn empty_set() -> UndoSet {
     UndoSet { ranges: [], clients: std.BTreeMap.new() }
 }

@@ -77,6 +77,8 @@ export type TextOperation =
   | { op: 'textApplyDelta'; text: string; dropFinalNewline: boolean; delta: DeltaStep[] }
   | { op: 'textSetAttribute'; text: string; name: string; value: Value }
   | { op: 'textRemoveAttribute'; text: string; name: string }
+  /** `cleanupYTextFormatting`. */
+  | { op: 'textCleanup'; text: string }
   /** An empty shared type at a position, as an embed. */
   | { op: 'textInsertInto'; text: string; index?: number; type: BasicKind; attributes: Attributes; pick?: Pick }
 
@@ -257,6 +259,8 @@ export type Step =
    * keeps it for the deliveries. Before this, a delivery of a v2 update gives nothing.
    */
   | { op: 'reportV2' }
+  /** `tryGc` over everything the document holds deleted. */
+  | { op: 'tryGc'; doc: number; gcFilter?: GcFilter }
   | { op: 'updateV2'; doc: number }
   | { op: 'stateVector'; doc: number }
   | { op: 'updateV1'; doc: number }
@@ -314,9 +318,10 @@ export type Step =
   | ToolStep
   /**
    * Sets what the observer of `doc` reads from now on: everything about each event, and which of the
-   * types at `within` each changed type is within.
+   * types at `within` each changed type is within. With `deltas` it also reads the delta of each
+   * changed text, which writes.
    */
-  | { op: 'observe'; doc: number; within: Place[] }
+  | { op: 'observe'; doc: number; within: Place[]; deltas?: boolean }
   /** Answers what the observer of `doc` read since the last such step. */
   | { op: 'events'; doc: number }
   /**

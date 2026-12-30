@@ -91,7 +91,7 @@ priv fn hear(
     mut results: Vec<Wire>,
 ) {
     report(mut doc, event, report_v2, mut results)
-    note_event(mut watch, mut doc, event)
+    note_event(mut watch, mut doc, event, filter, report_v2, mut results)
     react(mut watch, mut doc, event, filter, report_v2, mut results)
 }
 

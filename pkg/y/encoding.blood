@@ -202,14 +202,14 @@ priv fn write_content(
         .Any(values) => {
             e.write_len(values.len() - offset)
             for i in offset..values.len() {
-                e.write_any(values[i])
+                e.write_any(values.view_of()[i])
             }
         }
         .Json(values) => {
             e.write_len(values.len() - offset)
             for i in offset..values.len() {
                 // As `ContentJSON.write` does: `undefined` has a word of its own.
-                let written = try values[i].to_json()
+                let written = try values.view_of()[i].to_json()
                 // It was read from JSON, so it can be written as JSON.
                 let .Ok(text) = move written else { assert false }
                 if text is .Some(json) {

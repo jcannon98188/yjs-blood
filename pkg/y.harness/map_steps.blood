@@ -90,7 +90,7 @@ priv fn read_operation(mut r: std.bytes.Reader, depth: u64) -> Operation fails {
             .Fail
         } else if op == CLEAR {
             .Clear { map: read_str(mut r)? }
-        } else if op >= TEXT_INSERT && op <= TEXT_INSERT_INTO {
+        } else if op >= TEXT_INSERT && op <= TEXT_CLEANUP {
             .Text(read_text_operation(mut r, op)?)
         } else if op == WITHIN {
             if depth >= MAX_NESTING {

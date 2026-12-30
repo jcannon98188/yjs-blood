@@ -18,18 +18,6 @@ priv fn utf16_of(s: str) -> Vec<u16> {
     units
 }
 
-/// Cuts `units` after its first `at` and answers the rest. A surrogate pair cut in two is replaced,
-/// both halves, by U+FFFD. Ported from `ContentString.splice`.
-priv fn split_units(mut units: Vec<u16>, at: u64) -> Vec<u16> {
-    let tail = units.slice(at, units.len())
-    units.truncate(at)
-    if is_high_surrogate(units[at - 1]) {
-        units[at - 1] = REPLACEMENT
-        tail[0] = REPLACEMENT
-    }
-    tail
-}
-
 priv fn is_high_surrogate(unit: u16) -> bool {
     unit >= 0xd800 && unit <= 0xdbff
 }

@@ -15,7 +15,7 @@ export type Reads = {
 }
 
 /** `within` is undefined until the script watches the document. */
-type Watch = { within?: Place[]; log: Value[]; reactions: Reaction[] }
+type Watch = { within?: Place[]; deltas?: boolean; log: Value[]; reactions: Reaction[] }
 type AnyType = Y.AbstractType<any>
 type AnyEvent = Y.YEvent<any>
 
@@ -58,6 +58,17 @@ export function observerOracle(docs: Y.Doc[], reads: Reads) {
         : step.retain !== undefined
           ? ['retain', step.retain]
           : ['delete', step.delete!],
+    )
+
+  /** The delta of a text, which writes, so it is read after the rest. */
+  const textDelta = (event: Y.YTextEvent): Value =>
+    (event.delta as { insert?: unknown; retain?: number; delete?: number; attributes?: object }[]).map(
+      ({ insert, retain, delete: deleted, attributes = {} }): Value =>
+        insert !== undefined
+          ? ['insert', element(insert), reads.wellFormed(attributes) as Value]
+          : retain !== undefined
+            ? ['retain', retain, reads.wellFormed(attributes) as Value]
+            : ['delete', deleted!],
     )
 
   const changes = (event: AnyEvent): Value => {
@@ -119,7 +130,9 @@ export function observerOracle(docs: Y.Doc[], reads: Reads) {
             const path = pathFrom(outer, event, transaction)
             return path === null ? [] : [[i, path]]
           })
-          return ['changed', name, pathFrom(root, event, transaction), kindIndex(event.target), within, changes(event)]
+          const record: Value[] = ['changed', name, pathFrom(root, event, transaction), kindIndex(event.target), within, changes(event)]
+          if (watch.deltas && event.target instanceof Y.Text) record.push(textDelta(event as Y.YTextEvent))
+          return record
         })
       for (const type of transaction.changed.keys() as Iterable<AnyType>) {
         // A root nobody has fetched has no events.
@@ -151,7 +164,7 @@ export function observerOracle(docs: Y.Doc[], reads: Reads) {
       }
     },
     /** Sets what the observer of a document reads from now on, resolving the places left open. */
-    observe(index: number, within: Place[]) {
+    observe(index: number, within: Place[], deltas?: boolean) {
       const doc = docs[index]
       for (const place of within) {
         try {
@@ -162,7 +175,9 @@ export function observerOracle(docs: Y.Doc[], reads: Reads) {
           delete place.picks
         }
       }
-      watchOf(doc).within = within
+      const watch = watchOf(doc)
+      watch.within = within
+      watch.deltas = deltas
     },
     /** Gives the observer of a document calls to make. */
     react(index: number, reactions: Reaction[]) {

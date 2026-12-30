@@ -28,13 +28,13 @@ priv fn new_attrs() -> Attrs {
     Attrs { at: std.BTreeMap.new(), slots: [], live: 0 }
 }
 
-priv fn Attrs.get(a: Attrs, key: str) -> Option<Attr> {
+fn Attrs.get(a: Attrs, key: str) -> Option<Attr> {
     let .Some(i) = a.at.get_cloned(key) else { return .None }
     let .Some(slot) = a.slots[i] else { return .None }
     .Some(Attr { value: slot.attr.value.clone(), object: slot.attr.object })
 }
 
-priv fn Attrs.set(mut a: Attrs, key: str, move attr: Attr) {
+fn Attrs.set(mut a: Attrs, key: str, move attr: Attr) {
     if a.at.get_cloned(key) is .Some(i) {
         a.slots[i] = .Some(Slot { key: key.clone(), attr })
         return
@@ -44,7 +44,7 @@ priv fn Attrs.set(mut a: Attrs, key: str, move attr: Attr) {
     a.live += 1
 }
 
-priv fn Attrs.delete(mut a: Attrs, key: str) {
+fn Attrs.delete(mut a: Attrs, key: str) {
     let .Some(i) = a.at.get_cloned(key) else { return }
     a.slots[i] = .None
     let _gone = a.at.remove(key)
@@ -466,7 +466,7 @@ priv fn open_insert(
     negated = open_formats(mut doc, parent, mut pos, attrs)
     let held: u64 = 0
     let content: Content = match move what {
-        .String(units) => .String(move units),
+        .String(units) => .String(units_of(move units)),
         .Embed(value) => .Embed(move value),
         .Type(kind) => {
             // Only now, as the formats took IDs before it.
@@ -539,7 +539,7 @@ priv fn format_range(mut doc: y.Doc, parent: u64, mut pos: Pos, length: u64, wan
         for _ in 0..left_over {
             newlines.push(10)
         }
-        put(mut doc, parent, mut pos, .String(move newlines))
+        put(mut doc, parent, mut pos, .String(units_of(move newlines)))
     }
     close_formats(mut doc, parent, mut pos, mut negated)
 }
@@ -563,7 +563,7 @@ priv fn delete_range_at(mut doc: y.Doc, parent: u64, mut pos: Pos, length: u64) 
         forward(doc.store, mut pos)
     }
     if doc.store.types[parent].has_formats && start is .Some(first) {
-        clean_gap(mut doc, first, pos.right, held, mut pos.current)
+        let _removed = clean_gap(mut doc, first, pos.right, held, mut pos.current)
     }
     update_markers(mut doc.store, parent, pos.index, -(length - left_over).to_i64())
 }
@@ -576,7 +576,8 @@ priv fn clean_gap(
     until: Option<std.SlotMap.Key<Item>>,
     held_before: Attrs,
     mut current: Attrs,
-) {
+) -> u64 {
+    let removed: u64 = 0
     let end: Option<std.SlotMap.Key<Item>> = .Some(start)
     // The last format of each key in the gap.
     let last: std.BTreeMap<str, std.SlotMap.Key<Item>> = std.BTreeMap.new()
@@ -612,8 +613,10 @@ priv fn clean_gap(
                 }
             }
             delete_item(mut doc.store, mut doc.current.deleted, key)
+            removed += 1
         } else if !reached {
             follow_format(mut current, name, held.value, held.object)
         }
     }
+    removed
 }

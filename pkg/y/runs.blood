@@ -1,0 +1,124 @@
+// What an item of text or of values holds. V8 cuts a string without copying it, and Yjs cuts an array
+// by copying its references, but a peer can have one run cut over and over (ADR 0007). So a cut here
+// copies only the shorter side: the longer keeps the buffer, and starts further along it if need be.
+// A buffer that is mostly cut away is given back, which takes as many cuts to come about again as
+// there are units to copy.
+namespace y
+
+/// A run of UTF-16 units.
+struct Units {
+    buf: Vec<u16>
+    start: u64
+}
+
+priv fn units_of(move buf: Vec<u16>) -> Units {
+    Units { buf, start: 0 }
+}
+
+fn Units.len(u: Units) -> u64 {
+    u.buf.len() - u.start
+}
+
+fn Units.view_of(u: Units) -> [u16] {
+    u.buf.view_of()[u.start..u.buf.len()]
+}
+
+fn Units.append(mut u: Units, move more: Units) {
+    let tail = more
+    if tail.start > 0 {
+        tail.buf = tail.buf.slice(tail.start, tail.buf.len())
+    }
+    u.buf.append_move(std.mem.replace(mut tail.buf, []))
+}
+
+fn Units.compact(mut u: Units) {
+    if u.buf.cap() / 4 > u.len() {
+        u.buf = u.buf.slice(u.start, u.buf.len())
+        u.start = 0
+    }
+}
+
+/// Cuts `units` after its first `at` and answers the rest. A surrogate pair cut in two is replaced,
+/// both halves, by U+FFFD. Ported from `ContentString.splice`.
+priv fn split_units(mut units: Units, at: u64) -> Units {
+    let cut = units.start + at
+    let tail = if at >= units.len() - at {
+        let copied = units.buf.slice(cut, units.buf.len())
+        units.buf.truncate(cut)
+        units_of(move copied)
+    } else {
+        let head = units.buf.slice(units.start, cut)
+        let kept = std.mem.replace(mut units.buf, move head)
+        units.start = 0
+        Units { buf: move kept, start: cut }
+    }
+    let last = units.start + at - 1
+    if is_high_surrogate(units.buf[last]) {
+        units.buf[last] = REPLACEMENT
+        tail.buf[tail.start] = REPLACEMENT
+    }
+    units.compact()
+    tail.compact()
+    tail
+}
+
+/// A run of values. What a cut moves out of a buffer leaves `Undefined` behind, out of the run.
+struct Values {
+    buf: Vec<y.Value>
+    start: u64
+}
+
+priv fn values_of(move buf: Vec<y.Value>) -> Values {
+    Values { buf, start: 0 }
+}
+
+fn Values.len(v: Values) -> u64 {
+    v.buf.len() - v.start
+}
+
+fn Values.view_of(v: Values) -> [y.Value] {
+    v.buf.view_of()[v.start..v.buf.len()]
+}
+
+fn Values.append(mut v: Values, move more: Values) {
+    let tail = more
+    if tail.start > 0 {
+        tail.buf = moved_out(mut tail.buf, tail.start, tail.buf.len())
+    }
+    v.buf.append_move(std.mem.replace(mut tail.buf, []))
+}
+
+fn Values.compact(mut v: Values) {
+    if v.buf.cap() / 4 > v.len() {
+        v.buf = moved_out(mut v.buf, v.start, v.buf.len())
+        v.start = 0
+    }
+}
+
+/// The values from `from` up to `to`, moved out of `buf`.
+priv fn moved_out(mut buf: Vec<y.Value>, from: u64, to: u64) -> Vec<y.Value> {
+    let out: Vec<y.Value> = Vec.with_capacity(to - from)
+    let slots = buf.items.slice_mut(0, buf.len())
+    for i in from..to {
+        out.push(std.mem.replace(mut slots[i], .Undefined))
+    }
+    out
+}
+
+/// Cuts `values` after its first `at` and answers the rest.
+priv fn split_values(mut values: Values, at: u64) -> Values {
+    let cut = values.start + at
+    let tail = if at >= values.len() - at {
+        let moved = moved_out(mut values.buf, cut, values.buf.len())
+        values.buf.truncate(cut)
+        values_of(move moved)
+    } else {
+        let head = moved_out(mut values.buf, values.start, cut)
+        let kept = std.mem.replace(mut values.buf, move head)
+        values.start = 0
+        Values { buf: move kept, start: cut }
+    }
+    values.compact()
+    tail.compact()
+    tail
+}
