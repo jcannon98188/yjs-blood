@@ -15,7 +15,7 @@ pub struct Txn {
     priv doc: y.Doc
 }
 
-/// Reading inside a transaction.
+/// TextEvent inside a transaction.
 pub fn Txn.doc(tx: y.Txn) -> view y.Doc {
     tx.doc
 }
@@ -217,11 +217,14 @@ priv fn open_transaction(
     doc.current = move pending
     doc.open = true
     let outer = std.mem.replace(mut doc.reporting, header)
+    // Nor is there an event to read while this one opens.
+    let reading = std.mem.replace(mut doc.reading, .None)
     if first {
         observe(mut doc, .BeforeAllTransactions)
     }
     observe(mut doc, .BeforeTransaction)
     let seen = std.mem.replace(mut doc.reporting, outer)
+    doc.reading = move reading
     for (key, value) in seen.meta {
         set_note(mut doc.current.meta, key, value.clone())
     }
@@ -355,6 +358,8 @@ priv fn clean_up(
     gc_filter: (y.ItemInfo) -> bool,
     observe: (mut y.Doc, y.Event) -> (),
 ) {
+    // For the format cleanup, which only a peer's changes call for.
+    let order: Vec<u64> = if done.local { [] } else { client_order(done.deleted) }
     sort_and_merge(mut done.deleted)
     // All asked now: the observers below may write, and the store then holds that too.
     let after = states(doc.store)
@@ -364,6 +369,7 @@ priv fn clean_up(
     let remote = !done.local
     doc.reporting = move done
     tell(mut doc, .BeforeObserverCalls, observe)
+    let unclean_text = false
     for index in types {
         // An observer before this one may have deleted it.
         if !parent_deleted(doc.store, index) {
@@ -373,10 +379,21 @@ priv fn clean_up(
                 doc.store.types[index].markers = .Some(without_places(mut doc.store, index))
             }
             let shared = shared_at(doc.store, index)
+            if doc.store.types[index].kind.is_text() {
+                doc.reading = .Some(TextEvent { text: index, delta: .None })
+            }
             tell(mut doc, .Changed(shared), observe)
+            doc.reading = .None
+            // Asked after the observer, which may have given it its first format.
+            if remote && doc.store.types[index].kind.is_text() && doc.store.types[index].has_formatting {
+                unclean_text = true
+            }
         }
     }
     tell(mut doc, .AfterTransaction, observe)
+    if unclean_text {
+        cleanup_after_transaction(mut doc, after, order, observe)
+    }
     if doc.gc {
         collect(mut doc.store, doc.reporting.deleted, gc_filter)
     }

@@ -99,6 +99,9 @@ struct Ty {
     keys: Vec<str>
     /// Whether a format was ever put into it.
     has_formats: bool
+    /// Yjs's `_hasFormatting`: a format was put into it since its kind was known. A change from a
+    /// peer to a text that has it is followed by a cleanup (see `format_cleanup.blood`).
+    has_formatting: bool
     /// Yjs's search markers, kept while they change what a text writes (see `markers.blood`).
     markers: Option<Markers>
 }
@@ -167,6 +170,8 @@ priv fn root_type(mut store: Store, name: str, kind: TypeKind) -> u64 fails { y.
     if was == .Unfetched {
         let types = store.types.items.slice_mut(0, store.types.len())
         types[index].kind = kind
+        // Yjs makes a new object here, which has not seen the formats.
+        store.types[index].has_formatting = false
         if kind == .XmlElement {
             store.types[index].tag = "UNDEFINED"
         }
@@ -215,6 +220,7 @@ priv fn add_type(mut store: Store, name: str, kind: TypeKind, item: Option<Id>) 
         map: std.BTreeMap.new(),
         keys: [],
         has_formats: false,
+        has_formatting: false,
         markers: .None,
     })
     index

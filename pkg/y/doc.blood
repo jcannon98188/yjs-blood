@@ -25,6 +25,8 @@ pub struct Doc {
     priv after_all: bool
     /// What the observer reads while it runs.
     priv reporting: Pending
+    /// Set while the observer is told that a text changed (see `text_delta.blood`).
+    priv reading: Option<TextEvent>
     priv update: Vec<u8>
     priv reported: Option<Reported>
     priv update_v2: Vec<u8>
@@ -44,6 +46,7 @@ pub fn Doc.new(client_id: u64, seed: u64) -> Doc {
         open: false,
         after_all: false,
         reporting: empty_pending(),
+        reading: .None,
         update: [],
         reported: .None,
         update_v2: [],

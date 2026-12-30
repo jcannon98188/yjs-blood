@@ -55,6 +55,16 @@ priv fn info(store: Store, it: Item) -> y.ItemInfo {
     }
 }
 
+/// Collects and joins everything deleted in the document for which `filter` answers true, as Yjs's
+/// `tryGc` does over `createDeleteSetFromStructStore`. A document with `gc` off collects nothing by
+/// itself, so this is how to collect it later.
+pub fn Doc.try_gc(mut doc: y.Doc, filter: (y.ItemInfo) -> bool) {
+    let deleted = deletes_in(doc.store)
+    collect(mut doc.store, deleted, filter)
+    let deleted = deletes_in(doc.store)
+    merge_deleted(mut doc.store, deleted)
+}
+
 /// Drops the content of everything in `deleted` for which `filter` answers true.
 priv fn collect(mut store: Store, deleted: Vec<Range>, filter: (y.ItemInfo) -> bool) {
     for i in 0..deleted.len() {

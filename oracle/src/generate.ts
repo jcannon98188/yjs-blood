@@ -188,6 +188,7 @@ const textOperation: fc.Arbitrary<Operation> = fc.oneof(
   },
   { weight: 1, arbitrary: fc.record({ op: fc.constant('textSetAttribute' as const), text: textRoot, name: key, value }) },
   { weight: 1, arbitrary: fc.record({ op: fc.constant('textRemoveAttribute' as const), text: textRoot, name: key }) },
+  { weight: 1, arbitrary: fc.record({ op: fc.constant('textCleanup' as const), text: textRoot }) },
   {
     weight: 1,
     arbitrary: fc.record({
@@ -365,7 +366,7 @@ const watched = fc.array(
   fc.oneof({ weight: 3, arbitrary: place.map((place) => ({ ...place, picks: [] })) }, { weight: 1, arbitrary: place }),
   { maxLength: 3 },
 )
-const observe = fc.record({ op: fc.constant('observe' as const), doc, within: watched })
+const observe = fc.record({ op: fc.constant('observe' as const), doc, within: watched, deltas: fc.boolean() })
 
 /** The observer, and what it read. */
 const observers: Family = {
@@ -398,7 +399,7 @@ export const families = [maps, arrays, texts, nested, json, observers, positions
 
 /** Most documents are watched from the start. */
 const watching = fc.oneof(
-  { weight: 3, arbitrary: watched.map((within): Step[] => [{ op: 'observe', doc: 0, within }]) },
+  { weight: 3, arbitrary: fc.tuple(watched, fc.boolean()).map(([within, deltas]): Step[] => [{ op: 'observe', doc: 0, within, deltas }]) },
   { weight: 1, arbitrary: fc.constant<Step[]>([]) },
 )
 
@@ -450,6 +451,10 @@ export const step: fc.Arbitrary<Step> = fc.oneof(
   { weight: 2, arbitrary: react },
   ...families.flatMap((family) => family.reads),
   { weight: 2, arbitrary: toolStep },
+  {
+    weight: 1,
+    arbitrary: fc.record({ op: fc.constant('tryGc' as const), doc, gcFilter: fc.constantFrom(...GC_FILTERS) }, { requiredKeys: ['op', 'doc'] }),
+  },
 )
 
 /** Mostly Yjs's defaults. */
