@@ -246,6 +246,9 @@ function applyText(text: Y.Text, operation: TextOperation) {
     case 'textRemoveAttribute':
       text.removeAttribute(operation.name)
       break
+    case 'textCleanup':
+      Y.cleanupYTextFormatting(text)
+      break
   }
 }
 
@@ -469,6 +472,7 @@ function applyOne(docs: Docs, operation: Operation, target?: Shared) {
     case 'textSetAttribute':
     case 'textRemoveAttribute':
     case 'textInsertInto':
+    case 'textCleanup':
       applyText(to<Y.Text>(Y.Text, () => doc.getText(operation.text)), operation)
       break
     case 'within': {
@@ -754,12 +758,13 @@ export function runKeeping(script: Script, docs: Y.Doc[]): Result[] {
         drawFromSeed(doc, step.seed ?? 0)
         // Before the observer's listeners, so before its first write.
         doc.on('beforeObserverCalls', forgetStale)
-        // The port does not yet clean up formats after a peer's changes (ticket 43).
-        doc.on('afterTransaction', (transaction) => {
-          transaction._needFormattingCleanup = false
-        })
         if (step.twin) twins.set(docs.length, step.clientID)
         docs.push(doc)
+        return { kind: 'nothing' }
+      }
+      case 'tryGc': {
+        const { store } = docs[step.doc]
+        Y.tryGc(Y.createDeleteSetFromStructStore(store), store, step.gcFilter ? gcFilters[step.gcFilter] : () => true)
         return { kind: 'nothing' }
       }
       case 'reportV2':
@@ -807,7 +812,7 @@ export function runKeeping(script: Script, docs: Y.Doc[]): Result[] {
         return { kind: 'value', value: [update, ...receive(docs[step.to], update, step.v2 ?? false)] }
       }
       case 'observe':
-        observer.observe(step.doc, step.within)
+        observer.observe(step.doc, step.within, step.deltas)
         return { kind: 'nothing' }
       case 'react':
         observer.react(step.doc, step.reactions)

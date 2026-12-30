@@ -116,7 +116,7 @@ priv fn unnamed(mut next: Vec<u64>, at: u64) -> u64 {
 }
 
 /// Every deleted unit in the store.
-priv fn deletes_in(store: Store) -> Vec<Range> {
+fn deletes_in(store: Store) -> Vec<Range> {
     let ranges: Vec<Range> = []
     for client in clients_by_id_descending(store) {
         for key in store.clients[client].structs {

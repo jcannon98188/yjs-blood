@@ -24,6 +24,16 @@ priv fn new_doc_with_step(mut r: std.bytes.Reader, mut docs: Vec<y.Doc>, mut fil
     filters.push(filter)
 }
 
+/// `tryGc` over everything the document holds deleted.
+priv fn try_gc_step(mut r: std.bytes.Reader, mut docs: Vec<y.Doc>) fails { BadRequest } {
+    let doc = read_doc(mut r, docs)?
+    let filter = read_u8(mut r)?
+    if filter > EVEN_CLOCK {
+        fail BadRequest {}
+    }
+    docs[doc].try_gc({ item => collects(filter, item) })
+}
+
 /// What cleanup asks before it drops the content of a deleted struct.
 priv fn collects(filter: u8, item: y.ItemInfo) -> bool {
     if filter == NOTHING_COLLECTED {

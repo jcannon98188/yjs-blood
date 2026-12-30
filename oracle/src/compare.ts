@@ -11,6 +11,8 @@ function name(step: Step): string {
       return `state vector of doc ${step.doc}`
     case 'updateV1':
       return `v1 update of doc ${step.doc}`
+    case 'tryGc':
+      return 'tryGc of doc ' + step.doc
     case 'reportV2':
       return 'report v2 updates'
     case 'updateV2':

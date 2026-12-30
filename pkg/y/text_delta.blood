@@ -1,0 +1,307 @@
+// What a transaction did to a text, as a delta. Ported from yjs 13.6.33, `YTextEvent.delta` in
+// `types/YText.js` (MIT, (c) Kevin Jahns and contributors).
+namespace y
+
+/// There is no event of this text to read: the call is not the observer's `Changed` for it.
+@derive(Copy)
+pub struct NotObserving {}
+
+/// The text whose `Changed` the observer is being told, and its delta once read.
+struct TextEvent {
+    text: u64
+    delta: Option<Vec<y.Delta>>
+}
+
+/// What the reported transaction did to the text. A retain with attributes changes formats, where a
+/// null value removes one, and a trailing retain without them is left out. An `XmlText` reads it
+/// through `as_text`.
+///
+/// As in Yjs, the first read deletes the formats it finds to have no effect, in a transaction that is
+/// queued and reported after this one. So it takes an observer, told `BeforeTransaction` as
+/// `transact` tells it: pass the one that is reading. The answer is kept until that observer
+/// returns.
+///
+/// Departures from Yjs, whose event can also be read later: the call fails anywhere but in the
+/// observer's `Changed` for this text. An embed of undefined, which only a v2 peer can write and on
+/// which Yjs throws, is left out.
+pub fn Text.delta(
+    t: y.Text,
+    mut doc: y.Doc,
+    observe: (mut y.Doc, y.Event) -> (),
+) -> Vec<y.Delta> fails { y.NotObserving } {
+    let .Some(reading) = doc.reading else { fail y.NotObserving {} }
+    if reading.text != t.index {
+        fail y.NotObserving {}
+    }
+    if reading.delta is .Some(known) {
+        return known.clone()
+    }
+    let delta: Vec<y.Delta> = []
+    if doc.open {
+        // TextEvent from the start of a transaction joins it.
+        delta = read_delta_of(mut doc, t.index)
+    } else {
+        begin(mut doc, .{}, true, observe)
+        delta = read_delta_of(mut doc, t.index)
+        let done = close_transaction(mut doc)
+        doc.queue.push(move done)
+    }
+    doc.reading = .Some(TextEvent { text: t.index, delta: .Some(delta.clone()) })
+    delta
+}
+
+/// The step being gathered.
+@derive(Copy)
+priv enum Gathering {
+    Nothing
+    Inserting
+    Retaining
+    Deleting
+}
+
+/// Yjs's `addOp` and the variables it closes over.
+struct Builder {
+    steps: Vec<y.Delta>
+    action: Gathering
+    /// The units of an insert, while it is text.
+    units: Vec<u16>
+    retained: u64
+    deleted: u64
+    /// The formats that hold here.
+    current: Attrs
+    /// The formats the transaction removed, or left, before here.
+    old: Attrs
+    /// What a retain changes.
+    changes: Attrs
+}
+
+/// The formats that hold here, as an insert has them.
+priv fn inserted_with(current: Attrs) -> y.Object {
+    let out = y.Object.new()
+    for slot in current.slots {
+        if slot is .Some(kept) && !(kept.attr.value is .Null) {
+            out.set(kept.key, kept.attr.value.clone())
+        }
+    }
+    out
+}
+
+priv fn add_step(mut b: Builder) {
+    match b.action {
+        .Nothing => return,
+        .Deleting => {
+            if b.deleted > 0 {
+                b.steps.push(.Delete(b.deleted))
+            }
+            b.deleted = 0
+        }
+        .Inserting => {
+            if !b.units.is_empty() {
+                let units = std.mem.replace(mut b.units, [])
+                let attributes = inserted_with(b.current)
+                b.steps.push(.Insert(.Str(str_of(units.view_of())), attributes))
+            }
+        }
+        .Retaining => {
+            if b.retained > 0 {
+                let attributes = attrs_object(b.changes)
+                b.steps.push(.Retain(b.retained, attributes))
+            }
+            b.retained = 0
+        }
+    }
+    b.action = .Nothing
+}
+
+priv fn gather(mut b: Builder, move action: Gathering) {
+    let same = match b.action {
+        .Nothing => action is .Nothing,
+        .Inserting => action is .Inserting,
+        .Retaining => action is .Retaining,
+        .Deleting => action is .Deleting,
+    }
+    if !same {
+        add_step(mut b)
+        b.action = move action
+    }
+}
+
+/// An embed or a type that was inserted: a step of its own.
+priv fn insert_one(mut b: Builder, move what: y.Inserted) {
+    add_step(mut b)
+    let attributes = inserted_with(b.current)
+    b.steps.push(.Insert(move what, attributes))
+}
+
+/// Sets or removes what a retain changes, after closing one under way.
+priv fn change_format(mut b: Builder, name: str, move attr: Attr) {
+    if b.action is .Retaining {
+        add_step(mut b)
+    }
+    if attr.value is .Null {
+        b.changes.delete(name)
+    } else {
+        b.changes.set(name, move attr)
+    }
+}
+
+/// Whether Yjs leaves an embed out of a delta, as it does what is no object and has no length.
+priv fn is_left_out(value: y.Value) -> bool {
+    match value {
+        .Null => false,
+        .Binary(_) => false,
+        .Array(_) => false,
+        .Object(_) => false,
+        .Str(s) => s.is_empty(),
+        _ => true,
+    }
+}
+
+priv fn read_delta_of(mut doc: y.Doc, parent: u64) -> Vec<y.Delta> {
+    let b = Builder {
+        steps: [],
+        action: .Nothing,
+        units: [],
+        retained: 0,
+        deleted: 0,
+        current: new_attrs(),
+        old: new_attrs(),
+        changes: new_attrs(),
+    }
+    let next = doc.store.types[parent].start
+    while next is .Some(key) {
+        let it = item(doc.store, key)
+        next = it.right
+        let adds = added(doc.store, doc.reporting, it.id)
+        let deletes = removed(doc.reporting, it.id)
+        match it.content {
+            .String(units) => {
+                if adds {
+                    if !deletes {
+                        gather(mut b, move .Inserting)
+                        for unit in units.view_of() {
+                            b.units.push(unit)
+                        }
+                    }
+                } else if deletes {
+                    gather(mut b, move .Deleting)
+                    b.deleted += it.len
+                } else if !it.deleted {
+                    gather(mut b, move .Retaining)
+                    b.retained += it.len
+                }
+            }
+            .Embed(_) | .Type(_) => {
+                if adds {
+                    if !deletes {
+                        match it.content {
+                            .Type(index) => insert_one(mut b, .Shared(shared_at(doc.store, index))),
+                            .Embed(value) => {
+                                if is_left_out(value) {
+                                    // Yjs still ends the step under way.
+                                    add_step(mut b)
+                                } else {
+                                    insert_one(mut b, .Embed(value.clone()))
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                } else if deletes {
+                    gather(mut b, move .Deleting)
+                    b.deleted += 1
+                } else if !it.deleted {
+                    gather(mut b, move .Retaining)
+                    b.retained += 1
+                }
+            }
+            .Format { key: borrowed, value, object } => {
+                let name = borrowed.clone()
+                let held = Attr { value: value.clone(), object }
+                follow_change(mut doc, mut b, key, name, move held, adds, deletes)
+            }
+            _ => {}
+        }
+    }
+    add_step(mut b)
+    loop () {
+        let n = b.steps.len()
+        if n == 0 {
+            break
+        }
+        let .Retain(_, attributes) = b.steps[n - 1] else { break }
+        if attributes.len() > 0 {
+            break
+        }
+        let _dropped = b.steps.pop() catch {
+            std.NotFound {} => break
+        }
+    }
+    std.mem.replace(mut b.steps, [])
+}
+
+/// What a format does to the delta, deleting it if it has no effect.
+priv fn follow_change(
+    mut doc: y.Doc,
+    mut b: Builder,
+    key: std.SlotMap.Key<Item>,
+    name: str,
+    move held: Attr,
+    adds: bool,
+    deletes: bool,
+) {
+    let value = held.value.clone()
+    let object = held.object
+    if adds {
+        if !deletes {
+            if !equal_attrs(or_null(b.current.get(name)), held) {
+                if b.action is .Retaining {
+                    add_step(mut b)
+                }
+                // A null is kept here, to remove the format.
+                if equal_attrs(held, or_null(b.old.get(name))) {
+                    b.changes.delete(name)
+                } else {
+                    b.changes.set(name, move held)
+                }
+            } else if !(value is .Null) {
+                delete_item(mut doc.store, mut doc.current.deleted, key)
+            }
+        }
+    } else if deletes {
+        b.old.set(name, Attr { value: value.clone(), object })
+        let now = or_null(b.current.get(name))
+        if !equal_attrs(now, held) {
+            if b.action is .Retaining {
+                add_step(mut b)
+            }
+            // A null is kept here too.
+            b.changes.set(name, move now)
+        }
+    } else if !item(doc.store, key).deleted {
+        b.old.set(name, Attr { value: value.clone(), object })
+        match b.changes.get(name) {
+            .Some(changed) => {
+                if !(changed.value is .Undefined) {
+                    if !equal_attrs(changed, held) {
+                        change_format(mut b, name, move held)
+                    } else if !(changed.value is .Null) {
+                        delete_item(mut doc.store, mut doc.current.deleted, key)
+                    }
+                }
+            }
+            // A plain object finds something under these that equals no format.
+            .None => {
+                if inherited_key(name) {
+                    change_format(mut b, name, move held)
+                }
+            }
+        }
+    }
+    if !item(doc.store, key).deleted {
+        if b.action is .Inserting {
+            add_step(mut b)
+        }
+        follow_format(mut b.current, name, value, object)
+    }
+}

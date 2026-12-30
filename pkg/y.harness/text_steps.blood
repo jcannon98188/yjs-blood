@@ -6,7 +6,7 @@
 //           | EMBED text:string, index:u64, embed:value, attributes:value
 //           | APPLY_DELTA text:string, drop_final_newline:u8, count:u32, delta*
 //           | SET_ATTRIBUTE text:string, name:string, value | REMOVE_ATTRIBUTE text:string, name:string
-//           | INSERT_INTO text:string, index:u64, kind:u8, attributes:value
+//           | INSERT_INTO text:string, index:u64, kind:u8, attributes:value | CLEANUP text:string
 // delta = 0 string:string, attributes:value | 1 embed:value, attributes:value
 //       | 2 length:u64, attributes:value (a retain) | 3 length:u64 (a delete)
 namespace y.harness
@@ -20,6 +20,7 @@ const TEXT_APPLY_DELTA: u8 = 37
 const TEXT_SET_ATTRIBUTE: u8 = 38
 const TEXT_REMOVE_ATTRIBUTE: u8 = 39
 const TEXT_INSERT_INTO: u8 = 40
+const TEXT_CLEANUP: u8 = 41
 
 enum TextOperation {
     Insert { text: str, index: u64, string: str }
@@ -31,6 +32,7 @@ enum TextOperation {
     SetAttribute { text: str, name: str, value: y.Value }
     RemoveAttribute { text: str, name: str }
     InsertInto { text: str, index: u64, kind: u8, attributes: y.Object }
+    Cleanup { text: str }
 }
 
 priv fn read_attributes(mut r: std.bytes.Reader) -> y.Object fails { BadRequest } {
@@ -98,6 +100,8 @@ priv fn read_text_operation(mut r: std.bytes.Reader, op: u8) -> TextOperation fa
     } else if op == TEXT_REMOVE_ATTRIBUTE {
         let text = read_str(mut r)?
         .RemoveAttribute { text, name: read_str(mut r)? }
+    } else if op == TEXT_CLEANUP {
+        .Cleanup { text: read_str(mut r)? }
     } else if op == TEXT_INSERT_INTO {
         let text = read_str(mut r)?
         let index = read_u64(mut r)?
@@ -164,6 +168,10 @@ priv fn apply_text(mut tx: y.Txn, operation: TextOperation, target: Option<y.Sha
         .RemoveAttribute { text, name } => {
             let handle = text_in(mut tx, text, target)?
             handle.remove_attribute(mut tx, name)
+        }
+        .Cleanup { text } => {
+            let handle = text_in(mut tx, text, target)?
+            let _removed = handle.cleanup_formatting(mut tx)
         }
         .InsertInto { text, index, kind, attributes } => {
             let handle = text_in(mut tx, text, target)?

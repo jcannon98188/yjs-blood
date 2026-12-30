@@ -114,3 +114,31 @@ test "a transaction an observer starts is collected by the outer call's filter" 
     let full = doc.encode_state_as_update([0])?
     assert full.view_of() == [1, 2, 7, 0, 8, 1, 1, 98, 1, 125, 1, 136, 7, 0, 1, 125, 2, 1, 7, 1, 0, 1]
 }
+
+// `try_gc` is Yjs's `tryGc` over `createDeleteSetFromStructStore`: the port has no delete set to hand
+// it one, so it reaches what every earlier transaction deleted.
+test "try_gc collects what earlier transactions deleted, as far as the filter allows" {
+    let doc = Doc.new(7, 0)
+    doc.gc = false
+    let a = doc.array("a")?
+    let m = doc.map("m")?
+    doc.transact(.{}, { mut tx => a.push(mut tx, [.Number(1.0), .Number(2.0)])? }, { _, _ => })?
+    doc.transact(.{}, { mut tx => a.push(mut tx, [.Number(3.0)])? }, { _, _ => })?
+    doc.transact(.{}, { mut tx =>
+        let inner = a.push_array(mut tx)
+        inner.push(mut tx, [.Number(4.0), .Number(5.0)])?
+    }, { _, _ => })?
+    doc.transact(.{}, { mut tx => a.delete(mut tx, 0, 4)? }, { _, _ => })?
+    doc.transact(.{}, { mut tx => m.set(mut tx, "k", .Str("x"))? }, { _, _ => })?
+    doc.transact(.{}, { mut tx => m.set(mut tx, "k", .Str("y"))? }, { _, _ => })?
+
+    doc.try_gc({ item => item.key.is_none() })
+    let filtered = doc.encode_state_as_update([0])?
+    assert filtered.view_of() == [1, 4, 7, 0, 1, 1, 1, 97, 4, 0, 2, 40, 1, 1, 109, 1, 107, 1, 119, 1, 120, 168, 7, 6, 1, 119, 1, 121, 1, 7, 1, 0, 7]
+    check_store(doc.store)
+
+    doc.try_gc({ _ => true })
+    let collected = doc.encode_state_as_update([0])?
+    assert collected.view_of() == [1, 4, 7, 0, 1, 1, 1, 97, 4, 0, 2, 33, 1, 1, 109, 1, 107, 1, 168, 7, 6, 1, 119, 1, 121, 1, 7, 1, 0, 7]
+    check_store(doc.store)
+}
