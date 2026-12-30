@@ -307,6 +307,8 @@ priv fn place_item(
 
 /// Splits an item of the open transaction, which cleanup will try to join again.
 priv fn split(mut doc: y.Doc, key: std.SlotMap.Key<Item>, at: u64) -> std.SlotMap.Key<Item> {
+    // A read at a snapshot cuts items, from an update's observer too.
+    encode_reported(mut doc)
     let (right, id) = split_item(mut doc.store, key, at)
     doc.current.split.push(id)
     right
