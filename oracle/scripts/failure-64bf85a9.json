@@ -1,0 +1,43 @@
+[
+  { "op": "newDoc", "clientID": 4743311058895443 },
+  { "op": "newDoc", "clientID": 1274953710959654 },
+  { "op": "newDoc", "clientID": 976915240890169 },
+  { "op": "newDoc", "clientID": 2561863748636662 },
+  { "op": "newDoc", "clientID": 4743311058895443, "seed": 6759753051665228, "twin": true },
+  {
+    "op": "transact",
+    "doc": 0,
+    "ops": [
+      {
+        "op": "within",
+        "at": { "kind": "xmltext", "root": "w", "path": [] },
+        "inner": {
+          "op": "textEmbed",
+          "text": "x",
+          "embed": { "$": "number", "value": "NaN" },
+          "attributes": {},
+          "index": 0
+        }
+      },
+      { "op": "xmlPush", "fragment": "f", "node": "element", "name": "p" }
+    ]
+  },
+  { "op": "deliver", "to": 4, "count": 1, "v2": false },
+  {
+    "op": "transact",
+    "doc": 0,
+    "ops": [
+      {
+        "op": "within",
+        "at": { "kind": "fragment", "root": "f", "path": [] },
+        "inner": {
+          "op": "xmlInsertCopy",
+          "fragment": "f",
+          "from": { "kind": "xmltext", "root": "w", "doc": 4, "path": [] },
+          "index": 0
+        }
+      },
+      { "op": "xmlInsert", "fragment": "f", "node": "xmltext", "name": "p", "index": 0 }
+    ]
+  }
+]
