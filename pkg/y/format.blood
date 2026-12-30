@@ -466,7 +466,7 @@ priv fn open_insert(
     negated = open_formats(mut doc, parent, mut pos, attrs)
     let held: u64 = 0
     let content: Content = match move what {
-        .String(units) => .String(move units),
+        .String(units) => .String(units_of(move units)),
         .Embed(value) => .Embed(move value),
         .Type(kind) => {
             // Only now, as the formats took IDs before it.
@@ -539,7 +539,7 @@ priv fn format_range(mut doc: y.Doc, parent: u64, mut pos: Pos, length: u64, wan
         for _ in 0..left_over {
             newlines.push(10)
         }
-        put(mut doc, parent, mut pos, .String(move newlines))
+        put(mut doc, parent, mut pos, .String(units_of(move newlines)))
     }
     close_formats(mut doc, parent, mut pos, mut negated)
 }

@@ -76,7 +76,7 @@ priv fn insert_at(mut tx: y.Txn, list: Vec<Unit>, gap: u64) fails { y.TypeMismat
     if gap < list.len() {
         right = .Some(clean_start(mut tx.doc, list[gap].id))
     }
-    let _last = place_item(mut tx.doc, a.index, left, right, .Any([.Null]))
+    let _last = place_item(mut tx.doc, a.index, left, right, .Any(values_of([.Null])))
 }
 
 /// Runs a local write on one replica and keeps the update it reports.
