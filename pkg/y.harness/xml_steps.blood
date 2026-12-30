@@ -282,7 +282,7 @@ priv fn xml_read(doc: y.Doc, shared: y.Shared, selector: str) -> Option<Wire> {
             }
             sibling_chain(doc, f.first_child(doc), mut siblings, mut back)
             for child in f.children(doc) {
-                children.push(element_wire(child))
+                children.push(element_wire(doc, child))
             }
         }
         .XmlElement(element) => {
@@ -300,7 +300,7 @@ priv fn xml_read(doc: y.Doc, shared: y.Shared, selector: str) -> Option<Wire> {
             }
             sibling_chain(doc, element.first_child(doc), mut siblings, mut back)
             for child in element.children(doc) {
-                children.push(element_wire(child))
+                children.push(element_wire(doc, child))
             }
         }
         .XmlText(t) => text = string_wire(t.to_string(doc)),

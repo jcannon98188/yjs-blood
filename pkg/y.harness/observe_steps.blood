@@ -126,9 +126,25 @@ priv fn note_event(
             record.push(string_wire("updateV2"))
             record.push(.Binary(doc.update_v2()))
         }
+        // Loaded, added and removed, then what the document holds, each as its GUIDs.
+        .Subdocs => {
+            record.push(string_wire("subdocs"))
+            record.push(guids_wire(doc, doc.subdocs_loaded()))
+            record.push(guids_wire(doc, doc.subdocs_added()))
+            record.push(guids_wire(doc, doc.subdocs_removed()))
+            record.push(guids_wire(doc, doc.subdocs()))
+        }
         .AfterAllTransactions => record.push(string_wire("afterAllTransactions")),
     }
     watch.log.push(.Array(record))
+}
+
+priv fn guids_wire(doc: y.Doc, entries: Vec<y.Subdoc>) -> Wire {
+    let out: Vec<Wire> = []
+    for entry in entries {
+        out.push(string_wire(entry.guid(doc)))
+    }
+    .Array(out)
 }
 
 priv fn kind_of(shared: y.Shared) -> u8 {
@@ -173,10 +189,10 @@ priv fn changes_wire(doc: y.Doc, shared: y.Shared) -> Wire {
         // A text's attributes; its delta writes, so `note_event` adds it.
         .XmlText(t) => keys_wire(doc, t.attributes()),
         .Array(array) => {
-            let delta = delta_wire(array.delta(doc))
-            .Array([move delta, elements_wire(array.added(doc)), elements_wire(array.deleted(doc))])
+            let delta = delta_wire(doc, array.delta(doc))
+            .Array([move delta, elements_wire(doc, array.added(doc)), elements_wire(doc, array.deleted(doc))])
         }
-        .XmlFragment(f) => .Array([.Bool(f.child_list_changed(doc)), delta_wire(f.delta(doc))]),
+        .XmlFragment(f) => .Array([.Bool(f.child_list_changed(doc)), delta_wire(doc, f.delta(doc))]),
         .XmlElement(e) => {
             let names: Vec<Wire> = []
             for name in e.changed_attributes(doc) {
@@ -184,7 +200,7 @@ priv fn changes_wire(doc: y.Doc, shared: y.Shared) -> Wire {
             }
             .Array([
                 .Bool(e.child_list_changed(doc)),
-                delta_wire(e.delta(doc)),
+                delta_wire(doc, e.delta(doc)),
                 .Array(names),
                 keys_wire(doc, e.attributes()),
             ])
@@ -211,7 +227,7 @@ priv fn text_delta_wire(
                 let inserted: Wire = match content {
                     .Str(s) => .Array([string_wire("value"), string_wire(s)]),
                     .Embed(value) => .Array([string_wire("value"), value_wire(value)]),
-                    .Shared(shared) => element_wire(.Shared(shared)),
+                    .Shared(shared) => element_wire(doc, .Shared(shared)),
                 }
                 steps.push(.Array([string_wire("insert"), move inserted, value_wire(.Object(attributes.clone()))]))
             }
@@ -236,18 +252,18 @@ priv fn keys_wire(doc: y.Doc, map: y.Map) -> Wire {
         }
         let entry: Vec<Wire> = [string_wire(change.key), string_wire(action)]
         if change.old is .Some(old) {
-            entry.push(element_wire(old))
+            entry.push(element_wire(doc, old))
         }
         keys.push(.Array(entry))
     }
     .Array(keys)
 }
 
-priv fn delta_wire(steps: Vec<y.ArrayStep>) -> Wire {
+priv fn delta_wire(doc: y.Doc, steps: Vec<y.ArrayStep>) -> Wire {
     let delta: Vec<Wire> = []
     for step in steps {
         match step {
-            .Insert(run) => delta.push(.Array([string_wire("insert"), elements_wire(run)])),
+            .Insert(run) => delta.push(.Array([string_wire("insert"), elements_wire(doc, run)])),
             .Retain(n) => delta.push(.Array([string_wire("retain"), number_wire(n)])),
             .Delete(n) => delta.push(.Array([string_wire("delete"), number_wire(n)])),
         }
@@ -255,16 +271,17 @@ priv fn delta_wire(steps: Vec<y.ArrayStep>) -> Wire {
     .Array(delta)
 }
 
-priv fn elements_wire(elements: Vec<y.Element>) -> Wire {
+priv fn elements_wire(doc: y.Doc, elements: Vec<y.Element>) -> Wire {
     let out: Vec<Wire> = []
     for element in elements {
-        out.push(element_wire(element))
+        out.push(element_wire(doc, element))
     }
     .Array(out)
 }
 
-priv fn element_wire(element: y.Element) -> Wire {
+priv fn element_wire(doc: y.Doc, element: y.Element) -> Wire {
     match element {
+        .Subdoc(entry) => .Array([string_wire("subdoc"), string_wire(entry.guid(doc))]),
         .Value(value) => .Array([string_wire("value"), value_wire(value)]),
         .Shared(shared) => .Array([string_wire("type"), number_wire(kind_of(shared).to_u64())]),
     }

@@ -45,6 +45,8 @@ struct StructRef {
     /// The node name or hook name of the type, if its kind has one. Boxed to keep every other struct
     /// small.
     tag: Option<std.Box<str>>
+    /// The entry a `.Doc` content holds. It is kept when the struct goes in. Boxed, as the tag is.
+    subdoc: Option<std.Box<DocEntry>>
     /// A Skip struct: a gap in its client's structs, which says nothing about them.
     skip: bool
 }
@@ -142,6 +144,7 @@ priv fn read_struct(
             content: .Gc,
             holds: .None,
             tag: .None,
+            subdoc: .None,
             skip: false,
         }
     }
@@ -164,6 +167,7 @@ priv fn read_struct(
     let content: Content = .Deleted
     let holds: Option<TypeKind> = .None
     let tag: Option<std.Box<str>> = .None
+    let subdoc: Option<std.Box<DocEntry>> = .None
     if kind == DELETED_REF {
         len = d.read_len(mut r)?
     } else if kind == BINARY_REF {
@@ -216,11 +220,15 @@ priv fn read_struct(
             fail lib0.Malformed {}
         }
         content = .Type(0)
+    } else if kind == DOC_REF {
+        let guid = d.read_string(mut r)?
+        subdoc = .Some(std.Box.new(read_entry(move guid, read_any(mut r, mut budget)?)?))
+        content = .Doc(0)
     } else {
         fail lib0.Malformed {}
     }
     checked_end(id.clock, len)?
-    StructRef { id, len, origin, right_origin, parent, parent_id, sub, content, holds, tag, skip: false }
+    StructRef { id, len, origin, right_origin, parent, parent_id, sub, content, holds, tag, subdoc, skip: false }
 }
 
 /// What `UpdateEncoder.write_json` writes.

@@ -99,7 +99,7 @@ priv fn read_operation(mut r: std.bytes.Reader, depth: u64) -> Operation fails {
             let place = read_place(mut r)?
             let inner: Vec<Operation> = [read_operation(mut r, depth + 1)?]
             .Within { place, inner }
-        } else if op >= INSERT_TYPE && op <= SET_COPY {
+        } else if op >= INSERT_TYPE && op <= DESTROY_SUBDOC {
             .Nest(read_nested_operation(mut r, op)?)
         } else if op >= XML_INSERT && op <= XML_PUSH_COPY {
             .Xml(read_xml_operation(mut r, op)?)

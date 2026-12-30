@@ -12,7 +12,7 @@ import { userOracle } from './user_data.ts'
 import { at } from './clock.ts'
 import { isShared, kindIndex, kindOf, newType, rootType, type Shared } from './kinds.ts'
 import { isNode, readXml } from './xml.ts'
-import type { ArrayOperation, GcFilter, NestedOperation, Operation, Pick, Place, Reaction, Result, Script, Source, Step, TextOperation, Value, XmlOperation } from './script.ts'
+import type { ArrayOperation, GcFilter, NestedOperation, Operation, Pick, Place, Reaction, Result, Script, Source, Step, TextOperation, Value, SubdocOptions, XmlOperation } from './script.ts'
 
 class ScriptFailed extends Error {}
 
@@ -106,6 +106,7 @@ function resolve(operation: (ArrayOperation | TextOperation | NestedOperation | 
     operation.op === 'textInsertInto' ||
     operation.op === 'insertType' ||
     operation.op === 'insertCopy' ||
+    operation.op === 'insertSubdoc' ||
     operation.op === 'xmlInsert' ||
     operation.op === 'xmlInsertCopy'
   ) {
@@ -312,10 +313,13 @@ function readText(text: Y.Text, step: TextRead): unknown {
 const wellFormed = (value: unknown): unknown => (typeof value === 'string' ? value.toWellFormed() : value)
 
 /** The port's value reads answer undefined for a shared type. */
-const plain = (value: unknown): unknown => (value instanceof Y.AbstractType ? undefined : wellFormed(value))
+const plain = (value: unknown): unknown =>
+  value instanceof Y.AbstractType || value instanceof Y.Doc ? undefined : wellFormed(value)
 
 /** The same of a whole JSON value. */
 function deepWellFormed(value: unknown): unknown {
+  // What `toJSON` leaves in place of a subdocument entry, which is an object with nothing in it.
+  if (value instanceof Y.Doc) return {}
   if (typeof value !== 'object' || value === null || value instanceof Uint8Array) return wellFormed(value)
   if (Array.isArray(value)) return value.map(deepWellFormed)
   // A map's `__proto__` key is already gone, as it is from the port's.
@@ -441,6 +445,9 @@ function cloneNode(docs: Docs, operation: Operation & { from: Source }): Y.XmlEl
   return found.clone() as Y.XmlElement
 }
 
+/** An entry as the script gives it. */
+const newSubdoc = (options: SubdocOptions) => new Y.Doc(structuredClone(options))
+
 /** `target` is the type a `within` around the operation named. */
 function applyOne(docs: Docs, operation: Operation, target?: Shared) {
   const doc = docs.all[docs.current]
@@ -515,6 +522,30 @@ function applyOne(docs: Docs, operation: Operation, target?: Shared) {
     case 'setCopy': {
       const into = map(operation.map)
       into.set(operation.key, clone(docs, operation))
+      break
+    }
+    case 'setSubdoc':
+      map(operation.map).set(operation.key, newSubdoc(operation.options))
+      break
+    case 'insertSubdoc': {
+      const into = array(operation.array)
+      resolve(operation, into.length)
+      forget(into, () => into.insert(operation.index!, [newSubdoc(operation.options)]))
+      break
+    }
+    case 'pushSubdoc':
+      array(operation.array).push([newSubdoc(operation.options)])
+      break
+    case 'loadSubdoc':
+    case 'destroySubdoc': {
+      const holder: any = target ?? doc.getMap(operation.map)
+      // Fails where the port does, on what takes no keys.
+      asMap(holder)
+      const entry = holder instanceof Y.Map ? holder.get(operation.key) : holder.getAttribute(operation.key)
+      if (entry instanceof Y.Doc) {
+        if (operation.op === 'loadSubdoc') entry.load()
+        else entry.destroy()
+      }
       break
     }
     case 'xmlInsert': {

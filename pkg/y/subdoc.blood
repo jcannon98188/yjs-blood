@@ -1,0 +1,475 @@
+// Subdocument entries. Ported from yjs 13.6.33, `structs/ContentDoc.js` and the parts of
+// `utils/Doc.js` and `utils/Transaction.js` about subdocuments (MIT, (c) Kevin Jahns and
+// contributors).
+//
+// The app owns the documents (ADR 0004): the containing document holds what Yjs's entry holds, and
+// `Doc.open_subdoc` makes a document for it.
+namespace y
+
+/// How a subdocument entry is made. Without a `guid` one is made from the document's seed.
+pub struct SubdocOptions {
+    pub guid: Option<str> = .None
+    pub gc: bool = true
+    /// Whether peers that get the entry are told to load it.
+    pub auto_load: bool = false
+    /// Whether this document is told to load it now. Local: no update holds it.
+    pub should_load: bool = true
+    pub meta: y.Value = .Null
+}
+
+/// A subdocument entry. Like a shared type's handle it is only a place in one document, and it stays
+/// good after the entry is deleted.
+@derive(Copy, Eq)
+pub struct Subdoc {
+    priv index: u64
+}
+
+/// What the document knows of one entry. It is never removed, so a handle can always be read.
+struct DocEntry {
+    guid: str
+    gc: bool
+    auto_load: bool
+    /// Null when there is none.
+    meta: y.Value
+    should_load: bool
+    /// Which of Yjs's `Doc` objects the entry stands for now: `destroy` makes a new one.
+    instance: u64
+    /// Whether it was integrated and not deleted since.
+    live: bool
+    /// Deleted and reported, or destroyed while deleted: there is nothing left to destroy.
+    gone: bool
+}
+
+/// Entry instances in the order they were first marked, with the entry of each.
+struct Marked {
+    order: Vec<(u64, u64)>
+    seen: std.BTreeMap<u64, bool>
+}
+
+/// One transaction's `subdocsAdded`, `subdocsRemoved` and `subdocsLoaded`. Each holds instances.
+struct SubdocChanges {
+    /// By instance, which is the order they are added in: each is new when it is.
+    added: std.BTreeMap<u64, u64>
+    removed: Marked
+    loaded: Marked
+}
+
+priv fn no_marks() -> Marked {
+    Marked { order: [], seen: std.BTreeMap.new() }
+}
+
+/// Allocates nothing, as an empty document must not.
+priv fn no_subdocs() -> SubdocChanges {
+    SubdocChanges { added: std.BTreeMap.new(), removed: no_marks(), loaded: no_marks() }
+}
+
+priv fn note_instance(mut marked: Marked, instance: u64, entry: u64) {
+    if marked.seen.contains(instance) {
+        return
+    }
+    marked.seen.insert(instance, true)
+    marked.order.push((instance, entry))
+}
+
+priv fn any_subdocs(changes: SubdocChanges) -> bool {
+    changes.added.len() > 0 || !changes.removed.order.is_empty() || !changes.loaded.order.is_empty()
+}
+
+/// Adds what was noted since to what a transaction already holds.
+priv fn take_subdocs(mut into: SubdocChanges, move from: SubdocChanges) {
+    let added: Vec<(u64, u64)> = []
+    from.added.for_each({ instance, entry => added.push((instance, entry)) })
+    for (instance, entry) in added {
+        into.added.insert(instance, entry)
+    }
+    for (instance, entry) in from.removed.order {
+        note_instance(mut into.removed, instance, entry)
+    }
+    for (instance, entry) in from.loaded.order {
+        note_instance(mut into.loaded, instance, entry)
+    }
+}
+
+/// An instance no entry has had.
+priv fn new_instance(mut store: Store) -> u64 {
+    let instance = store.next_instance
+    store.next_instance += 1
+    instance
+}
+
+/// An entry's item went into the document.
+priv fn note_added(mut store: Store, index: u64) {
+    let instance = new_instance(mut store)
+    store.docs[index].instance = instance
+    store.docs[index].live = true
+    store.subdocs.added.insert(instance, index)
+    if store.docs[index].should_load {
+        note_instance(mut store.subdocs.loaded, instance, index)
+    }
+}
+
+/// An entry's item was deleted. One added in the same transaction is not reported removed.
+priv fn note_removed(mut store: Store, index: u64) {
+    let instance = store.docs[index].instance
+    store.docs[index].live = false
+    if store.subdocs.added.remove(instance).is_none() {
+        note_instance(mut store.subdocs.removed, instance, index)
+    }
+}
+
+/// Tells this document to load the entry: it is reported loaded, once.
+pub fn Subdoc.load(s: y.Subdoc, mut tx: y.Txn) {
+    let store_index = s.index
+    let entry = tx.doc.store.docs[store_index]
+    if !entry.gone && !entry.should_load {
+        let instance = entry.instance
+        note_instance(mut tx.doc.store.subdocs.loaded, instance, store_index)
+    }
+    tx.doc.store.docs[store_index].should_load = true
+}
+
+/// Yjs's `Doc.destroy` on a subdocument: the entry goes back to as a peer would read it, unloaded,
+/// and is reported removed and added. Once a deletion has been reported it does nothing.
+pub fn Subdoc.destroy(s: y.Subdoc, mut tx: y.Txn) {
+    let index = s.index
+    if tx.doc.store.docs[index].gone {
+        return
+    }
+    let was = tx.doc.store.docs[index].instance
+    note_instance(mut tx.doc.store.subdocs.removed, was, index)
+    let instance = new_instance(mut tx.doc.store)
+    tx.doc.store.docs[index].instance = instance
+    if tx.doc.store.docs[index].live {
+        tx.doc.store.docs[index].should_load = false
+        tx.doc.store.subdocs.added.insert(instance, index)
+    } else {
+        tx.doc.store.docs[index].gone = true
+    }
+}
+
+priv fn marked_entries(marked: Marked) -> Vec<y.Subdoc> {
+    let found: Vec<y.Subdoc> = []
+    for (_instance, index) in marked.order {
+        found.push(y.Subdoc { index })
+    }
+    found
+}
+
+priv fn mapped_entries(entries: std.BTreeMap<u64, u64>) -> Vec<y.Subdoc> {
+    let found: Vec<y.Subdoc> = []
+    entries.for_each({ _, index => found.push(y.Subdoc { index }) })
+    found
+}
+
+/// The entries the reported transaction put in the document.
+pub fn Doc.subdocs_added(doc: y.Doc) -> Vec<y.Subdoc> {
+    mapped_entries(doc.reporting.subdocs.added)
+}
+
+/// The entries the reported transaction told this document to load.
+pub fn Doc.subdocs_loaded(doc: y.Doc) -> Vec<y.Subdoc> {
+    marked_entries(doc.reporting.subdocs.loaded)
+}
+
+/// The entries the reported transaction took out. Their GUIDs can still be read.
+pub fn Doc.subdocs_removed(doc: y.Doc) -> Vec<y.Subdoc> {
+    marked_entries(doc.reporting.subdocs.removed)
+}
+
+/// The entries in the document, as of the last `Subdocs` event.
+pub fn Doc.subdocs(doc: y.Doc) -> Vec<y.Subdoc> {
+    mapped_entries(doc.store.held)
+}
+
+/// Brings the document's set of entries up to what the reported transaction did.
+priv fn hold_subdocs(mut doc: y.Doc) {
+    let added: Vec<(u64, u64)> = []
+    doc.reporting.subdocs.added.for_each({ instance, entry => added.push((instance, entry)) })
+    for (instance, entry) in added {
+        doc.store.held.insert(instance, entry)
+    }
+    for (instance, _entry) in doc.reporting.subdocs.removed.order {
+        let _was = doc.store.held.remove(instance)
+    }
+}
+
+/// The options as an update holds them, keys in the order Yjs sets them.
+priv fn options_value(entry: DocEntry) -> y.Value {
+    let options = y.Object.new()
+    if !entry.gc {
+        options.set("gc", .Bool(false))
+    }
+    if entry.auto_load {
+        options.set("autoLoad", .Bool(true))
+    }
+    if entry.meta != .Null {
+        options.set("meta", entry.meta.clone())
+    }
+    .Object(move options)
+}
+
+/// `ContentDoc.write`.
+priv fn write_doc(mut e: UpdateEncoder, entry: DocEntry) {
+    e.write_string(entry.guid)
+    e.write_any(options_value(entry))
+}
+
+priv fn new_entry(mut doc: y.Doc, options: y.SubdocOptions) -> DocEntry fails { y.ValueError } {
+    let meta: y.Value = if options.meta == .Undefined { .Null } else { options.meta.clone() }
+    let entry = DocEntry {
+        guid: "",
+        gc: options.gc,
+        auto_load: options.auto_load,
+        meta,
+        should_load: options.should_load,
+        instance: 0,
+        live: false,
+        gone: false,
+    }
+    // What a peer reads nests no deeper than any value.
+    check_depth(options_value(entry), MAX_DEPTH)?
+    entry.guid = match options.guid {
+        .Some(given) => given.clone(),
+        .None => next_guid(mut doc),
+    }
+    entry
+}
+
+/// Whether JavaScript takes the value for true.
+priv fn truthy(value: y.Value) -> bool {
+    match value {
+        .Undefined => false,
+        .Null => false,
+        .Bool(b) => b,
+        .Number(x) => x != 0.0 && !std.f64.is_nan(x),
+        .Bigint(n) => n != 0,
+        .Str(s) => !s.is_empty(),
+        .Binary(_) => true,
+        .Array(_) => true,
+        .Object(_) => true,
+    }
+}
+
+/// An entry as a peer wrote it, read as Yjs's `createDocFromOpts` reads it: what is not an object
+/// gives no options, and null or undefined, which Yjs throws on, is refused. So is a `guid` in the
+/// options that is not a string, which Yjs would write back as one.
+priv fn read_entry(move guid: str, options: y.Value) -> DocEntry fails { lib0.Malformed } {
+    let entry = DocEntry {
+        guid: move guid,
+        gc: true,
+        auto_load: false,
+        meta: .Null,
+        should_load: false,
+        instance: 0,
+        live: false,
+        gone: false,
+    }
+    match options {
+        .Null => fail lib0.Malformed {},
+        .Undefined => fail lib0.Malformed {},
+        .Object(o) => {
+            if o.get("guid") is .Some(named) {
+                let .Str(s) = named else { fail lib0.Malformed {} }
+                entry.guid = s.clone()
+            }
+            if o.get("gc") is .Some(gc) && gc != .Undefined {
+                entry.gc = truthy(gc)
+            }
+            if o.get("autoLoad") is .Some(auto_load) {
+                entry.auto_load = truthy(auto_load)
+            }
+            if o.get("meta") is .Some(meta) && meta != .Undefined {
+                entry.meta = meta.clone()
+            }
+            let asked = if o.get("shouldLoad") is .Some(should) { truthy(should) } else { false }
+            entry.should_load = asked || entry.auto_load
+        }
+        _ => {}
+    }
+    entry
+}
+
+/// A document for the entry, which the app keeps and syncs (ADR 0004). It has the entry's GUID and
+/// `gc`, and this document's client ID and `collectionid`. `seed` is as in `Doc.new`.
+pub fn Doc.open_subdoc(doc: y.Doc, entry: y.Subdoc, seed: u64) -> y.Doc {
+    let opened = Doc.new(doc.client_id, seed)
+    opened.guid = doc.store.docs[entry.index].guid.clone()
+    opened.gc = doc.store.docs[entry.index].gc
+    opened.collectionid = doc.collectionid.clone()
+    opened
+}
+
+/// SplitMix64.
+@overflow(wrap)
+priv fn split_mix(mut state: u64) -> u64 {
+    state += 0x9E3779B97F4A7C15
+    let z = state
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EB
+    z ^ (z >> 31)
+}
+
+/// The next GUID of this document, where Yjs draws a random version 4 UUID: its form, from the
+/// seed, the client ID and a counter.
+priv fn next_guid(mut doc: y.Doc) -> str {
+    let state = doc.seed
+    state = split_mix(mut state) ^ doc.client_id
+    state = split_mix(mut state) ^ doc.store.guids
+    doc.store.guids += 1
+    let high = split_mix(mut state)
+    let low = split_mix(mut state)
+    // The version is the 13th digit, and the variant the top bits of the 17th.
+    uuid_of((high & 0xffff_ffff_ffff_0fff) | 0x4000, (low & 0x3fff_ffff_ffff_ffff) | 0x8000_0000_0000_0000)
+}
+
+const HYPHEN: u16 = 0x2d
+const ZERO: u8 = 0x30
+const LOWER_A: u8 = 0x61
+
+priv fn uuid_of(high: u64, low: u64) -> str {
+    let units: Vec<u16> = []
+    for i in 0..32u64 {
+        if i == 8 || i == 12 || i == 16 || i == 20 {
+            units.push(HYPHEN)
+        }
+        let half = if i < 16 { high } else { low }
+        let digit = ((half >> (60 - 4 * (i % 16))) & 0xf).to_u8()
+        units.push((if digit < 10 { ZERO + digit } else { LOWER_A + digit - 10 }).to_u16())
+    }
+    str_of(units.view_of())
+}
+
+/// Keeps the entry, and answers the content that holds it.
+priv fn keep_entry(mut store: Store, move entry: DocEntry) -> u64 {
+    let index = store.docs.len()
+    store.docs.push(entry)
+    index
+}
+
+/// An entry whose GUID is `number`, with no options, as obfuscating leaves one.
+priv fn numbered_entry(number: u64) -> DocEntry {
+    DocEntry {
+        guid: "$number",
+        gc: true,
+        auto_load: false,
+        meta: .Null,
+        should_load: false,
+        instance: 0,
+        live: false,
+        gone: false,
+    }
+}
+
+/// An entry with the GUID and load options of `source`, not yet written.
+priv fn entry_again(source: DocEntry, should_load: bool) -> DocEntry {
+    DocEntry {
+        guid: source.guid.clone(),
+        gc: source.gc,
+        auto_load: source.auto_load,
+        meta: source.meta.clone(),
+        should_load,
+        instance: 0,
+        live: false,
+        gone: false,
+    }
+}
+
+/// `ContentDoc.copy`: a new entry like the one at `index`, to be loaded if it loads by itself.
+priv fn copy_entry(mut store: Store, index: u64) -> u64 {
+    let source = store.docs[index]
+    keep_entry(mut store, entry_again(source, source.auto_load))
+}
+
+/// Sets `key` to a new subdocument entry.
+pub fn Map.set_subdoc(
+    m: y.Map,
+    mut tx: y.Txn,
+    key: str,
+    options: y.SubdocOptions,
+) -> y.Subdoc fails { y.ValueError } {
+    let entry = new_entry(mut tx.doc, options)?
+    let index = keep_entry(mut tx.doc.store, move entry)
+    place_entry(mut tx.doc, m.index, key, .Doc(index))
+    y.Subdoc { index }
+}
+
+/// Puts a new subdocument entry before the value at `index`.
+pub fn Array.insert_subdoc(
+    a: y.Array,
+    mut tx: y.Txn,
+    index: u64,
+    options: y.SubdocOptions,
+) -> y.Subdoc fails { y.LengthExceeded, y.ValueError } {
+    let entry = new_entry(mut tx.doc, options)?
+    let left = left_of(mut tx.doc, a.index, index)?
+    put_subdoc(mut tx.doc, a.index, left, move entry)
+}
+
+/// Puts a new subdocument entry at the very end.
+pub fn Array.push_subdoc(a: y.Array, mut tx: y.Txn, options: y.SubdocOptions) -> y.Subdoc fails { y.ValueError } {
+    let entry = new_entry(mut tx.doc, options)?
+    let left = last_item(tx.doc.store, a.index)
+    put_subdoc(mut tx.doc, a.index, left, move entry)
+}
+
+priv fn put_subdoc(
+    mut doc: y.Doc,
+    parent: u64,
+    left: Option<std.SlotMap.Key<Item>>,
+    move entry: DocEntry,
+) -> y.Subdoc {
+    let right = match left {
+        .Some(key) => item(doc.store, key).right,
+        .None => doc.store.types[parent].start,
+    }
+    let index = keep_entry(mut doc.store, move entry)
+    let _written = place_item(mut doc, parent, left, right, .Doc(index))
+    y.Subdoc { index }
+}
+
+/// The entry at `index`, if the value there is one.
+pub fn Array.get_subdoc(a: y.Array, doc: y.Doc, index: u64) -> Option<y.Subdoc> {
+    if index >= visible_len(doc.store, a.index) {
+        return .None
+    }
+    let (key, _offset) = find_position(doc.store, a.index, index)
+    doc_entry_of(doc.store, key)
+}
+
+/// The entry under `key`, if it is one.
+pub fn Map.get_subdoc(m: y.Map, doc: y.Doc, key: str) -> Option<y.Subdoc> {
+    match doc.store.types[m.index].map.get_cloned(key) {
+        .Some(current) => if item(doc.store, current).deleted { .None } else { doc_entry_of(doc.store, current) },
+        .None => .None,
+    }
+}
+
+priv fn doc_entry_of(store: Store, key: std.SlotMap.Key<Item>) -> Option<y.Subdoc> {
+    let found = item(store, key)
+    match found.content {
+        .Doc(index) => .Some(y.Subdoc { index }),
+        _ => .None,
+    }
+}
+
+pub fn Subdoc.guid(s: y.Subdoc, doc: y.Doc) -> str {
+    doc.store.docs[s.index].guid.clone()
+}
+
+pub fn Subdoc.gc(s: y.Subdoc, doc: y.Doc) -> bool {
+    doc.store.docs[s.index].gc
+}
+
+pub fn Subdoc.auto_load(s: y.Subdoc, doc: y.Doc) -> bool {
+    doc.store.docs[s.index].auto_load
+}
+
+/// Whether this document is told to load it.
+pub fn Subdoc.should_load(s: y.Subdoc, doc: y.Doc) -> bool {
+    doc.store.docs[s.index].should_load
+}
+
+/// What the app put on the entry, or null.
+pub fn Subdoc.meta(s: y.Subdoc, doc: y.Doc) -> y.Value {
+    doc.store.docs[s.index].meta.clone()
+}

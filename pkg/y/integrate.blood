@@ -95,6 +95,9 @@ priv fn integrate(mut store: Store, mut deleted: Vec<Range>, move new: NewItem) 
     if sub.is_none() {
         tree_insert(mut store, key, left)
     }
+    if item(store, key).content is .Doc(index) {
+        note_added(mut store, index)
+    }
     let client = client_slot(mut store, id.client)
     assert client_state(store, client) == id.clock
     store.clients[client].structs.push(key)
@@ -254,6 +257,9 @@ priv fn mark_deleted(mut store: Store, mut deleted: Vec<Range>, key: std.SlotMap
         refresh_up(mut store, .Some(key))
     }
     note_changed(mut store, parent, sub)
+    if item(store, key).content is .Doc(index) {
+        note_removed(mut store, index)
+    }
     true
 }
 
@@ -285,6 +291,7 @@ priv fn split_item(mut store: Store, key: std.SlotMap.Key<Item>, at: u64) -> (st
         .Type(_) => assert false,
         .Format(_) => assert false,
         .Embed(_) => assert false,
+        .Doc(_) => assert false,
         // Never cut: Yjs cuts no `GC` struct.
         .Gc => assert false,
         .Deleted => {}
@@ -352,6 +359,7 @@ priv fn content_len(content: Content) -> u64 {
         .Type(_) => 1,
         .Format(_) => 1,
         .Embed(_) => 1,
+        .Doc(_) => 1,
         .Deleted => assert false,
         .Gc => assert false,
     }

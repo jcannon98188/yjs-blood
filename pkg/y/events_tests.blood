@@ -12,6 +12,7 @@ priv fn name_of(event: y.Event) -> str {
         .AfterTransactionCleanup => "cleanup",
         .Update => "update",
         .UpdateV2 => "updateV2",
+        .Subdocs => "subdocs",
         .AfterAllTransactions => "afterAll",
         _ => "undo",
     }
@@ -137,6 +138,7 @@ priv fn same_element(a: y.Element, b: y.Element) -> bool {
     match a {
         .Value(v) => b is .Value(w) && v == w,
         .Shared(s) => b is .Shared(t) && s == t,
+        .Subdoc(d) => b is .Subdoc(e) && d == e,
     }
 }
 

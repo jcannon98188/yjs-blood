@@ -310,6 +310,19 @@ priv fn fill(mut doc: y.Doc, held: u64, shots: Vec<TypeShot>) fails { y.ValueErr
                     }
                     continue(next + 1)
                 }
+                .Subdoc(entry) => {
+                    // A text's delta leaves entries out, so only a map's or a sequence's get here.
+                    let index = keep_entry(mut doc.store, entry_again(entry, entry.should_load))
+                    if part.key is .Some(name) {
+                        append_values(mut doc, at.index, std.mem.replace(mut run, []))?
+                        place_entry(mut doc, at.index, name, .Doc(index))
+                    } else {
+                        append_values(mut doc, at.index, std.mem.replace(mut run, []))?
+                        let left = last_item(doc.store, at.index)
+                        let _written = place_item(mut doc, at.index, left, .None, .Doc(index))
+                    }
+                    continue(next + 1)
+                }
                 .Embed(value) => {
                     // Only a peer can have written an empty string here, and Yjs skips it.
                     if value != y.Value.Str("") {

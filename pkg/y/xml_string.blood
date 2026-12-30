@@ -79,6 +79,8 @@ priv fn push_children(store: Store, index: u64, mut pieces: Vec<Piece>) {
     for child in all_children(store, index) {
         match child {
             .Shared(shared) => pieces.push(.Type(index_of_shared(shared))),
+            // What Yjs's `Doc` answers as a string, having no `toString` of its own.
+            .Subdoc(_) => pieces.push(.Markup("[object Object]")),
             .Value(value) => {
                 if !(value is .Undefined) && !(value is .Null) {
                     pieces.push(.Markup(coerced(value)))
@@ -105,6 +107,7 @@ priv fn push_attributes(store: Store, index: u64, mut pieces: Vec<Piece>) {
         match element_at(store, it, it.len - 1) {
             .Shared(shared) => pieces.push(.Type(index_of_shared(shared))),
             .Value(value) => pieces.push(.Markup(coerced(value))),
+            .Subdoc(_) => pieces.push(.Markup("[object Object]")),
         }
         pieces.push(.Markup("\""))
     }
