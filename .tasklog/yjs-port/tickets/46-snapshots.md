@@ -1,11 +1,12 @@
 ---
 kind: ticket
 title: Snapshots
-status: open
+status: claimed
+claimed_by: impl-46
 blocked_by: [38, 43, 44]
 tags: [ready-for-agent, enhancement]
 created: 2026-12-29
-updated: 2026-12-29
+updated: 2026-12-30T02:04:57Z
 ---
 
 ## Question
