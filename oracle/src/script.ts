@@ -131,6 +131,40 @@ export type PositionPick = {
   byte: number
 }
 
+/**
+ * A snapshot the generator leaves open: one an earlier step took, perhaps damaged. Running the
+ * script on Yjs turns it into the bytes and the form, 0 for v1 and 1 for v2.
+ */
+export type SnapshotPick = {
+  from: number
+  form: 0 | 1
+  damage: 'none' | 'cut' | 'flip' | 'append'
+  at: number
+  byte: number
+}
+
+export type SnapshotArg = { pick?: SnapshotPick; form?: 0 | 1; bytes?: Uint8Array }
+
+export type SnapshotStep =
+  /** Takes a snapshot and answers its v1 and v2 forms. */
+  | { op: 'snapshot'; doc: number }
+  /** Answers both forms of each snapshot read, or false, and whether the two are equal, or null. */
+  | { op: 'snapshotRead'; first: SnapshotArg; second: SnapshotArg }
+  /**
+   * Whether the snapshot contains an update: the one the `at`th logged, or with `whole` what the
+   * `at`th document holds.
+   */
+  | { op: 'snapshotContains'; of: SnapshotArg; v2: boolean; at?: number; whole?: boolean; update?: Uint8Array }
+  /** Answers the update that restores the snapshot, or why there is none. */
+  | { op: 'restore'; doc: number; of: SnapshotArg }
+  /** The array, map or attributes at a place as of the snapshot. */
+  | { op: 'readAt'; doc: number; of: SnapshotArg; at: Place }
+  /**
+   * The delta of the text at a place as of `snapshot`, marking what changed since `previous`.
+   * `ychange` is what the call for each mark answers.
+   */
+  | { op: 'deltaAt'; doc: number; at: Place; snapshot?: SnapshotArg; previous?: SnapshotArg; ychange: number }
+
 export type PositionStep =
   /** Answers the binary and JSON forms of a place in an array or text, or false past its end. */
   | { op: 'relativePosition'; doc: number; at: Place; index?: number; assoc: number; pick?: Pick }
@@ -330,6 +364,7 @@ export type Step =
    */
   | { op: 'react'; doc: number; reactions: Reaction[] }
   | PositionStep
+  | SnapshotStep
   | AwarenessStep
   | SyncStep
   /** Only the port: it traps, which tests the driver. */

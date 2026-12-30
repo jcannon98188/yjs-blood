@@ -1,7 +1,7 @@
 // The test protocol, little-endian. It has its own format and never goes through lib0.
 // `pkg/y.harness` is the other end and documents the layout.
 import { EVENTS, GC_FILTERS } from './script.ts'
-import type { Operation, Origin, Place, Result, Script, Step, Tracked, TypeKind, Value } from './script.ts'
+import type { Operation, Origin, Place, Result, Script, SnapshotArg, Step, Tracked, TypeKind, Value } from './script.ts'
 
 const VERSION = 1
 const OP = {
@@ -43,6 +43,12 @@ const OP = {
   xmlRead: 105,
   relativePosition: 96,
   readPosition: 97,
+  snapshot: 106,
+  snapshotRead: 107,
+  snapshotContains: 108,
+  restore: 109,
+  readAt: 110,
+  deltaAt: 111,
   newAwareness: 64,
   awarenessSetTime: 65,
   awarenessTick: 66,
@@ -164,6 +170,11 @@ class Writer {
   clients(clients: number[]) {
     this.u32(clients.length)
     for (const client of clients) this.u64(BigInt(client))
+  }
+  /** A snapshot still open belongs to a script that has not been run on Yjs. */
+  snapshot({ form, bytes }: SnapshotArg) {
+    this.u8(form!)
+    this.bytes(bytes!)
   }
   place(place: Place) {
     this.u8(TYPE_KIND[place.kind])
@@ -577,6 +588,36 @@ class Writer {
         if (step.bytes === undefined) this.string(step.text!)
         else this.bytes(step.bytes)
         this.u8(step.follow ? 1 : 0)
+        break
+      case 'snapshot':
+        this.u32(step.doc)
+        break
+      case 'snapshotRead':
+        this.snapshot(step.first)
+        this.snapshot(step.second)
+        break
+      case 'snapshotContains':
+        this.snapshot(step.of)
+        this.u8(step.v2 ? 1 : 0)
+        this.bytes(step.update!)
+        break
+      case 'restore':
+        this.u32(step.doc)
+        this.snapshot(step.of)
+        break
+      case 'readAt':
+        this.u32(step.doc)
+        this.snapshot(step.of)
+        this.place(step.at)
+        break
+      case 'deltaAt':
+        this.u32(step.doc)
+        this.place(step.at)
+        for (const snapshot of [step.snapshot, step.previous]) {
+          this.u8(snapshot ? 1 : 0)
+          if (snapshot) this.snapshot(snapshot)
+        }
+        this.u8(step.ychange)
         break
       case 'syncStep1':
         this.u32(step.doc)

@@ -6,6 +6,7 @@ import { observerOracle } from './observe.ts'
 import { syncOracle } from './sync.ts'
 import { toolOracle } from './tools.ts'
 import { positionOracle } from './positions.ts'
+import { snapshotOracle } from './snapshots.ts'
 import { undoOracle } from './undo.ts'
 import { at } from './clock.ts'
 import { isShared, kindIndex, kindOf, newType, rootType, type Shared } from './kinds.ts'
@@ -754,6 +755,7 @@ export function runKeeping(script: Script, docs: Y.Doc[]): Result[] {
       return update === undefined ? [] : receive(docs[to], update, v2)
     })
   const position = positionOracle(docs, find, deepWellFormed)
+  const snapshots = snapshotOracle(docs, log, logV2, find, plain, deepWellFormed)
   const undo = undoOracle(docs, {
     find,
     expected,
@@ -892,6 +894,13 @@ export function runKeeping(script: Script, docs: Y.Doc[]): Result[] {
           if (!expected(error)) throw error
           return { kind: 'error' }
         }
+      case 'snapshot':
+      case 'snapshotRead':
+      case 'snapshotContains':
+      case 'restore':
+      case 'readAt':
+      case 'deltaAt':
+        return snapshots(step)
       case 'syncStep1':
       case 'syncUpdate':
         return sync(step)
