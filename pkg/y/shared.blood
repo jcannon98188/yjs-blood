@@ -383,7 +383,7 @@ priv fn snapshot(store: Store, root: u64, for_copy: bool) -> Vec<Snapshot> {
                 depths.push(depth + 1)
             } else if kind.is_text() {
                 if it.content is .String(run) {
-                    for unit in run {
+                    for unit in run.view_of() {
                         units.push(unit)
                     }
                 }

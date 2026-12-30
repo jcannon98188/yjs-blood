@@ -117,8 +117,8 @@ priv fn slice_struct(move ref: StructRef, diff: u64) -> StructRef {
         cut.origin = .Some(Id { client: cut.id.client, clock: cut.id.clock - 1 })
         let content = std.mem.replace(mut cut.content, .Deleted)
         match move content {
-            .Any(values) => cut.content = .Any(values.slice(diff, values.len())),
-            .Json(values) => cut.content = .Json(values.slice(diff, values.len())),
+            .Any(values) => cut.content = .Any(split_values(mut values, diff)),
+            .Json(values) => cut.content = .Json(split_values(mut values, diff)),
             .String(units) => cut.content = .String(split_units(mut units, diff)),
             other => cut.content = move other,
         }

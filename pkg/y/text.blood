@@ -198,7 +198,7 @@ priv fn characters(store: Store, parent: u64) -> str {
         let it = item(store, key)
         if !it.deleted {
             if it.content is .String(run) {
-                for unit in run {
+                for unit in run.view_of() {
                     units.push(unit)
                 }
             }
@@ -233,7 +233,7 @@ priv fn boundary(store: Store, parent: u64, units: u64, bytes: u64) -> (u64, u64
         if !it.deleted && countable(it) {
             if it.content is .String(run) {
                 // A surrogate pair never spans items: a cut replaces both halves.
-                for unit in run {
+                for unit in run.view_of() {
                     if !is_low_surrogate(unit) && at >= units && offset >= bytes {
                         return (at, offset)
                     }
