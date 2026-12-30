@@ -38,7 +38,7 @@ pub fn Text.delta(
     }
     let delta: Vec<y.Delta> = []
     if doc.open {
-        // TextEvent from the start of a transaction joins it.
+        // Reading from the start of a transaction joins it.
         delta = read_delta_of(mut doc, t.index)
     } else {
         begin(mut doc, .{}, true, observe)
