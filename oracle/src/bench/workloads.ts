@@ -252,6 +252,18 @@ function many(name: string, what: string, write: (client: number) => Operation):
   }
 }
 
+/** N words each on its own stack item, then all of them taken back one at a time and put back again. */
+function undoSteps(n: number): Script {
+  const calls = (op: 'undo' | 'redo'): Step[] => Array.from({ length: n }, () => ({ op, manager: 0 }))
+  return [
+    newDoc(1),
+    { op: 'undoManager', doc: 0, scope: null, captureTimeout: 0 },
+    ...transacting(0, words(n, 6)),
+    ...calls('undo'),
+    ...calls('redo'),
+  ]
+}
+
 /** Random inserts, and if `deletes`, as often a delete of one value instead. */
 function scattered(n: number, seed: number, deletes: boolean): Operation[][] {
   const below = random(seed)
@@ -355,6 +367,12 @@ export const WORKLOADS: Workload[] = [
     index: 0,
     values: [client],
   })),
+  {
+    name: 'undo and redo',
+    what: 'insert N words at random positions, one a transaction and a stack item, then undo them all and redo them all',
+    n: 2_000,
+    steps: undoSteps,
+  },
   {
     name: 'sync',
     what: 'two clients each insert N words apart and sync both ways; then one reads N update messages from the other',

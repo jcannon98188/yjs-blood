@@ -13,6 +13,7 @@ priv fn name_of(event: y.Event) -> str {
         .Update => "update",
         .UpdateV2 => "updateV2",
         .AfterAllTransactions => "afterAll",
+        _ => "undo",
     }
 }
 
