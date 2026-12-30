@@ -93,6 +93,42 @@ function damaged(): Script {
   return steps
 }
 
+/** Deletions taken back, so that what a position is tied to is written again under another ID. */
+function undone(gc: boolean): Script {
+  const undo: Step = { op: 'undo', manager: 0 }
+  const remove = (ops: Extract<Step, { op: 'transact' }>['ops']): Step => ({ op: 'transact', doc: 0, ops })
+  return [
+    { op: 'newDoc', clientID: 5, gc },
+    { op: 'undoManager', doc: 0, scope: null, captureTimeout: 0 },
+    remove([
+      { op: 'textInsert', text: 't', index: 0, string: 'abcdef' },
+      { op: 'push', array: 'x', values: [1] },
+      { op: 'pushType', array: 'x', type: 'array' },
+      { op: 'push', array: 'x', values: [2, 3] },
+      { op: 'within', at: nested, inner: { op: 'push', array: '', values: ['a', 'b', 'c'] } },
+    ]),
+    ...structuredClone(made),
+    // Part of an item, then the rest of it, and the nested type with what is in it.
+    remove([{ op: 'textDelete', text: 't', index: 2, length: 2 }]),
+    remove([
+      { op: 'textDelete', text: 't', index: 0, length: 4 },
+      { op: 'remove', array: 'x', index: 1, length: 2 },
+    ]),
+    ...readAll(0),
+    undo,
+    ...readAll(0),
+    undo,
+    ...readAll(0),
+    // Takes back the first write itself, what has been written again included.
+    undo,
+    ...readAll(0),
+    { op: 'redo', manager: 0 },
+    { op: 'redo', manager: 0 },
+    ...readAll(0),
+    { op: 'updateV1', doc: 0 },
+  ]
+}
+
 for (const target of TARGETS) {
   describe(target, () => {
     let port: Port
@@ -116,6 +152,12 @@ for (const target of TARGETS) {
         const resolved = values.filter((value) => Array.isArray(value) && value.length === 3 && value[2] !== null)
         assert.ok(resolved.length > 100, `${resolved.length} resolved`)
         assert.ok(values.includes(false as Value), 'no position was past the end')
+      })
+    }
+
+    for (const gc of [true, false]) {
+      test(`positions follow what undo wrote again as on Yjs, with gc ${gc ? 'on' : 'off'}`, () => {
+        agrees(undone(gc))
       })
     }
 

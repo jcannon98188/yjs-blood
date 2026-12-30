@@ -1,7 +1,7 @@
 // The test protocol, little-endian. It has its own format and never goes through lib0.
 // `pkg/y.harness` is the other end and documents the layout.
 import { EVENTS, GC_FILTERS } from './script.ts'
-import type { Operation, Place, Result, Script, Step, TypeKind, Value } from './script.ts'
+import type { Operation, Origin, Place, Result, Script, Step, Tracked, TypeKind, Value } from './script.ts'
 
 const VERSION = 1
 const OP = {
@@ -59,6 +59,17 @@ const OP = {
   observe: 90,
   events: 91,
   react: 92,
+  undoManager: 120,
+  setTime: 121,
+  undo: 122,
+  redo: 123,
+  clear: 124,
+  stopCapturing: 125,
+  destroy: 126,
+  addToScope: 127,
+  track: 128,
+  canUndo: 129,
+  transactAs: 130,
 } as const
 const TOOL = { merge: 1, convert: 2, diff: 3, stateVector: 4, meta: 5, obfuscate: 6, decodeStateVector: 7 } as const
 /** The document's default, which Yjs has no counterpart of. */
@@ -166,6 +177,23 @@ class Writer {
         this.u8(1)
         this.string(segment)
       }
+    }
+  }
+  places(places: Place[]) {
+    this.u32(places.length)
+    for (const place of places) this.place(place)
+  }
+  origin({ kind, id }: Origin) {
+    this.string(kind)
+    this.u64(BigInt(id))
+  }
+  tracked(tracked: Tracked) {
+    if ('id' in tracked) {
+      this.u8(0)
+      this.origin(tracked)
+    } else {
+      this.u8(1)
+      this.string(tracked.kind)
     }
   }
   /** A new type: its kind and, for an element or a hook, its name. */
@@ -345,7 +373,8 @@ class Writer {
     // A document with options has an opcode of its own.
     const options = step.op === 'newDoc' && (step.gc !== undefined || step.gcFilter !== undefined)
     const v2 = (step.op === 'deliver' || step.op === 'redeliver' || step.op === 'sync') && step.v2
-    this.u8(options ? OP.newDocWith : v2 ? OP[`${step.op}V2`] : OP[step.op])
+    const as = step.op === 'transact' && step.origin !== undefined
+    this.u8(options ? OP.newDocWith : as ? OP.transactAs : v2 ? OP[`${step.op}V2`] : OP[step.op])
     switch (step.op) {
       case 'reportV2':
         break
@@ -422,6 +451,12 @@ class Writer {
           } else if ('element' in reaction) {
             this.u8(4)
             this.string(reaction.element)
+          } else if ('undo' in reaction) {
+            this.u8(5)
+            this.u32(reaction.undo)
+          } else if ('redo' in reaction) {
+            this.u8(6)
+            this.u32(reaction.redo)
           } else {
             this.u8(2)
             // One no observer made is never read by the port either.
@@ -435,7 +470,40 @@ class Writer {
         break
       case 'transact':
         this.u32(step.doc)
+        if (step.origin) this.origin(step.origin)
         this.operations(step.ops)
+        break
+      case 'undoManager':
+        this.u32(step.doc)
+        this.u8(step.scope === null ? 1 : 0)
+        this.places(step.scope ?? [])
+        this.u8(step.tracked ? 0 : 1)
+        if (step.tracked) {
+          this.u32(step.tracked.length)
+          for (const tracked of step.tracked) this.tracked(tracked)
+        }
+        this.u64(BigInt(step.captureTimeout))
+        break
+      case 'setTime':
+        this.u32(step.doc)
+        this.u64(BigInt(step.ms))
+        break
+      case 'undo':
+      case 'redo':
+      case 'clear':
+      case 'stopCapturing':
+      case 'destroy':
+      case 'canUndo':
+        this.u32(step.manager)
+        break
+      case 'addToScope':
+        this.u32(step.manager)
+        this.places(step.types)
+        break
+      case 'track':
+        this.u32(step.manager)
+        this.u8(step.remove ? 1 : 0)
+        this.tracked(step.tracked)
         break
       case 'mapGet':
       case 'mapHas':

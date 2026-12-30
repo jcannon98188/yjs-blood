@@ -71,8 +71,9 @@ pub fn run(request: [u8]) -> Vec<u8> fails { BadRequest } {
     let peers = Peers { log: [], log_v2: [], delivered: [], report_v2: false }
     let awareness: Vec<y.protocols.Awareness> = []
     let watches: Vec<Watch> = []
+    let managers: Vec<Managed> = []
     for _ in 0..count {
-        step(mut r, mut docs, mut filters, mut peers, mut watches, mut awareness, mut response)?
+        step(mut r, mut docs, mut filters, mut peers, mut watches, mut awareness, mut managers, mut response)?
         // One for each document, however it was made.
         while watches.len() < docs.len() {
             watches.push(new_watch())
@@ -91,6 +92,7 @@ priv fn step(
     mut peers: Peers,
     mut watches: Vec<Watch>,
     mut awareness: Vec<y.protocols.Awareness>,
+    mut managers: Vec<Managed>,
     mut response: std.bytes.Bytes,
 ) fails { BadRequest } {
     let op = read_u8(mut r)?
@@ -128,7 +130,7 @@ priv fn step(
         assert false
     } else if op == TRANSACT {
         let doc = read_doc(mut r, docs)?
-        let outcome = transact_step(mut r, mut docs, doc, filters[doc], peers.report_v2, mut watches[doc])?
+        let outcome = transact_step(mut r, mut docs, doc, .{}, filters[doc], peers.report_v2, mut watches[doc])?
         record(mut peers, outcome)
         push_value_result(mut response, outcome)
     } else if op == DELIVER || op == DELIVER_V2 {
@@ -162,7 +164,7 @@ priv fn step(
         observe_step(mut r, mut docs, mut watches)?
         response.push_byte(NOTHING)
     } else if op == REACT {
-        react_step(mut r, docs, mut watches)?
+        react_step(mut r, docs, mut watches, managers)?
         response.push_byte(NOTHING)
     } else if op == EVENTS {
         push_value_result(mut response, events_step(mut r, docs, mut watches)?)
@@ -209,6 +211,8 @@ priv fn step(
     } else if op == XML_READ {
         let doc = read_doc(mut r, docs)?
         xml_read_step(mut r, mut docs[doc], mut response)?
+    } else if op >= UNDO_MANAGER && op <= TRANSACT_AS {
+        undo_step(op, mut r, mut docs, filters, mut peers, mut watches, mut managers, mut response)?
     } else if op >= RELATIVE_POSITION {
         position_step(op, mut r, mut docs, mut response)?
     } else {
