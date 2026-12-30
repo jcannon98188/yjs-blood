@@ -185,9 +185,11 @@ priv fn apply_in_transaction(
     apply(mut tx.doc, update, v2)?
 }
 
-/// What a reported transaction's v2 update is written from. It is written only if it is asked for,
+/// What a reported transaction's update is written from. It is written only if it is asked for,
 /// or before the next transaction changes the store.
 struct Reported {
+    /// Which format's event it is for.
+    v2: bool
     before: Vec<u64>
     deleted: Vec<Range>
 }
@@ -208,9 +210,14 @@ priv fn open_transaction(
     first: bool,
     observe: (mut y.Doc, y.Event) -> (),
 ) {
-    // The observer of a v2 update writes: what it reads stays what was reported.
+    // The observer of an update writes: what it reads stays what was reported.
     if std.mem.replace(mut doc.reported, .None) is .Some(reported) {
-        doc.update_v2 = encode_transaction(doc.store, reported.before, reported.deleted, true)
+        let written = encode_transaction(doc.store, reported.before, reported.deleted, reported.v2)
+        if reported.v2 {
+            doc.update_v2 = written
+        } else {
+            doc.update = written
+        }
     }
     let header = empty_pending()
     header.origin = pending.origin.clone()
@@ -358,6 +365,19 @@ priv fn drain(mut doc: y.Doc, gc_filter: (y.ItemInfo) -> bool, observe: (mut y.D
     }
 }
 
+/// Tells `observe` of the update in one format.
+priv fn tell_update(mut doc: y.Doc, v2: bool, observe: (mut y.Doc, y.Event) -> ()) {
+    doc.reported = .Some(Reported {
+        before: doc.reporting.before.clone(),
+        deleted: doc.reporting.deleted.clone(),
+        v2,
+    })
+    tell(mut doc, if v2 { .UpdateV2 } else { .Update }, observe)
+    doc.reported = .None
+    doc.update = []
+    doc.update_v2 = []
+}
+
 priv fn clean_up(
     mut doc: y.Doc,
     move done: Pending,
@@ -424,17 +444,10 @@ priv fn clean_up(
     }
     tell(mut doc, .AfterTransactionCleanup, observe)
     if report {
-        doc.update = encode_transaction(doc.store, doc.reporting.before, doc.reporting.deleted, false)
-        tell(mut doc, .Update, observe)
-        doc.update = []
-        // After the first observer, as Yjs encodes each format just before its event.
-        doc.reported = .Some(Reported {
-            before: doc.reporting.before.clone(),
-            deleted: doc.reporting.deleted.clone(),
-        })
-        tell(mut doc, .UpdateV2, observe)
-        doc.reported = .None
-        doc.update_v2 = []
+        // Each format is written only if its observer asks for it: it holds all the transaction
+        // wrote, which for a load is the whole document.
+        tell_update(mut doc, false, observe)
+        tell_update(mut doc, true, observe)
     }
     if any_subdocs(doc.reporting.subdocs) {
         hold_subdocs(mut doc)
@@ -525,12 +538,15 @@ pub fn Txn.meta(tx: y.Txn, key: str) -> Option<y.Value> {
 
 /// The reported transaction's change in the v1 format; empty outside an `Update` event.
 pub fn Doc.update_v1(doc: y.Doc) -> Vec<u8> {
+    if doc.reported is .Some(reported) && !reported.v2 {
+        return encode_transaction(doc.store, reported.before, reported.deleted, false)
+    }
     doc.update.clone()
 }
 
 /// The reported transaction's change in the v2 format; empty outside an `UpdateV2` event.
 pub fn Doc.update_v2(doc: y.Doc) -> Vec<u8> {
-    if doc.reported is .Some(reported) {
+    if doc.reported is .Some(reported) && reported.v2 {
         return encode_transaction(doc.store, reported.before, reported.deleted, true)
     }
     doc.update_v2.clone()

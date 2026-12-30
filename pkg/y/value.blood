@@ -82,52 +82,65 @@ pub struct Field {
 /// A JavaScript plain object. Keys that are array indices (`0` to `4294967294`) come first, in
 /// numeric order, and the rest follow in the order they were first set.
 pub struct Object {
+    /// One on the heap once a property is set, and none before, so that a value is not the size of
+    /// two trees and an empty object allocates nothing. (`std.Box` gives no way to change what it
+    /// holds.)
+    priv body: Vec<ObjectBody>
+}
+
+struct ObjectBody {
     /// In the order first set.
-    priv fields: Vec<y.Field>
+    fields: Vec<y.Field>
     /// Position in `fields` by key: keys are peer data.
-    priv at: std.BTreeMap<str, u64>
+    at: std.BTreeMap<str, u64>
     /// Position in `fields` of each index key, by its number.
-    priv indices: std.BTreeMap<u64, u64>
+    indices: std.BTreeMap<u64, u64>
 }
 
 pub fn Object.new() -> y.Object {
-    y.Object { fields: [], at: std.BTreeMap.new(), indices: std.BTreeMap.new() }
+    y.Object { body: [] }
 }
 
 /// Sets a property. A key already there keeps its place.
 pub fn Object.set(mut o: y.Object, key: str, move value: y.Value) {
-    if o.at.get_cloned(key) is .Some(position) {
-        o.fields[position].value = value
+    if o.body.is_empty() {
+        o.body = [ObjectBody { fields: [], at: std.BTreeMap.new(), indices: std.BTreeMap.new() }]
+    }
+    if o.body[0].at.get_cloned(key) is .Some(position) {
+        o.body[0].fields[position].value = value
         return
     }
-    let position = o.fields.len()
+    let position = o.body[0].fields.len()
     if array_index(key) is .Some(index) {
-        o.indices.insert(index, position)
+        o.body[0].indices.insert(index, position)
     }
-    o.at.insert(key.clone(), position)
-    o.fields.push(y.Field { key: key.clone(), value })
+    o.body[0].at.insert(key.clone(), position)
+    o.body[0].fields.push(y.Field { key: key.clone(), value })
 }
 
 pub fn Object.get(o: y.Object, key: str) -> Option<y.Value> {
-    match o.at.get_cloned(key) {
-        .Some(position) => .Some(o.fields[position].value.clone()),
+    if o.body.is_empty() {
+        return .None
+    }
+    match o.body[0].at.get_cloned(key) {
+        .Some(position) => .Some(o.body[0].fields[position].value.clone()),
         .None => .None,
     }
 }
 
 pub fn Object.contains(o: y.Object, key: str) -> bool {
-    o.at.contains(key)
+    !o.body.is_empty() && o.body[0].at.contains(key)
 }
 
 pub fn Object.len(o: y.Object) -> u64 {
-    o.fields.len()
+    if o.body.is_empty() { 0 } else { o.body[0].fields.len() }
 }
 
 /// The keys in property order.
 pub fn Object.keys(o: y.Object) -> Vec<str> {
     let keys: Vec<str> = []
     for position in property_order(o) {
-        keys.push(o.fields[position].key.clone())
+        keys.push(o.body[0].fields[position].key.clone())
     }
     keys
 }
@@ -135,13 +148,15 @@ pub fn Object.keys(o: y.Object) -> Vec<str> {
 /// Equal when both hold equal values under the same keys, whatever order they were set in.
 impl std.Eq for y.Object {
     fn eq(a: y.Object, b: y.Object) -> bool {
-        if a.fields.len() != b.fields.len() {
+        if a.len() != b.len() {
             return false
         }
-        for field in a.fields {
-            let .Some(position) = b.at.get_cloned(field.key) else { return false }
-            if b.fields[position].value != field.value {
-                return false
+        for body in a.body {
+            for field in body.fields {
+                let .Some(position) = b.body[0].at.get_cloned(field.key) else { return false }
+                if b.body[0].fields[position].value != field.value {
+                    return false
+                }
             }
         }
         true
@@ -149,17 +164,19 @@ impl std.Eq for y.Object {
 }
 
 priv fn field_at(o: y.Object, position: u64) -> view y.Field {
-    let .Some(field) = o.fields.get_view(position) else { assert false }
+    let .Some(field) = o.body[0].fields.get_view(position) else { assert false }
     field
 }
 
 /// Where each property is in `fields`, in property order.
 priv fn property_order(o: y.Object) -> Vec<u64> {
     let order: Vec<u64> = []
-    o.indices.for_each({ _, position => order.push(position) })
-    for position in 0..o.fields.len() {
-        if array_index(o.fields[position].key).is_none() {
-            order.push(position)
+    for body in o.body {
+        body.indices.for_each({ _, position => order.push(position) })
+        for position in 0..body.fields.len() {
+            if array_index(body.fields[position].key).is_none() {
+                order.push(position)
+            }
         }
     }
     order
@@ -197,8 +214,10 @@ priv fn check_depth(value: y.Value, left: u64) fails { y.ValueError } {
             if left == 0 {
                 fail .TooDeep
             }
-            for field in o.fields {
-                check_depth(field.value, left - 1)?
+            for body in o.body {
+                for field in body.fields {
+                    check_depth(field.value, left - 1)?
+                }
             }
         }
         _ => {}

@@ -61,6 +61,11 @@ priv fn integrate(mut store: Store, mut deleted: Vec<Range>, move new: NewItem) 
     if deleted_content {
         deleted.push(Range { client: id.client, clock: id.clock, len })
     }
+    // Read here: a test of the stored item's content copies it.
+    let subdoc: Option<u64> = match content {
+        .Doc(index) => .Some(index),
+        _ => .None,
+    }
     let key = store.items.insert(Item {
         id,
         len,
@@ -95,7 +100,7 @@ priv fn integrate(mut store: Store, mut deleted: Vec<Range>, move new: NewItem) 
     if sub.is_none() {
         tree_insert(mut store, key, left)
     }
-    if item(store, key).content is .Doc(index) {
+    if subdoc is .Some(index) {
         note_added(mut store, index)
     }
     let client = client_slot(mut store, id.client)

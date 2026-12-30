@@ -156,8 +156,10 @@ priv fn properties_of(value: y.Value) -> Vec<(Vec<u16>, str, y.Value)> {
     let found: Vec<(Vec<u16>, str, y.Value)> = []
     match value {
         .Object(o) => {
-            for field in o.fields {
-                found.push((utf16_of(field.key), field.key.clone(), field.value.clone()))
+            for body in o.body {
+                for field in body.fields {
+                    found.push((utf16_of(field.key), field.key.clone(), field.value.clone()))
+                }
             }
         }
         .Array(items) => {

@@ -76,7 +76,9 @@ priv fn read_blocks(
         let structs = lib0.read_var_uint(mut r)?
         let client = d.read_client(mut r)?
         let clock = lib0.read_var_uint(mut r)?
-        let refs: Vec<StructRef> = []
+        // Room for them all at once, as growing copies what is there. The count is peer data, so the
+        // room is bounded by the bytes left, several of which a struct takes.
+        let refs: Vec<StructRef> = Vec.with_capacity(std.num.min(structs, r.remaining() / 4))
         loop (left: u64 = structs, clock: u64 = clock) {
             if left == 0 {
                 break
@@ -187,7 +189,8 @@ priv fn read_struct(
         content = .Json(values_of(move values))
     } else if kind == ANY_REF {
         len = d.read_len(mut r)?
-        let values: Vec<y.Value> = []
+        // The length is peer data, but each value takes a byte.
+        let values: Vec<y.Value> = Vec.with_capacity(std.num.min(len, r.remaining()))
         for _ in 0..len {
             values.push(read_any(mut r, mut budget)?)
         }
