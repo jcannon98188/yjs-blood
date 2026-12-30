@@ -359,7 +359,12 @@ The one-hour deep run is not a condition for each milestone. It is run once, on 
 
 ### Undo manager
 
-- No scope type from another document; no shared tracked-origin sets; no `undo` inside an open transaction; without `set_time` nothing merges.
+- A scope type from another document is not detected, as handles name no document: it stands for the type this document numbers the same, if any (Yjs warns, and it matches nothing).
+- A manager handle used on another document is not detected: it stands for that document's manager of the same number, and does nothing if there is none.
+- No shared tracked-origin sets.
+- A transaction body cannot call `undo` or `redo`, which the compiler refuses (Yjs joins the open transaction); an observer can, and while a transaction is opening the call joins it.
+- Without `set_time` nothing merges.
+- The first fetch of a root array, XML fragment or XML element outside any transaction or observer runs no transaction, so a whole-document manager records nothing and keeps its redo stack (Yjs records it and drops the redo stack).
 
 ### Subdocuments
 

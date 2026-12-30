@@ -1,11 +1,12 @@
 ---
 kind: ticket
 title: Undo options and events
-status: open
+status: claimed
+claimed_by: impl-49
 blocked_by: [43, 48]
 tags: [ready-for-agent, enhancement]
 created: 2026-12-29
-updated: 2026-12-29
+updated: 2026-12-30T02:32:22Z
 ---
 
 ## Question
