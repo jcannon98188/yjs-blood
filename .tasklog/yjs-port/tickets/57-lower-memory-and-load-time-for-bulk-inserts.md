@@ -1,11 +1,12 @@
 ---
 kind: ticket
 title: Lower memory and load time for bulk inserts
-status: open
+status: claimed
+claimed_by: impl-57
 blocked_by: [35, 39, 45, 49, 50, 51]
 tags: [ready-for-agent, performance]
 created: 2026-12-29
-updated: 2026-12-29
+updated: 2026-12-30T06:42:38Z
 ---
 
 ## Question
