@@ -91,6 +91,21 @@ const encoded = (snapshot: Y.Snapshot): Made => ({
 
 const wire = ({ v1, v2 }: Made): Value => [v1, v2 ?? null]
 
+/**
+ * Runs a read for which Yjs opens a transaction, and the port does not: nothing listens, or an undo
+ * manager over the whole document would record an entry of nothing and drop what it could redo.
+ */
+function unheard<T>(doc: Y.Doc, read: () => T): T {
+  const target = doc as unknown as { _observers: Map<string, unknown> }
+  const observers = target._observers
+  target._observers = new Map()
+  try {
+    return read()
+  } finally {
+    target._observers = observers
+  }
+}
+
 /** The update `createDocFromSnapshot` makes and applies, which it does not hand out. */
 function restoredUpdate(doc: Y.Doc, snapshot: Y.Snapshot): Uint8Array {
   const written: Uint8Array[] = []
@@ -231,7 +246,7 @@ export function snapshotOracle(
         if (doc.gc) return answer('gc')
         if ([...snapshot.sv].some(([client, clock]) => clock > Y.getState(doc.store, client))) return answer('missing')
         if (emptyRange(snapshot)) return answer('malformed')
-        return answer(restoredUpdate(doc, snapshot))
+        return answer(unheard(doc, () => restoredUpdate(doc, snapshot)))
       }
       case 'readAt': {
         resolve(made, step.of)
@@ -273,7 +288,9 @@ export function snapshotOracle(
           () => undefined,
           () => true,
         ][step.ychange]
-        const delta = type.toDelta(snapshot && held(doc, snapshot), previous && held(doc, previous), ychange as never)
+        const delta = unheard(doc, () =>
+          (type as Y.Text).toDelta(snapshot && held(doc, snapshot), previous && held(doc, previous), ychange as never),
+        )
         return answer(
           delta.map(({ insert, attributes = {} }: { insert: unknown; attributes?: object }) =>
             insert instanceof Y.AbstractType

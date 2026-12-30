@@ -345,3 +345,20 @@ test "no damage to a snapshot makes its decoders, or what is done with what they
         }
     }
 }
+
+// Yjs runs a transaction for both, which a manager over the whole document records as an entry of
+// nothing, dropping what could be redone.
+test "restoring and reading a delta leave an undo manager over the document as it was" {
+    let doc = Doc.new(7, 0)
+    doc.gc = false
+    let t = doc.text("t")?
+    let um = doc.undo_manager(.Document, .{})
+    doc.transact(.{}, { mut tx => t.insert(mut tx, 0, "abc") catch { y.LengthExceeded {} => assert false } }, { _, _ => {} })
+    let s = doc.snapshot()
+    assert um.undo(mut doc, { _, _ => {} })
+    assert !um.can_undo(doc) && um.can_redo(doc)
+    let restored = doc.update_at(s) catch { _ => { assert false } }
+    assert restored.len() > 0
+    let _delta = t.delta_at(mut doc, .Some(s), .None, { _, _, _ => .Null })
+    assert !um.can_undo(doc) && um.can_redo(doc)
+}

@@ -118,6 +118,20 @@ for (const target of TARGETS) {
       assert.ok(answers.includes('gc' as Value), 'nothing was refused for gc')
     })
 
+    test('restoring and reading a delta record nothing to undo', () => {
+      agrees([
+        { op: 'newDoc', clientID: 5, gc: false },
+        { op: 'undoManager', doc: 0, scope: null, captureTimeout: 0 },
+        { op: 'transact', doc: 0, ops: [{ op: 'textInsert', text: 't', index: 0, string: 'abc' }] },
+        { op: 'snapshot', doc: 0 },
+        { op: 'undo', manager: 0 },
+        { op: 'restore', doc: 0, of: taken(0) },
+        { op: 'deltaAt', doc: 0, at: text, snapshot: taken(0), ychange: 0 },
+        { op: 'redo', manager: 0 },
+        { op: 'updateV1', doc: 0 },
+      ])
+    })
+
     test('damaged snapshots are refused or read as on Yjs', () => {
       const answers = agrees(damaged())
       assert.ok(answers.includes(false as Value), 'no snapshot was refused')
