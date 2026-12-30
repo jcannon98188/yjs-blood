@@ -88,7 +88,7 @@ pub struct Object {
     priv body: Vec<ObjectBody>
 }
 
-struct ObjectBody {
+priv struct ObjectBody {
     /// In the order first set.
     fields: Vec<y.Field>
     /// Position in `fields` by key: keys are peer data.

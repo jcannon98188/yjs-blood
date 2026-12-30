@@ -18,8 +18,8 @@ priv fn cleanup_formatting(mut doc: y.Doc, parent: u64) -> u64 {
     while next is .Some(key) {
         let it = item(doc.store, key)
         if !it.deleted && !(it.content is .Format(_)) {
-            let current = new_attrs()
-            return clean_gap(mut doc, start, .Some(key), new_attrs(), mut current)
+            let current = new_formats()
+            return clean_gap(mut doc, start, .Some(key), new_formats(), mut current)
         }
         next = it.right
     }
@@ -41,7 +41,7 @@ priv fn client_order(ranges: Vec<Range>) -> Vec<u64> {
 }
 
 /// The types to clean whole, each once, in the order they were found.
-struct Unclean {
+priv struct Unclean {
     types: Vec<u64>
     seen: std.BTreeMap<u64, bool>
 }
@@ -156,7 +156,7 @@ priv fn cut_reported(mut doc: y.Doc, key: std.SlotMap.Key<Item>, at: u64) {
 priv fn clean_around(mut doc: y.Doc, key: std.SlotMap.Key<Item>, mut unclean: Unclean) {
     let it = item(doc.store, key)
     let parent = it.parent
-    if !doc.store.types[parent].has_formatting || unclean.seen.contains(parent) {
+    if !doc.store.types[parent].needs_format_cleanup || unclean.seen.contains(parent) {
         return
     }
     if it.content is .Format(_) {

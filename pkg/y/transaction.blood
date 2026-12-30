@@ -56,7 +56,7 @@ pub fn Txn.xml_text(mut tx: y.Txn, name: str) -> y.XmlText fails { y.TypeMismatc
 }
 
 /// What one transaction has to say at cleanup.
-struct Pending {
+priv struct Pending {
     origin: y.Origin
     /// Whether it was made here, not by a peer's update.
     local: bool
@@ -187,7 +187,7 @@ priv fn apply_in_transaction(
 
 /// What a reported transaction's update is written from. It is written only if it is asked for,
 /// or before something changes the store.
-struct Reported {
+priv struct Reported {
     /// Which format's event it is for.
     v2: bool
     before: Vec<u64>
@@ -427,7 +427,7 @@ priv fn clean_up(
             tell(mut doc, .Changed(shared), observe)
             doc.reading = .None
             // Asked after the observer, which may have given it its first format.
-            if remote && doc.store.types[index].kind.is_text() && doc.store.types[index].has_formatting {
+            if remote && doc.store.types[index].kind.is_text() && doc.store.types[index].needs_format_cleanup {
                 unclean_text = true
             }
         }
@@ -504,13 +504,8 @@ priv fn wrote_as(store: Store, client: u64, before: Vec<u64>) -> bool {
 }
 
 /// A 32-bit client ID, where Yjs draws a random one: the high half of the next output of SplitMix64.
-@overflow(wrap)
 priv fn new_client_id(mut seed: u64) -> u64 {
-    seed += 0x9E3779B97F4A7C15
-    let z = seed
-    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9
-    z = (z ^ (z >> 27)) * 0x94D049BB133111EB
-    (z ^ (z >> 31)) >> 32
+    split_mix(mut seed) >> 32
 }
 
 /// The origin of the transaction being reported.
@@ -528,13 +523,16 @@ pub fn Doc.meta(doc: y.Doc, key: str) -> Option<y.Value> {
     note(doc.reporting.meta, key)
 }
 
-/// Puts a note on the transaction being reported, for the observer calls that follow.
-pub fn Doc.set_meta(mut doc: y.Doc, key: str, move value: y.Value) {
+/// Puts a note on the transaction being reported, for the observer calls that follow. Fails if the
+/// value nests too deep.
+pub fn Doc.set_meta(mut doc: y.Doc, key: str, move value: y.Value) fails { y.ValueError } {
+    check_depth(value, MAX_DEPTH)?
     set_note(mut doc.reporting.meta, key, move value)
 }
 
-/// Puts a note on the open transaction, for its observer.
-pub fn Txn.set_meta(mut tx: y.Txn, key: str, move value: y.Value) {
+/// Puts a note on the open transaction, for its observer. Fails if the value nests too deep.
+pub fn Txn.set_meta(mut tx: y.Txn, key: str, move value: y.Value) fails { y.ValueError } {
+    check_depth(value, MAX_DEPTH)?
     set_note(mut tx.doc.current.meta, key, move value)
 }
 

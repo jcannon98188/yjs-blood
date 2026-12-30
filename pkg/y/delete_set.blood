@@ -4,7 +4,7 @@
 namespace y
 
 @derive(Copy)
-struct Range {
+priv struct Range {
     client: u64
     clock: u64
     len: u64

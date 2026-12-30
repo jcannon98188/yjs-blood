@@ -24,7 +24,7 @@ const REACT_ELEMENT: u8 = 4
 const REACT_UNDO: u8 = 5
 const REACT_REDO: u8 = 6
 
-enum Action {
+priv enum Action {
     Transact(Vec<Operation>)
     Array(str)
     Fragment(str)
@@ -36,7 +36,7 @@ enum Action {
     Done
 }
 
-struct Reaction {
+priv struct Reaction {
     on: u8
     /// The document whose observer it is.
     doc: u64

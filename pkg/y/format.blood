@@ -5,46 +5,46 @@ namespace y
 
 /// The value of a format, and which stored value it is: Yjs compares objects by identity, so one
 /// read from the document keeps its `object` when it is written again. A caller's value has 0.
-struct Attr {
+priv struct FormatValue {
     value: y.Value
     object: u64
 }
 
-/// One attribute of a JavaScript `Map`.
-struct Slot {
+/// One format in a JavaScript `Map`.
+priv struct Slot {
     key: str
-    attr: Attr
+    format: FormatValue
 }
 
-/// Attributes in the order a JavaScript `Map` keeps them: a key set again keeps its place, and a
+/// Formats in the order a JavaScript `Map` keeps them: a key set again keeps its place, and a
 /// deleted one goes to the end when it comes back.
-struct Attrs {
+struct Formats {
     at: std.BTreeMap<str, u64>
     slots: Vec<Option<Slot>>
     live: u64
 }
 
-priv fn new_attrs() -> Attrs {
-    Attrs { at: std.BTreeMap.new(), slots: [], live: 0 }
+priv fn new_formats() -> Formats {
+    Formats { at: std.BTreeMap.new(), slots: [], live: 0 }
 }
 
-fn Attrs.get(a: Attrs, key: str) -> Option<Attr> {
+fn Formats.get(a: Formats, key: str) -> Option<FormatValue> {
     let .Some(i) = a.at.get_cloned(key) else { return .None }
     let .Some(slot) = a.slots[i] else { return .None }
-    .Some(Attr { value: slot.attr.value.clone(), object: slot.attr.object })
+    .Some(FormatValue { value: slot.format.value.clone(), object: slot.format.object })
 }
 
-fn Attrs.set(mut a: Attrs, key: str, move attr: Attr) {
+fn Formats.set(mut a: Formats, key: str, move format: FormatValue) {
     if a.at.get_cloned(key) is .Some(i) {
-        a.slots[i] = .Some(Slot { key: key.clone(), attr })
+        a.slots[i] = .Some(Slot { key: key.clone(), format })
         return
     }
     a.at.insert(key.clone(), a.slots.len())
-    a.slots.push(.Some(Slot { key: key.clone(), attr }))
+    a.slots.push(.Some(Slot { key: key.clone(), format }))
     a.live += 1
 }
 
-fn Attrs.delete(mut a: Attrs, key: str) {
+fn Formats.delete(mut a: Formats, key: str) {
     let .Some(i) = a.at.get_cloned(key) else { return }
     a.slots[i] = .None
     let _gone = a.at.remove(key)
@@ -55,31 +55,31 @@ fn Attrs.delete(mut a: Attrs, key: str) {
     }
 }
 
-priv fn compact(mut a: Attrs) {
+priv fn compact(mut a: Formats) {
     let old = std.mem.replace(mut a.slots, [])
     for slot in old {
         if slot is .Some(kept) {
             a.at.insert(kept.key.clone(), a.slots.len())
             a.slots.push(.Some(Slot {
                 key: kept.key.clone(),
-                attr: Attr { value: kept.attr.value.clone(), object: kept.attr.object },
+                format: FormatValue { value: kept.format.value.clone(), object: kept.format.object },
             }))
         }
     }
 }
 
-priv fn copy_attrs(a: Attrs) -> Attrs {
-    let out = new_attrs()
+priv fn copy_formats(a: Formats) -> Formats {
+    let out = new_formats()
     for slot in a.slots {
         if slot is .Some(kept) {
-            out.set(kept.key, Attr { value: kept.attr.value.clone(), object: kept.attr.object })
+            out.set(kept.key, FormatValue { value: kept.format.value.clone(), object: kept.format.object })
         }
     }
     out
 }
 
-/// The attributes in the property order of the object Yjs holds them in.
-priv fn property_keys(a: Attrs) -> Vec<str> {
+/// The keys of the formats in the property order of the object Yjs holds them in.
+priv fn property_keys(a: Formats) -> Vec<str> {
     let names = y.Object.new()
     for slot in a.slots {
         if slot is .Some(kept) {
@@ -89,22 +89,22 @@ priv fn property_keys(a: Attrs) -> Vec<str> {
     names.keys()
 }
 
-priv fn attrs_object(a: Attrs) -> y.Object {
+priv fn formats_object(a: Formats) -> y.Object {
     let out = y.Object.new()
     for slot in a.slots {
         if slot is .Some(kept) {
-            out.set(kept.key, kept.attr.value.clone())
+            out.set(kept.key, kept.format.value.clone())
         }
     }
     out
 }
 
-/// A caller's attributes, which are never changed.
-priv fn caller_attrs(attributes: y.Object) -> Attrs {
-    let out = new_attrs()
-    for key in attributes.keys() {
-        let .Some(value) = attributes.get(key) else { assert false }
-        out.set(key, Attr { value, object: 0 })
+/// A caller's formats, which are never changed.
+priv fn caller_formats(formats: y.Object) -> Formats {
+    let out = new_formats()
+    for key in formats.keys() {
+        let .Some(value) = formats.get(key) else { assert false }
+        out.set(key, FormatValue { value, object: 0 })
     }
     out
 }
@@ -136,19 +136,19 @@ priv fn check_formatted(value: y.Value) fails { y.ValueError } {
     }
 }
 
-priv fn check_attributes(attributes: y.Object) fails { y.ValueError } {
-    for key in attributes.keys() {
-        let .Some(value) = attributes.get(key) else { assert false }
+priv fn check_formats(formats: y.Object) fails { y.ValueError } {
+    for key in formats.keys() {
+        let .Some(value) = formats.get(key) else { assert false }
         check_formatted(value)?
     }
 }
 
-/// The attribute, or null where there is none: Yjs's `?? null`.
-priv fn or_null(found: Option<Attr>) -> Attr {
-    if found is .Some(attr) && !(attr.value is .Undefined) {
-        return Attr { value: attr.value.clone(), object: attr.object }
+/// The format, or null where there is none: Yjs's `?? null`.
+priv fn or_null(found: Option<FormatValue>) -> FormatValue {
+    if found is .Some(format) && !(format.value is .Undefined) {
+        return FormatValue { value: format.value.clone(), object: format.object }
     }
-    Attr { value: .Null, object: 0 }
+    FormatValue { value: .Null, object: 0 }
 }
 
 /// `===` of two values that are not objects. Objects are never equal here.
@@ -181,7 +181,7 @@ priv fn is_object(value: y.Value) -> bool {
 }
 
 /// Yjs's `===`.
-priv fn strict_equal(a: Attr, b: Attr) -> bool {
+priv fn strict_equal(a: FormatValue, b: FormatValue) -> bool {
     if is_object(a.value) {
         return is_object(b.value) && a.object != 0 && a.object == b.object
     }
@@ -189,7 +189,7 @@ priv fn strict_equal(a: Attr, b: Attr) -> bool {
 }
 
 /// Yjs's `equalAttrs`: `===`, or two objects with the same properties, one level deep.
-priv fn equal_attrs(a: Attr, b: Attr) -> bool {
+priv fn equal_formats(a: FormatValue, b: FormatValue) -> bool {
     strict_equal(a, b) || (is_object(a.value) && is_object(b.value) && equal_flat(a.value, b.value))
 }
 
@@ -258,24 +258,24 @@ priv fn has_equal(b: y.Value, key: str, value: y.Value) -> bool {
 
 /// A place between two items of a text, and the formats that hold there. Yjs's
 /// `ItemTextListPosition`.
-struct Pos {
+priv struct Pos {
     left: Option<std.SlotMap.Key<Item>>
     right: Option<std.SlotMap.Key<Item>>
     /// The units before it.
     index: u64
-    current: Attrs
+    current: Formats
 }
 
 priv fn start_of(store: Store, parent: u64) -> Pos {
-    Pos { left: .None, right: store.types[parent].start, index: 0, current: new_attrs() }
+    Pos { left: .None, right: store.types[parent].start, index: 0, current: new_formats() }
 }
 
 /// What a format item does to the formats that hold after it.
-priv fn follow_format(mut current: Attrs, key: str, value: y.Value, object: u64) {
+priv fn follow_format(mut current: Formats, key: str, value: y.Value, object: u64) {
     if value is .Null {
         current.delete(key)
     } else {
-        current.set(key, Attr { value: value.clone(), object })
+        current.set(key, FormatValue { value: value.clone(), object })
     }
 }
 
@@ -321,7 +321,7 @@ priv fn text_position(mut doc: y.Doc, parent: u64, index: u64, marked: bool) -> 
     if marked && find_marker(mut doc.store, parent, index) is .Some((at, before)) {
         let it = item(doc.store, at)
         // The formats before the marker are not looked at.
-        let pos = Pos { left: it.left, right: .Some(at), index: before, current: new_attrs() }
+        let pos = Pos { left: it.left, right: .Some(at), index: before, current: new_formats() }
         walk(mut doc, mut pos, index - before)
         return pos
     }
@@ -338,11 +338,11 @@ priv fn text_position(mut doc: y.Doc, parent: u64, index: u64, marked: bool) -> 
     if offset + 1 < item(doc.store, found).len {
         split(mut doc, found, offset + 1)
     }
-    Pos { left: .Some(found), right: item(doc.store, found).right, index, current: new_attrs() }
+    Pos { left: .Some(found), right: item(doc.store, found).right, index, current: new_formats() }
 }
 
 /// What one call puts into a text.
-enum Insertion {
+priv enum Insertion {
     String(Vec<u16>)
     Embed(y.Value)
     /// An empty shared type.
@@ -355,7 +355,7 @@ priv fn put(mut doc: y.Doc, parent: u64, mut pos: Pos, move content: Content) {
     forward(doc.store, mut pos)
 }
 
-/// Whether Yjs, which holds attributes in a plain object, finds something under this key in one that
+/// Whether Yjs, which holds formats in a plain object, finds something under this key in one that
 /// lacks it. What it finds equals no format value. `__proto__` is not here: what it finds there is
 /// an object, and no script can name it.
 priv fn inherited_key(key: str) -> bool {
@@ -366,7 +366,7 @@ priv fn inherited_key(key: str) -> bool {
 }
 
 /// Steps over what is deleted and the formats that change nothing for `wanted`.
-priv fn minimize_changes(store: Store, mut pos: Pos, wanted: Attrs) {
+priv fn minimize_changes(store: Store, mut pos: Pos, wanted: Formats) {
     while pos.right is .Some(key) {
         let it = item(store, key)
         if !it.deleted {
@@ -374,7 +374,7 @@ priv fn minimize_changes(store: Store, mut pos: Pos, wanted: Attrs) {
             let format = boxed.view()
             let name = format.key
             if (wanted.get(name).is_none() && inherited_key(name))
-                || !equal_attrs(or_null(wanted.get(name)), Attr { value: format.value.clone(), object: format.object }) {
+                || !equal_formats(or_null(wanted.get(name)), FormatValue { value: format.value.clone(), object: format.object }) {
                 break
             }
         }
@@ -383,12 +383,12 @@ priv fn minimize_changes(store: Store, mut pos: Pos, wanted: Attrs) {
 }
 
 /// Writes the formats that make `wanted` hold, and answers what each held before.
-priv fn open_formats(mut doc: y.Doc, parent: u64, mut pos: Pos, wanted: Attrs) -> Attrs {
-    let negated = new_attrs()
+priv fn open_formats(mut doc: y.Doc, parent: u64, mut pos: Pos, wanted: Formats) -> Formats {
+    let negated = new_formats()
     for key in property_keys(wanted) {
         let .Some(next) = wanted.get(key) else { assert false }
         let held = or_null(pos.current.get(key))
-        if !equal_attrs(held, next) {
+        if !equal_formats(held, next) {
             negated.set(key, move held)
             let format = FormatContent { key: key.clone(), value: next.value.clone(), object: next.object }
             put(mut doc, parent, mut pos, .Format(std.Box.new(move format)))
@@ -399,7 +399,7 @@ priv fn open_formats(mut doc: y.Doc, parent: u64, mut pos: Pos, wanted: Attrs) -
 
 /// Puts back what held before, unless the formats that follow already do. Yjs's
 /// `insertNegatedAttributes`.
-priv fn close_formats(mut doc: y.Doc, parent: u64, mut pos: Pos, mut negated: Attrs) {
+priv fn close_formats(mut doc: y.Doc, parent: u64, mut pos: Pos, mut negated: Formats) {
     while pos.right is .Some(key) {
         let it = item(doc.store, key)
         if !it.deleted {
@@ -408,7 +408,7 @@ priv fn close_formats(mut doc: y.Doc, parent: u64, mut pos: Pos, mut negated: At
             let name = format.key
             match negated.get(name) {
                 .Some(held) => {
-                    if !equal_attrs(held, Attr { value: format.value.clone(), object: format.object }) {
+                    if !equal_formats(held, FormatValue { value: format.value.clone(), object: format.object }) {
                         break
                     }
                 }
@@ -426,8 +426,8 @@ priv fn close_formats(mut doc: y.Doc, parent: u64, mut pos: Pos, mut negated: At
         if slot is .Some(kept) {
             let format = FormatContent {
                 key: kept.key.clone(),
-                value: kept.attr.value.clone(),
-                object: kept.attr.object,
+                value: kept.format.value.clone(),
+                object: kept.format.object,
             }
             put(mut doc, parent, mut pos, .Format(std.Box.new(move format)))
         }
@@ -436,34 +436,34 @@ priv fn close_formats(mut doc: y.Doc, parent: u64, mut pos: Pos, mut negated: At
 
 /// Writes `what` so that exactly `wanted` holds for it, and answers the index of the type made, if
 /// it is one. Yjs's `insertText`.
-priv fn insert_formatted(mut doc: y.Doc, parent: u64, mut pos: Pos, move what: Insertion, move wanted: Attrs) -> u64 {
-    let negated = new_attrs()
+priv fn insert_formatted(mut doc: y.Doc, parent: u64, mut pos: Pos, move what: Insertion, move wanted: Formats) -> u64 {
+    let negated = new_formats()
     let held = open_insert(mut doc, parent, mut pos, move what, move wanted, mut negated)
     close_formats(mut doc, parent, mut pos, mut negated)
     held
 }
 
 /// Writes the formats that make exactly `wanted` hold at `pos`, and answers what closes them.
-priv fn open_wanted(mut doc: y.Doc, parent: u64, mut pos: Pos, move wanted: Attrs) -> Attrs {
-    let attrs = wanted
+priv fn open_wanted(mut doc: y.Doc, parent: u64, mut pos: Pos, move wanted: Formats) -> Formats {
+    let formats = wanted
     for slot in pos.current.slots {
         if slot is .Some(kept) {
-            match attrs.get(kept.key) {
+            match formats.get(kept.key) {
                 .Some(given) => {
                     if given.value is .Undefined {
-                        attrs.set(kept.key, Attr { value: .Null, object: 0 })
+                        formats.set(kept.key, FormatValue { value: .Null, object: 0 })
                     }
                 }
                 .None => {
                     if !inherited_key(kept.key) {
-                        attrs.set(kept.key, Attr { value: .Null, object: 0 })
+                        formats.set(kept.key, FormatValue { value: .Null, object: 0 })
                     }
                 }
             }
         }
     }
-    minimize_changes(doc.store, mut pos, attrs)
-    open_formats(mut doc, parent, mut pos, attrs)
+    minimize_changes(doc.store, mut pos, formats)
+    open_formats(mut doc, parent, mut pos, formats)
 }
 
 /// `insert_formatted` without what closes the formats, which are left in `negated`.
@@ -472,8 +472,8 @@ priv fn open_insert(
     parent: u64,
     mut pos: Pos,
     move what: Insertion,
-    move wanted: Attrs,
-    mut negated: Attrs,
+    move wanted: Formats,
+    mut negated: Formats,
 ) -> u64 {
     negated = open_wanted(mut doc, parent, mut pos, move wanted)
     let held: u64 = 0
@@ -493,7 +493,7 @@ priv fn open_insert(
 
 /// Gives the `length` units from the position the formats in `wanted`, writing newlines for those
 /// past the end. Yjs's `formatText`.
-priv fn format_range(mut doc: y.Doc, parent: u64, mut pos: Pos, length: u64, wanted: Attrs) {
+priv fn format_range(mut doc: y.Doc, parent: u64, mut pos: Pos, length: u64, wanted: Formats) {
     minimize_changes(doc.store, mut pos, wanted)
     let negated = open_formats(mut doc, parent, mut pos, wanted)
     let left_over: u64 = length
@@ -508,10 +508,10 @@ priv fn format_range(mut doc: y.Doc, parent: u64, mut pos: Pos, length: u64, wan
                 .Format(boxed) => {
                     let format = boxed.view()
                     let name = format.key.clone()
-                    let held = Attr { value: format.value.clone(), object: format.object }
+                    let held = FormatValue { value: format.value.clone(), object: format.object }
                     match wanted.get(name) {
                         .Some(next) => {
-                            if equal_attrs(next, held) {
+                            if equal_formats(next, held) {
                                 negated.delete(name)
                             } else {
                                 if left_over == 0 {
@@ -560,7 +560,7 @@ priv fn format_range(mut doc: y.Doc, parent: u64, mut pos: Pos, length: u64, wan
 /// Deletes the characters, embeds and types in the `length` units from the position, then the
 /// formats the gap leaves without an effect. Yjs's `deleteText`.
 priv fn delete_range_at(mut doc: y.Doc, parent: u64, mut pos: Pos, length: u64) {
-    let held = copy_attrs(pos.current)
+    let held = copy_formats(pos.current)
     let start = pos.right
     let left_over: u64 = length
     while left_over > 0 && pos.right is .Some(key) {
@@ -587,8 +587,8 @@ priv fn clean_gap(
     mut doc: y.Doc,
     start: std.SlotMap.Key<Item>,
     until: Option<std.SlotMap.Key<Item>>,
-    held_before: Attrs,
-    mut current: Attrs,
+    held_before: Formats,
+    mut current: Formats,
 ) -> u64 {
     let removed: u64 = 0
     let end: Option<std.SlotMap.Key<Item>> = .Some(start)
@@ -605,7 +605,7 @@ priv fn clean_gap(
     let reached = false
     let next: Option<std.SlotMap.Key<Item>> = .Some(start)
     while next != end && next is .Some(key) {
-        if until == Option.Some(key) {
+        if until == .Some(key) {
             reached = true
         }
         let it = item(doc.store, key)
@@ -616,9 +616,9 @@ priv fn clean_gap(
         let .Format(boxed) = it.content else { continue }
         let format = boxed.view()
         let name = format.key.clone()
-        let held = Attr { value: format.value.clone(), object: format.object }
+        let held = FormatValue { value: format.value.clone(), object: format.object }
         let before = or_null(held_before.get(name))
-        if last.get_cloned(name) != Option.Some(key) || strict_equal(before, held) {
+        if last.get_cloned(name) != .Some(key) || strict_equal(before, held) {
             if !reached && strict_equal(or_null(current.get(name)), held) && !strict_equal(before, held) {
                 if before.value is .Null {
                     current.delete(name)

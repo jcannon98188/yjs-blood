@@ -70,6 +70,25 @@ function updatesOf(clientID: number, transactions: Operation[][]): Uint8Array[] 
   return results.flatMap((result) => (result.kind === 'value' ? (result.value as Uint8Array[]) : []))
 }
 
+const fragment = 'f'
+const xmlFragment = { kind: 'fragment', root: fragment } as const
+
+/** `operation` on the node at `path` below the root fragment. */
+const at = (path: number[], inner: Operation): Operation => ({ op: 'within', at: { ...xmlFragment, path }, inner })
+
+/** A paragraph at the end of the fragment: an element with an attribute and a text child that says something. */
+const paragraph = (i: number, below: (n: number) => number): Operation[] => [
+  { op: 'xmlPush', fragment, node: 'element', name: 'p' },
+  at([i], { op: 'set', map: '', key: 'id', value: `p${i}` }),
+  at([i], { op: 'xmlPush', fragment: '', node: 'xmltext' }),
+  at([i, 0], { op: 'textInsert', text: '', index: 0, string: word(below) }),
+]
+
+/** A text of `length` letters, written at once. */
+const written = (length: number): Operation[] => [textInsert(0, Array.from({ length }, (_, i) => letter(i)).join(''))]
+
+const styles = ['bold', 'italic', 'underline']
+
 /** Workloads on one document written here, each transaction an operation list. */
 const LOCAL: { name: string; what: string; n: number; transactions: (n: number) => Operation[][] }[] = [
   {
@@ -202,6 +221,60 @@ const LOCAL: { name: string; what: string; n: number; transactions: (n: number) 
     n: 10_000,
     transactions: (n) => each(n, (i) => ({ op: 'set', map, key: 'key', value: i })),
   },
+  {
+    name: 'XML append paragraphs',
+    what: 'push N elements, each with an attribute and a text child, one a transaction',
+    n: 2_000,
+    transactions: (n) => {
+      const below = random(7)
+      return Array.from({ length: n }, (_, i) => paragraph(i, below))
+    },
+  },
+  {
+    name: 'XML random insert and delete',
+    what: 'insert an element at a random position or delete one, N times, one a transaction',
+    n: 2_000,
+    transactions: (n) => {
+      const below = random(8)
+      let length = 0
+      return each(n, () => {
+        if (length > 0 && below(3) === 0) return { op: 'xmlDelete', fragment, index: below(length--), length: 1 }
+        return { op: 'xmlInsert', fragment, index: below(++length), node: 'element', name: 'p' }
+      })
+    },
+  },
+  {
+    name: 'formatting random ranges',
+    what: 'write N characters, then set or clear a format on a random range N times, one a transaction',
+    n: 2_000,
+    transactions: (n) => {
+      const below = random(9)
+      return [written(n)].concat(
+        each(n, () => {
+          const index = below(n)
+          const length = Math.min(n - index, 1 + below(20))
+          const attributes = { [styles[below(styles.length)]]: below(3) === 0 ? null : true }
+          return { op: 'textFormat', text: root, index, length, attributes }
+        }),
+      )
+    },
+  },
+  {
+    name: 'formatting insert formatted words',
+    what: 'insert N words with a format at random positions, one a transaction',
+    n: 2_000,
+    transactions: (n) => {
+      const below = random(10)
+      let length = 0
+      return each(n, () => {
+        const string = word(below)
+        const index = below(length + 1)
+        length += string.length
+        const attributes = { [styles[below(styles.length)]]: true }
+        return { op: 'textInsertWith', text: root, index, string, attributes }
+      })
+    },
+  },
 ]
 
 /** The same transactions made by a peer, and only their updates here. */
@@ -319,6 +392,10 @@ export const WORKLOADS: Workload[] = [
   received('B1.11 array random insert'),
   received('array random delete'),
   received('map set one key'),
+  received('XML append paragraphs'),
+  received('XML random insert and delete'),
+  received('formatting random ranges'),
+  received('formatting insert formatted words'),
   concurrent(
     'B2.1 concurrent insert many',
     'two clients each insert N numbers at the start in one call, then exchange',

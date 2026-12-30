@@ -22,8 +22,10 @@ blood toolchain install 0.0.26
 | `(cd oracle && npm test && npm run typecheck)` | Tests of the driver and the harness protocol |
 | `blood test --skip-tag slow && blood check && blood lint` | The Blood packages, with the model check at its minimum bounds |
 | `blood test` | Before a release: adds the model check's larger bounds (about 6 minutes) |
-| `node oracle/src/bench.ts --out oracle/results/<name>.md` | At each milestone and release, by hand: times and peak memory on Yjs and on the port, native and freestanding wasm, and fails where the port grows from N to 4N more than twice as much as Yjs. Takes a quarter of an hour. `--only <text>` picks workloads |
+| `node oracle/src/bench.ts --out oracle/results/<name>.md` | At each milestone and release, by hand: times and peak memory on Yjs and on the port, native and freestanding wasm, and fails where the port grows from N to 4N more than twice as much as Yjs. Takes a quarter of an hour. `--only <text>` picks workloads, and `--x100` adds B4x100 (the load, encode and memory of the B4 trace written 100 times), which takes much longer |
 | `blood bench -k avl pkg/y/tree_tests.blood` | Microbenchmarks of the position tree |
+
+GitHub Actions (`.github/workflows/ci.yml`) runs `blood check`, `blood lint`, `blood test`, the quick run over all three targets and the oracle's typecheck and tests on every pull request and push to `main`.
 
 ## When a generated script differs
 

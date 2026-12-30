@@ -5,7 +5,7 @@ namespace y
 
 /// An item's place in the position tree of its sequence.
 @derive(Copy)
-struct Node {
+priv struct Node {
     parent: Option<std.SlotMap.Key<Item>>
     left: Option<std.SlotMap.Key<Item>>
     right: Option<std.SlotMap.Key<Item>>

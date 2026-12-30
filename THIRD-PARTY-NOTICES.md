@@ -1,6 +1,8 @@
 # Third-party notices
 
 Parts of the packages under `pkg/` are ported from these projects. The files say which.
+`oracle/fixtures/yjs-compatibility-v1.json` holds the documents and expected values of Yjs's
+`tests/compatibility.tests.js` at v13.6.33, under the Yjs licence below.
 
 ## Yjs 13.6.33
 

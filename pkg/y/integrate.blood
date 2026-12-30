@@ -3,7 +3,7 @@
 namespace y
 
 /// A struct as its writer made it, with the neighbours it goes between here.
-struct NewItem {
+priv struct NewItem {
     id: Id
     len: u64
     origin: Option<Id>
@@ -41,7 +41,7 @@ priv fn integrate(mut store: Store, mut deleted: Vec<Range>, move new: NewItem) 
     let content = std.mem.replace(mut new.content, .Deleted)
     if content is .Format(_) {
         store.types[parent].has_formats = true
-        store.types[parent].has_formatting = true
+        store.types[parent].needs_format_cleanup = true
         store.types[parent].markers = .None
     }
     let content: Content = match move content {

@@ -204,9 +204,9 @@ priv fn renew_objects(mut store: Store, mut shots: Vec<TypeShot>) {
     let renewed: std.BTreeMap<u64, u64> = std.BTreeMap.new()
     for i in 0..shots.len() {
         for j in 0..shots[i].parts.len() {
-            for k in 0..shots[i].parts[j].attributes.slots.len() {
-                let .Some(slot) = shots[i].parts[j].attributes.slots[k] else { continue }
-                let old = slot.attr.object
+            for k in 0..shots[i].parts[j].formats.slots.len() {
+                let .Some(slot) = shots[i].parts[j].formats.slots[k] else { continue }
+                let old = slot.format.object
                 if old == 0 {
                     continue
                 }
@@ -219,8 +219,8 @@ priv fn renew_objects(mut store: Store, mut shots: Vec<TypeShot>) {
                     next
                 }
                 let key = slot.key.clone()
-                let value = slot.attr.value.clone()
-                shots[i].parts[j].attributes.slots[k] = .Some(Slot { key, attr: Attr { value, object } })
+                let value = slot.format.value.clone()
+                shots[i].parts[j].formats.slots[k] = .Some(Slot { key, format: FormatValue { value, object } })
             }
         }
     }
@@ -259,7 +259,7 @@ priv fn write_entry_copy(mut doc: y.Doc, parent: u64, key: str, shots: Vec<TypeS
 
 /// A new type that is being given the contents of one that was read.
 @derive(Copy)
-struct Filling {
+priv struct Filling {
     /// The new type.
     index: u64
     /// What it is given, by its place in the reads.
@@ -268,9 +268,9 @@ struct Filling {
     next: u64
 }
 
-struct Suspended {
+priv struct Suspended {
     pos: Pos
-    negated: Attrs
+    negated: Formats
 }
 
 /// Writes the reads into the new, empty type `held`, each type in full as soon as the item that
@@ -307,7 +307,7 @@ priv fn fill(mut doc: y.Doc, held: u64, shots: Vec<TypeShot>) fails { y.ValueErr
                     } else if kind.is_text() {
                         let .Str(s) = value else { assert false }
                         let _held = insert_formatted(
-                            mut doc, at.index, mut pos, .String(utf16_of(s)), copy_attrs(part.attributes))
+                            mut doc, at.index, mut pos, .String(utf16_of(s)), copy_formats(part.formats))
                     } else {
                         run.push(value.clone())
                     }
@@ -331,12 +331,12 @@ priv fn fill(mut doc: y.Doc, held: u64, shots: Vec<TypeShot>) fails { y.ValueErr
                     // `applyDelta` skips an empty string and an embed of undefined, and throws at a
                     // null one with its formats written, which ends the text there.
                     if value == y.Value.Null && kind.is_text() {
-                        let _negated = open_wanted(mut doc, at.index, mut pos, copy_attrs(part.attributes))
+                        let _negated = open_wanted(mut doc, at.index, mut pos, copy_formats(part.formats))
                         continue(first_attribute(shots[at.shot], next + 1))
                     }
                     if value != y.Value.Str("") && value != y.Value.Undefined {
                         let _held = insert_formatted(
-                            mut doc, at.index, mut pos, embedded(value), copy_attrs(part.attributes))
+                            mut doc, at.index, mut pos, embedded(value), copy_formats(part.formats))
                     }
                     continue(next + 1)
                 }
@@ -346,9 +346,9 @@ priv fn fill(mut doc: y.Doc, held: u64, shots: Vec<TypeShot>) fails { y.ValueErr
                         append_values(mut doc, at.index, std.mem.replace(mut run, []))?
                         child = set_type(mut doc, at.index, name, shots[inner].kind)
                     } else if kind.is_text() {
-                        let negated = new_attrs()
+                        let negated = new_formats()
                         child = open_insert(
-                            mut doc, at.index, mut pos, .Type(shots[inner].kind), copy_attrs(part.attributes), mut negated)
+                            mut doc, at.index, mut pos, .Type(shots[inner].kind), copy_formats(part.formats), mut negated)
                         suspended.push(Suspended { pos: move pos, negated: move negated })
                     } else {
                         append_values(mut doc, at.index, std.mem.replace(mut run, []))?

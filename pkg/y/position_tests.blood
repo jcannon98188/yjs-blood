@@ -59,17 +59,17 @@ test "a relative position is read from its binary form" {
     let cases: Vec<(u64, i64)> = [(1, 0), (3, 0), (0, -1), (1, -100)]
     for (index, assoc) in cases {
         let position = t.relative_position(doc, index, assoc)?
-        let read = y.RelativePosition.decode(position.encode().view_of())?
+        let read = y.RelativePosition.decode(position.encode().view_of(), y.Limits {})?
         assert read.encode() == position.encode()
     }
     // A position tied to a unit does not say what type it is in.
-    assert y.RelativePosition.decode([0, 7, 1, 0])? != t.relative_position(doc, 1, 0)?
-    assert y.RelativePosition.decode([1, 1, 116, 0])? == t.relative_position(doc, 3, 0)?
+    assert y.RelativePosition.decode([0, 7, 1, 0], y.Limits {})? != t.relative_position(doc, 1, 0)?
+    assert y.RelativePosition.decode([1, 1, 116, 0], y.Limits {})? == t.relative_position(doc, 3, 0)?
     // assoc may be left out, bytes past it are ignored, and -0 is kept.
-    assert y.RelativePosition.decode([0, 7, 1])?.encode() == [0, 7, 1, 0]
-    assert y.RelativePosition.decode([0, 7, 1, 65, 9, 9])?.encode() == [0, 7, 1, 65]
-    assert y.RelativePosition.decode([0, 7, 1, 64])?.encode() == [0, 7, 1, 64]
-    assert y.RelativePosition.decode([0, 7, 1, 64])? == y.RelativePosition.decode([0, 7, 1, 0])?
+    assert y.RelativePosition.decode([0, 7, 1], y.Limits {})?.encode() == [0, 7, 1, 0]
+    assert y.RelativePosition.decode([0, 7, 1, 65, 9, 9], y.Limits {})?.encode() == [0, 7, 1, 65]
+    assert y.RelativePosition.decode([0, 7, 1, 64], y.Limits {})?.encode() == [0, 7, 1, 64]
+    assert y.RelativePosition.decode([0, 7, 1, 64], y.Limits {})? == y.RelativePosition.decode([0, 7, 1, 0], y.Limits {})?
 }
 
 // Yjs reads an unknown tag as a position that names nothing, which it then cannot write or resolve.
@@ -88,7 +88,7 @@ test "an unknown tag and bytes that end early are errors" {
         [0, 255, 255, 255, 255, 255, 255, 255, 255, 1, 0, 0],
     ]
     for bytes in cases {
-        assert (try y.RelativePosition.decode(bytes.view_of())).is_err()
+        assert (try y.RelativePosition.decode(bytes.view_of(), y.Limits {})).is_err()
     }
 }
 
@@ -104,7 +104,7 @@ test "a number above 2^53 - 1 is refused in both forms" {
         [1, 1, 116, 128, 203, 211, 171, 132, 229, 138, 253, 25],
     ]
     for bytes in cases {
-        assert (try y.RelativePosition.decode(bytes.view_of())).is_err()
+        assert (try y.RelativePosition.decode(bytes.view_of(), y.Limits {})).is_err()
     }
     let texts = [
         "{\"item\":{\"client\":9007199254740992,\"clock\":0}}",
@@ -249,7 +249,7 @@ test "a position in unknown or collected data does not resolve" {
         [2, 7, 0, 0],
     ]
     for bytes in cases {
-        let p = y.RelativePosition.decode(bytes)?
+        let p = y.RelativePosition.decode(bytes, y.Limits {})?
         assert doc.absolute_position(p).is_none()
     }
 }
@@ -293,7 +293,7 @@ test "no damaged position traps" {
         for byte in 0..256 {
             let bytes = good.clone()
             bytes[at] = byte.to_u8()
-            if (try y.RelativePosition.decode(bytes)) is .Ok(p) {
+            if (try y.RelativePosition.decode(bytes, y.Limits {})) is .Ok(p) {
                 if doc.absolute_position(p).is_some() {
                     resolved += 1
                 }

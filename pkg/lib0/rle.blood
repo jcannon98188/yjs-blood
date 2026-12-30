@@ -195,7 +195,7 @@ priv fn utf8_of(units: [u16]) -> Vec<u8> {
 }
 
 /// Bytes being read, and how far.
-struct Column {
+priv struct Column {
     bytes: Vec<u8>
     pos: u64
 }

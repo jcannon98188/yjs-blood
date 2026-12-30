@@ -3,6 +3,7 @@
 //
 //   node child.ts yjs-time <script file>
 //   node --expose-gc child.ts yjs-memory <script file>
+//   node child.ts yjs-load <script file>
 //   node child.ts wasm <module.wasm> <request file>
 // First, as the oracle sets its clock before lib0 loads.
 import '../clock.ts'
@@ -54,6 +55,16 @@ function yjsTime({ steps, update }: { steps: Script; update: Uint8Array }) {
     for (let i = 0; i < ENCODES; i++) Y.encodeStateAsUpdate(doc)
   })
   return { apply, load, encode: encode / ENCODES }
+}
+
+/** One load and one encoding, for a document too large to hold several of. */
+function yjsLoad({ update }: { update: Uint8Array }) {
+  const doc = new Y.Doc()
+  // As in `yjsTime`.
+  doc.on('update', () => {})
+  const load = timed(() => Y.applyUpdate(doc, update))
+  const encode = timed(() => Y.encodeStateAsUpdate(doc))
+  return { load, encode }
 }
 
 /** A line of `/proc/self/status`, in bytes. */
@@ -113,5 +124,7 @@ const answer =
     ? yjsTime(given(args[0]))
     : mode === 'yjs-memory'
       ? yjsMemory(given(args[0]))
-      : wasm(args[0], args[1])
+      : mode === 'yjs-load'
+        ? yjsLoad(given(args[0]))
+        : wasm(args[0], args[1])
 console.log(JSON.stringify(answer))

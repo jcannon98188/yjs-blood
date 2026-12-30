@@ -41,13 +41,13 @@ pub enum Event {
 }
 
 /// The types a transaction wrote to, in the order it first did, as Yjs's `transaction.changed`.
-struct Changes {
+priv struct Changes {
     types: Vec<Changed>
     /// Where each type is in `types`. Peers choose how many there are.
     at: std.BTreeMap<u64, u64>
 }
 
-struct Changed {
+priv struct Changed {
     index: u64
     /// Whether its sequence changed.
     seq: bool
@@ -142,7 +142,7 @@ priv fn removed(done: Pending, id: Id) -> bool {
 pub enum Element {
     Value(y.Value)
     Shared(y.Shared)
-    Subdoc(y.Subdoc)
+    Subdoc(y.SubdocEntry)
 }
 
 @derive(Copy, Eq)
@@ -224,7 +224,7 @@ priv fn last_element(store: Store, key: std.SlotMap.Key<Item>) -> y.Element {
 priv fn element_at(store: Store, it: Item, offset: u64) -> y.Element {
     match it.content {
         .Type(index) => .Shared(shared_at(store, index)),
-        .Doc(index) => .Subdoc(y.Subdoc { index }),
+        .Doc(index) => .Subdoc(y.SubdocEntry { index }),
         _ => .Value(value_at(it, offset)),
     }
 }

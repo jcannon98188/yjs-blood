@@ -22,17 +22,17 @@ pub enum Inserted {
 const MAX_PADDING: u64 = 0x100_0000
 
 /// A run of a text that has one set of formats.
-struct Run {
+priv struct Run {
     what: Insertion
     /// The type of a `.Type`, by index.
     held: u64
-    attributes: Attrs
+    formats: Formats
 }
 
 /// The text's runs, as `toDelta` cuts them: at a format and around anything that is not a character.
 priv fn runs(store: Store, parent: u64) -> Vec<Run> {
     let out: Vec<Run> = []
-    let current = new_attrs()
+    let current = new_formats()
     let units: Vec<u16> = []
     let next = store.types[parent].start
     while next is .Some(key) {
@@ -55,14 +55,14 @@ priv fn runs(store: Store, parent: u64) -> Vec<Run> {
             }
             .Embed(value) => {
                 push_string(mut out, mut units, current)
-                out.push(Run { what: .Embed(value.get()), held: 0, attributes: copy_attrs(current) })
+                out.push(Run { what: .Embed(value.get()), held: 0, formats: copy_formats(current) })
             }
             .Type(index) => {
                 push_string(mut out, mut units, current)
                 out.push(Run {
                     what: .Type(store.types[index].kind),
                     held: index,
-                    attributes: copy_attrs(current),
+                    formats: copy_formats(current),
                 })
             }
             .Format(boxed) => {
@@ -78,12 +78,12 @@ priv fn runs(store: Store, parent: u64) -> Vec<Run> {
     out
 }
 
-priv fn push_string(mut out: Vec<Run>, mut units: Vec<u16>, current: Attrs) {
+priv fn push_string(mut out: Vec<Run>, mut units: Vec<u16>, current: Formats) {
     if !units.is_empty() {
         out.push(Run {
             what: .String(std.mem.replace(mut units, [])),
             held: 0,
-            attributes: copy_attrs(current),
+            formats: copy_formats(current),
         })
     }
 }
@@ -102,7 +102,7 @@ priv fn inserts(store: Store, runs: Vec<Run>) -> Vec<y.Delta> {
             .Embed(value) => .Embed(value.clone()),
             .Type(_) => .Shared(shared_at(store, run.held)),
         }
-        out.push(.Insert(content, attrs_object(run.attributes)))
+        out.push(.Insert(content, formats_object(run.formats)))
     }
     out
 }
@@ -136,7 +136,7 @@ priv fn check_delta(store: Store, parent: u64, delta: Vec<y.Delta>) fails { y.Le
     for step in delta {
         match step {
             .Insert(content, attributes) => {
-                check_attributes(attributes)?
+                check_formats(attributes)?
                 let added: u64 = match content {
                     .Str(s) => utf16_of(s).len(),
                     .Embed(value) => {
@@ -149,7 +149,7 @@ priv fn check_delta(store: Store, parent: u64, delta: Vec<y.Delta>) fails { y.Le
                 len += added
             }
             .Retain(n, attributes) => {
-                check_attributes(attributes)?
+                check_formats(attributes)?
                 let room = len - at
                 if n > room {
                     if n - room > MAX_PADDING - padding {
@@ -201,9 +201,9 @@ priv fn apply_steps(mut doc: y.Doc, parent: u64, delta: Vec<y.Delta>, drop_newli
                     // Refused by `check_delta`.
                     .Shared(_) => assert false,
                 }
-                let _held = insert_formatted(mut doc, parent, mut pos, move what, caller_attrs(attributes))
+                let _held = insert_formatted(mut doc, parent, mut pos, move what, caller_formats(attributes))
             }
-            .Retain(n, attributes) => format_range(mut doc, parent, mut pos, n, caller_attrs(attributes)),
+            .Retain(n, attributes) => format_range(mut doc, parent, mut pos, n, caller_formats(attributes)),
             .Delete(n) => delete_range_at(mut doc, parent, mut pos, n),
         }
     }

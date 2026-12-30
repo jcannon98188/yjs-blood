@@ -24,7 +24,7 @@ const RECORD_LONG: u8 = 4
 
 /// One handle and the document it is for.
 @derive(Copy)
-struct UserHandle {
+priv struct UserHandle {
     data: y.UserData
     doc: u64
 }

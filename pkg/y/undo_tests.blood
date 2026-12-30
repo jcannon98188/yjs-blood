@@ -167,6 +167,25 @@ test "a manager records its scope, which add_to_scope extends" {
     assert t.to_str(doc) == "" && a.to_vec(doc) == [.Str("x")]
 }
 
+// A departure: handles name no document (Yjs warns, and the type matches nothing).
+test "add_to_scope with a type from another document stands for the type numbered the same here" {
+    let doc = Doc.new(7, 0)
+    let t = doc.text("t")?
+    let a = doc.array("a")?
+    let other = Doc.new(8, 0)
+    let _ = other.text("first")?
+    let same_number = other.text("second")?
+    let unmatched = other.map("third")?
+    let um = doc.undo_manager(.Types([y.Shared.Text(t)]), .{})
+    um.add_to_scope(mut doc, [y.Shared.Map(unmatched)])
+    change(mut doc, .{}, { mut tx => a.push(mut tx, [.Str("x")])? })?
+    assert !um.can_undo(doc)
+    um.add_to_scope(mut doc, [y.Shared.Text(same_number)])
+    change(mut doc, .{}, { mut tx => a.push(mut tx, [.Str("y")])? })?
+    assert undo_all(um, mut doc) == 1
+    assert a.to_vec(doc) == [.Str("x")]
+}
+
 test "clear empties both stacks and destroy stops the recording" {
     let doc = Doc.new(7, 0)
     let t = doc.text("t")?

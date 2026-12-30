@@ -6,7 +6,7 @@
 // the log keeps both, and a step may apply either.
 namespace y.harness
 
-struct Peers {
+priv struct Peers {
     /// The updates the script's transactions reported, oldest first.
     log: Vec<Vec<u8>>
     /// The v2 form of each, empty where none was asked for.

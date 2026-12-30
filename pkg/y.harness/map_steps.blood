@@ -18,7 +18,7 @@ const CLEAR: u8 = 5
 /// How far transactions may nest: reading one recurses, and a wasm stack is small.
 const MAX_NESTING: u64 = 32
 
-enum Operation {
+priv enum Operation {
     Set { map: str, key: str, value: y.Value }
     Delete { map: str, key: str }
     Nested(Vec<Operation>)
@@ -34,7 +34,7 @@ enum Operation {
 
 /// What a script's `fail` operation raises, and a value the document cannot hold.
 @derive(Copy)
-struct ScriptFailed {}
+priv struct ScriptFailed {}
 
 /// Runs one transaction on document `current` and answers the updates it reported, then null if its
 /// body failed.

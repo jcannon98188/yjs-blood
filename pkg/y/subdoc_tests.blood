@@ -206,7 +206,7 @@ test "a `meta` nested too deeply to be read back is refused" {
         meta = .Array([move meta])
     }
     change(mut doc, .{}, { mut tx =>
-        let made: Option<y.Subdoc> = try m.set_subdoc(mut tx, "k", .{ meta: meta.clone() })
+        let made: Option<y.SubdocEntry> = try m.set_subdoc(mut tx, "k", .{ meta: meta.clone() })
         assert made.is_none()
     })
     assert full(doc)?.view_of() == [0, 0]
@@ -240,7 +240,7 @@ priv fn note_told(mut seen: Vec<str>, doc: y.Doc, event: y.Event) {
     }
 }
 
-priv fn guids(doc: y.Doc, list: Vec<y.Subdoc>) -> str {
+priv fn guids(doc: y.Doc, list: Vec<y.SubdocEntry>) -> str {
     let found: Vec<str> = []
     for entry in list {
         found.push(entry.guid(doc))
@@ -291,7 +291,7 @@ priv fn two_entries(mut doc: y.Doc) -> y.Map fails { y.TypeMismatch, y.ValueErro
     m
 }
 
-priv fn entry_under(doc: y.Doc, m: y.Map, key: str) -> y.Subdoc {
+priv fn entry_under(doc: y.Doc, m: y.Map, key: str) -> y.SubdocEntry {
     let .Some(found) = m.get_subdoc(doc, key) else { assert false }
     found
 }

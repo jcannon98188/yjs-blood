@@ -256,7 +256,7 @@ priv fn integrate_structs(
 }
 
 /// The structs that could not be integrated, each client's in order.
-struct LeftOver {
+priv struct LeftOver {
     clients: std.BTreeMap<u64, Vec<StructRef>>
     missing: std.BTreeMap<u64, u64>
 }
@@ -297,16 +297,25 @@ priv fn leave_out(
 
 /// Another client whose structs `ref` needs and the store lacks.
 priv fn missing_client(store: Store, ref: StructRef) -> Option<u64> {
-    if ref.origin is .Some(id) && id.client != ref.id.client && id.clock >= state(store, id.client) {
-        return .Some(id.client)
+    if ahead(store, ref.origin) is .Some(client) && client != ref.id.client {
+        return .Some(client)
     }
-    if ref.right_origin is .Some(id) && id.client != ref.id.client && id.clock >= state(store, id.client) {
-        return .Some(id.client)
+    if ahead(store, ref.right_origin) is .Some(client) && client != ref.id.client {
+        return .Some(client)
     }
-    if ref.parent_id is .Some(id) && id.client != ref.id.client && id.clock >= state(store, id.client) {
-        return .Some(id.client)
+    if ahead(store, ref.parent_id) is .Some(client) && client != ref.id.client {
+        return .Some(client)
     }
     .None
+}
+
+/// The client of `named`, if the store does not yet hold it.
+priv fn ahead(store: Store, named: Option<Id>) -> Option<u64> {
+    let .Some(id) = named else { return .None }
+    if id.clock < state(store, id.client) {
+        return .None
+    }
+    .Some(id.client)
 }
 
 /// Finds the neighbours of a struct whose dependencies are all here, and integrates what the store
@@ -314,14 +323,11 @@ priv fn missing_client(store: Store, ref: StructRef) -> Option<u64> {
 priv fn integrate_ref(mut doc: y.Doc, move ref: StructRef) fails { lib0.Malformed } {
     let client = ref.id.client
     // A struct cannot be written next to its own client's later ones.
-    if ref.origin is .Some(id) && id.clock >= state(doc.store, id.client) {
-        fail lib0.Malformed {}
-    }
-    if ref.right_origin is .Some(id) && id.clock >= state(doc.store, id.client) {
+    if ahead(doc.store, ref.origin).is_some() || ahead(doc.store, ref.right_origin).is_some() {
         fail lib0.Malformed {}
     }
     // Nor inside them, which also keeps types from holding one another in a ring.
-    if ref.parent_id is .Some(id) && id.clock >= state(doc.store, id.client) {
+    if ahead(doc.store, ref.parent_id).is_some() {
         fail lib0.Malformed {}
     }
     if ref.content is .Gc {

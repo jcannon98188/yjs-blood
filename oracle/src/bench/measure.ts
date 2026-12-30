@@ -38,7 +38,7 @@ export function buildForBench(): Builds {
   return { directory, native, wasm, remove: () => rmSync(directory, { recursive: true, force: true }) }
 }
 
-function run(command: string, args: string[], input?: Buffer): { stderr: string; stdout: string; time: number } {
+export function run(command: string, args: string[], input?: Buffer): { stderr: string; stdout: string; time: number } {
   const start = performance.now()
   const done = spawnSync(command, args, { input, maxBuffer: 1 << 30 })
   const time = performance.now() - start
@@ -49,17 +49,17 @@ function run(command: string, args: string[], input?: Buffer): { stderr: string;
   return { stdout: done.stdout.toString('latin1'), stderr: done.stderr.toString(), time }
 }
 
-const inChild = <T>(flags: string[], ...args: string[]): T =>
+export const inChild = <T>(flags: string[], ...args: string[]): T =>
   JSON.parse(run(process.execPath, [...flags, child, ...args]).stdout) as T
 
 /** The whole process, timed from outside, and its peak resident memory as `time` reports it. */
-function native(binary: string, script: Script) {
+export function native(binary: string, script: Script) {
   const done = run('/usr/bin/time', ['-f', '%M', binary], encodeRequest(script))
   return { time: done.time, memory: Number(done.stderr.trim().split('\n').at(-1)) * 1024, stdout: done.stdout }
 }
 
 /** The export takes a request without the length that frames it on stdin. */
-function wasm(builds: Builds, script: Script) {
+export function wasm(builds: Builds, script: Script) {
   const request = join(builds.directory, 'request')
   writeFileSync(request, encodeRequest(script).subarray(4))
   return inChild<{ time: number; memory: number }>([], 'wasm', builds.wasm, request)
@@ -86,7 +86,7 @@ const LOAD_TIME = 100
 const MOST_LOADS = 50
 
 /** `count` new documents, each loaded from the one update. */
-function loading(update: Uint8Array, count: number): Script {
+export function loading(update: Uint8Array, count: number): Script {
   // Clients of their own: Yjs gives a document that hears from its own client ID another one.
   return Array.from({ length: count }, (_, doc): Step[] => [
     { op: 'newDoc', clientID: 1_000_000 + doc },
@@ -102,7 +102,7 @@ function expected(steps: Script) {
 }
 
 /** A figure from a port that answers wrongly means nothing. */
-function checkAnswers(binary: string, steps: Script) {
+export function checkAnswers(binary: string, steps: Script) {
   const [answers] = decodeResponses(Buffer.from(native(binary, steps).stdout, 'latin1'))
   const report = compare(steps, expected(steps).results, answers)
   if (!report.matches) throw new Error(`the port differs from Yjs: ${report.lines.find((l) => l.startsWith('DIFFER'))?.slice(0, 500)}`)
