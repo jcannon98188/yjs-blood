@@ -19,7 +19,7 @@ priv fn loose_node() -> Node {
 }
 
 priv fn weight(item: Item) -> u64 {
-    if item.deleted || item.content is .Format { key: _, value: _, object: _ } { 0 } else { item.len }
+    if item.deleted || item.content is .Format(_) { 0 } else { item.len }
 }
 
 priv fn node(store: Store, key: std.SlotMap.Key<Item>) -> Node {

@@ -197,11 +197,11 @@ priv fn read_delta_of(mut doc: y.Doc, parent: u64) -> Vec<y.Delta> {
                         match it.content {
                             .Type(index) => insert_one(mut b, .Shared(shared_at(doc.store, index))),
                             .Embed(value) => {
-                                if is_left_out(value) {
+                                if is_left_out(value.view()) {
                                     // Yjs still ends the step under way.
                                     add_step(mut b)
                                 } else {
-                                    insert_one(mut b, .Embed(value.clone()))
+                                    insert_one(mut b, .Embed(value.get()))
                                 }
                             }
                             _ => {}
@@ -215,9 +215,10 @@ priv fn read_delta_of(mut doc: y.Doc, parent: u64) -> Vec<y.Delta> {
                     b.retained += 1
                 }
             }
-            .Format { key: borrowed, value, object } => {
-                let name = borrowed.clone()
-                let held = Attr { value: value.clone(), object }
+            .Format(boxed) => {
+                let format = boxed.view()
+                let name = format.key.clone()
+                let held = Attr { value: format.value.clone(), object: format.object }
                 follow_change(mut doc, mut b, key, name, move held, adds, deletes)
             }
             _ => {}

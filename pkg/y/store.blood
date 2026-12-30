@@ -24,13 +24,20 @@ enum Content {
     Deleted
     /// A shared type, one unit, by its index in the store.
     Type(u64)
-    /// The start or end of a format, one unit that no position counts. `object` tells stored values
-    /// apart where Yjs compares them by identity; 0 until the item is integrated.
-    Format { key: str, value: y.Value, object: u64 }
+    /// The start or end of a format, one unit that no position counts. Boxed, as is an embed: every
+    /// item is as large as the largest content, and a value is far larger than the others.
+    Format(std.Box<FormatContent>)
     /// A value inside a text, one unit.
-    Embed(y.Value)
+    Embed(std.Box<y.Value>)
     /// Not an item but Yjs's `GC` struct: only its ID and length mean anything, and it is in no list.
     Gc
+}
+
+struct FormatContent {
+    key: str
+    value: y.Value
+    /// Tells stored values apart where Yjs compares them by identity; 0 until the item is integrated.
+    object: u64
 }
 
 struct Item {
@@ -50,10 +57,18 @@ struct Item {
     content: Content
     /// Kept from collection, as an undo manager may write it again. Local: no update holds it.
     keep: bool
-    /// The item that undo or redo wrote in its place. Local too.
-    redone: Option<Id>
+    /// The item that undo or redo wrote in its place. Local too. Boxed to keep every other item
+    /// small; `redone_of` reads it.
+    redone: Option<std.Box<Id>>
     /// Its place in the position tree. Items of a map entry are in none.
     node: Node
+}
+
+priv fn redone_of(item: Item) -> Option<Id> {
+    match item.redone {
+        .Some(to) => .Some(to.get()),
+        .None => .None,
+    }
 }
 
 /// What a shared type was first fetched as.
@@ -196,7 +211,7 @@ priv fn has_live_format(store: Store, parent: u64) -> bool {
     let next = store.types[parent].start
     while next is .Some(key) {
         let it = item(store, key)
-        if !it.deleted && it.content is .Format { key: _, value: _, object: _ } {
+        if !it.deleted && it.content is .Format(_) {
             return true
         }
         next = it.right

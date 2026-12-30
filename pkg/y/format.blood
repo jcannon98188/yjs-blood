@@ -285,9 +285,10 @@ priv fn forward(store: Store, mut pos: Pos) {
     let it = item(store, key)
     if !it.deleted {
         match it.content {
-            .Format { key: borrowed, value, object } => {
-                let name = borrowed.clone()
-                follow_format(mut pos.current, name, value, object)
+            .Format(boxed) => {
+                let format = boxed.view()
+                let name = format.key.clone()
+                follow_format(mut pos.current, name, format.value, format.object)
             }
             _ => pos.index += it.len,
         }
@@ -304,7 +305,7 @@ priv fn walk(mut doc: y.Doc, mut pos: Pos, count: u64) {
         }
         let .Some(key) = pos.right else { break }
         let it = item(doc.store, key)
-        let counted = !it.deleted && !(it.content is .Format { key: _, value: _, object: _ })
+        let counted = !it.deleted && !(it.content is .Format(_))
         let size = it.len
         if counted && left < size {
             split(mut doc, key, left)
@@ -369,9 +370,11 @@ priv fn minimize_changes(store: Store, mut pos: Pos, wanted: Attrs) {
     while pos.right is .Some(key) {
         let it = item(store, key)
         if !it.deleted {
-            let .Format { key: name, value, object } = it.content else { break }
+            let .Format(boxed) = it.content else { break }
+            let format = boxed.view()
+            let name = format.key
             if (wanted.get(name).is_none() && inherited_key(name))
-                || !equal_attrs(or_null(wanted.get(name)), Attr { value: value.clone(), object }) {
+                || !equal_attrs(or_null(wanted.get(name)), Attr { value: format.value.clone(), object: format.object }) {
                 break
             }
         }
@@ -387,7 +390,8 @@ priv fn open_formats(mut doc: y.Doc, parent: u64, mut pos: Pos, wanted: Attrs) -
         let held = or_null(pos.current.get(key))
         if !equal_attrs(held, next) {
             negated.set(key, move held)
-            put(mut doc, parent, mut pos, .Format { key: key.clone(), value: next.value.clone(), object: next.object })
+            let format = FormatContent { key: key.clone(), value: next.value.clone(), object: next.object }
+            put(mut doc, parent, mut pos, .Format(std.Box.new(move format)))
         }
     }
     negated
@@ -399,15 +403,17 @@ priv fn close_formats(mut doc: y.Doc, parent: u64, mut pos: Pos, mut negated: At
     while pos.right is .Some(key) {
         let it = item(doc.store, key)
         if !it.deleted {
-            let .Format { key: name, value, object } = it.content else { break }
+            let .Format(boxed) = it.content else { break }
+            let format = boxed.view()
+            let name = format.key
             match negated.get(name) {
                 .Some(held) => {
-                    if !equal_attrs(held, Attr { value: value.clone(), object }) {
+                    if !equal_attrs(held, Attr { value: format.value.clone(), object: format.object }) {
                         break
                     }
                 }
                 .None => {
-                    if !(value is .Undefined) {
+                    if !(format.value is .Undefined) {
                         break
                     }
                 }
@@ -418,11 +424,12 @@ priv fn close_formats(mut doc: y.Doc, parent: u64, mut pos: Pos, mut negated: At
     }
     for slot in negated.slots {
         if slot is .Some(kept) {
-            put(mut doc, parent, mut pos, .Format {
+            let format = FormatContent {
                 key: kept.key.clone(),
                 value: kept.attr.value.clone(),
                 object: kept.attr.object,
-            })
+            }
+            put(mut doc, parent, mut pos, .Format(std.Box.new(move format)))
         }
     }
 }
@@ -467,7 +474,7 @@ priv fn open_insert(
     let held: u64 = 0
     let content: Content = match move what {
         .String(units) => .String(units_of(move units)),
-        .Embed(value) => .Embed(move value),
+        .Embed(value) => .Embed(std.Box.new(move value)),
         .Type(kind) => {
             // Only now, as the formats took IDs before it.
             held = next_type(mut doc, kind)
@@ -487,15 +494,16 @@ priv fn format_range(mut doc: y.Doc, parent: u64, mut pos: Pos, length: u64, wan
     let left_over: u64 = length
     while pos.right is .Some(key) {
         let it = item(doc.store, key)
-        let is_format = it.content is .Format { key: _, value: _, object: _ }
+        let is_format = it.content is .Format(_)
         if left_over == 0 && !(negated.live > 0 && (it.deleted || is_format)) {
             break
         }
         if !it.deleted {
             match it.content {
-                .Format { key: borrowed, value, object } => {
-                    let name = borrowed.clone()
-                    let held = Attr { value: value.clone(), object }
+                .Format(boxed) => {
+                    let format = boxed.view()
+                    let name = format.key.clone()
+                    let held = Attr { value: format.value.clone(), object: format.object }
                     match wanted.get(name) {
                         .Some(next) => {
                             if equal_attrs(next, held) {
@@ -584,8 +592,8 @@ priv fn clean_gap(
     while end is .Some(key) {
         let it = item(doc.store, key)
         if !it.deleted {
-            let .Format { key: name, value: _, object: _ } = it.content else { break }
-            last.insert(name.clone(), key)
+            let .Format(boxed) = it.content else { break }
+            last.insert(boxed.view().key.clone(), key)
         }
         end = it.right
     }
@@ -600,9 +608,10 @@ priv fn clean_gap(
         if it.deleted {
             continue
         }
-        let .Format { key: borrowed, value, object } = it.content else { continue }
-        let name = borrowed.clone()
-        let held = Attr { value: value.clone(), object }
+        let .Format(boxed) = it.content else { continue }
+        let format = boxed.view()
+        let name = format.key.clone()
+        let held = Attr { value: format.value.clone(), object: format.object }
         let before = or_null(held_before.get(name))
         if last.get_cloned(name) != Option.Some(key) || strict_equal(before, held) {
             if !reached && strict_equal(or_null(current.get(name)), held) && !strict_equal(before, held) {

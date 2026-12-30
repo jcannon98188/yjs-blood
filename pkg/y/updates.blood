@@ -422,7 +422,7 @@ priv fn gap(id: Id, len: u64) -> StructRef {
         sub: .None,
         content: .Deleted,
         holds: .None,
-        tag: "",
+        tag: .None,
     }
 }
 
