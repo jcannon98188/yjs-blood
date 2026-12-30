@@ -274,6 +274,10 @@ priv fn hide(mut cache: Replacements, mut ref: StructRef, number: u64) {
             ref.tag = given
         }
     }
+    // Yjs's obfuscator gives a document a number for a GUID, and no options.
+    if ref.subdoc is .Some(_) {
+        ref.subdoc = .Some(numbered_entry(number))
+    }
     let content = std.mem.replace(mut ref.content, .Deleted)
     match move content {
         .Any(values) => {

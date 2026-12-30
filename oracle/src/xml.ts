@@ -3,8 +3,27 @@ import * as Y from 'yjs'
 import { isShared, kindIndex } from './kinds.ts'
 import type { Value } from './script.ts'
 
-/** Deeply, as the port copies: a type is cloned and anything else is shared. */
-const own = (value: unknown): any => (value instanceof Y.AbstractType ? value.clone() : value)
+/** Deeply, as the port copies: a type is cloned, a subdocument entry is a new one and anything else is shared. */
+const own = (value: unknown): any => {
+  if (value instanceof Y.AbstractType) return value.clone()
+  if (!(value instanceof Y.Doc)) return value
+  const { guid, gc, autoLoad, meta, shouldLoad } = value
+  return new Y.Doc({ guid, gc, autoLoad, meta, shouldLoad })
+}
+
+// Yjs's `clone` of an array or a map puts the same `Doc` into both, which then reports and destroys as
+// one. The port's copy is an entry of its own, which a Blood test covers, so Yjs is given that.
+Y.Array.prototype.clone = function (this: Y.Array<unknown>) {
+  const copy = new Y.Array()
+  copy.insert(0, this.toArray().map(own))
+  return copy as any
+}
+
+Y.Map.prototype.clone = function (this: Y.Map<unknown>) {
+  const copy = new Y.Map()
+  this.forEach((value, key) => copy.set(key, own(value)))
+  return copy as any
+}
 
 // Yjs's `clone` of an element or a hook puts the same instance of a type it holds into both, and then
 // throws, and that of an XML text drops its attributes. The port's copy keeps and copies them, which a
@@ -50,7 +69,9 @@ const neighbour = (type: any, side: 'next' | 'prev'): any => type._item?.[side]?
 const element = (value: unknown): Value =>
   isShared(value)
     ? ['type', kindIndex(value)]
-    : ['value', (typeof value === 'string' ? value.toWellFormed() : value) as Value]
+    : value instanceof Y.Doc
+      ? ['subdoc', value.guid.toWellFormed()]
+      : ['value', (typeof value === 'string' ? value.toWellFormed() : value) as Value]
 
 /** What `XML_READ` answers for the type at a place, or false where it is no XML type. */
 export function readXml(type: unknown, selector: string): Value {

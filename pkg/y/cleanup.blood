@@ -19,6 +19,8 @@ pub enum ContentKind {
     Format
     /// A value inside a text.
     Embed
+    /// A subdocument entry.
+    Subdoc
 }
 
 /// What a `gc_filter` is told about a deleted struct: the units from `clock` on that `client` wrote
@@ -50,6 +52,7 @@ priv fn info(store: Store, it: Item) -> y.ItemInfo {
             .Type(_) => .Type,
             .Format { key: _, value: _, object: _ } => .Format,
             .Embed(_) => .Embed,
+            .Doc(_) => .Subdoc,
             .Gc => assert false,
         },
     }
@@ -222,6 +225,7 @@ priv fn mergeable(store: Store, left_key: std.SlotMap.Key<Item>, right_key: std.
         .Type(_) => false,
         .Format { key: _, value: _, object: _ } => false,
         .Embed(_) => false,
+        .Doc(_) => false,
         .Gc => false,
     }
     same_kind
@@ -283,6 +287,7 @@ priv fn merge(mut store: Store, left: std.SlotMap.Key<Item>, right: std.SlotMap.
         .Type(_) => assert false,
         .Format { key: _, value: _, object: _ } => assert false,
         .Embed(_) => assert false,
+        .Doc(_) => assert false,
         .Deleted => {}
         .Gc => items[at].content = .Gc
     }

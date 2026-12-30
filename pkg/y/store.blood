@@ -29,6 +29,8 @@ enum Content {
     Format { key: str, value: y.Value, object: u64 }
     /// A value inside a text, one unit.
     Embed(y.Value)
+    /// A subdocument entry, one unit, by its index in the store.
+    Doc(u64)
     /// Not an item but Yjs's `GC` struct: only its ID and length mean anything, and it is in no list.
     Gc
 }
@@ -125,6 +127,15 @@ struct Store {
     /// Client ID to index in `clients`: IDs are peer data.
     client_index: std.BTreeMap<u64, u64>
     types: Vec<Ty>
+    docs: Vec<DocEntry>
+    /// What the open transaction did to the subdocument entries.
+    subdocs: SubdocChanges
+    /// The entries the last reported transaction left in the document, by instance.
+    held: std.BTreeMap<u64, u64>
+    /// The next instance of an entry.
+    next_instance: u64
+    /// How many GUIDs were drawn.
+    guids: u64
     roots: std.BTreeMap<str, u64>
     /// What the open transaction found already deleted inside the types it deleted, which cleanup
     /// joins with the splits.
@@ -153,6 +164,11 @@ priv fn new_store() -> Store {
         clients: [],
         client_index: std.BTreeMap.new(),
         types: [],
+        docs: [],
+        subdocs: no_subdocs(),
+        held: std.BTreeMap.new(),
+        next_instance: 0,
+        guids: 0,
         roots: std.BTreeMap.new(),
         revisit: [],
         changed: no_changes(),

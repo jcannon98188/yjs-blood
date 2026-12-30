@@ -32,7 +32,10 @@ export type Place = { kind: TypeKind; root: string; path?: (number | string)[]; 
 /** A type to copy. `doc` is the document that holds it, if not the one being written. */
 export type Source = Place & { doc?: number }
 
-/** Shared types written into an array or a map. */
+/** Of a subdocument entry. The GUID is always given: the two sides draw different ones. */
+export type SubdocOptions = { guid: string; gc?: boolean; autoLoad?: boolean; shouldLoad?: boolean; meta?: Value }
+
+/** Shared types and subdocument entries written into an array or a map. */
 export type NestedOperation =
   /** `name` is an element's node name or a hook's name. */
   | { op: 'insertType'; array: string; index?: number; type: TypeKind; name?: string; pick?: Pick }
@@ -41,6 +44,11 @@ export type NestedOperation =
   | { op: 'insertCopy'; array: string; index?: number; from: Source; pick?: Pick }
   | { op: 'pushCopy'; array: string; from: Source }
   | { op: 'setCopy'; map: string; key: string; from: Source }
+  | { op: 'setSubdoc'; map: string; key: string; options: SubdocOptions }
+  | { op: 'insertSubdoc'; array: string; index?: number; options: SubdocOptions; pick?: Pick }
+  | { op: 'pushSubdoc'; array: string; options: SubdocOptions }
+  /** Of the entry under a key; nothing where there is none. */
+  | { op: 'loadSubdoc' | 'destroySubdoc'; map: string; key: string }
 
 /** `array` is the name of a root array. */
 export type ArrayOperation =
@@ -232,6 +240,7 @@ export const EVENTS = [
   'afterTransactionCleanup',
   'update',
   'updateV2',
+  'subdocs',
   'afterAllTransactions',
 ] as const
 

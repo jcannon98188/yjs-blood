@@ -76,7 +76,7 @@ const TOOL = { merge: 1, convert: 2, diff: 3, stateVector: 4, meta: 5, obfuscate
 /** The document's default, which Yjs has no counterpart of. */
 const DECODE_CAP = 10_000_000n
 const MODIFICATION = { keep: 0, wrap: 1, null: 2, zero: 3, forget: 4 } as const
-const OPERATION = { set: 1, delete: 2, transact: 3, fail: 4, clear: 5, insert: 16, push: 17, unshift: 18, remove: 19, textInsert: 32, textDelete: 33, textFormat: 34, textInsertWith: 35, textEmbed: 36, textApplyDelta: 37, textSetAttribute: 38, textRemoveAttribute: 39, textInsertInto: 40, textCleanup: 41, within: 48, insertType: 49, pushType: 50, setType: 51, insertCopy: 52, pushCopy: 53, setCopy: 54, xmlInsert: 100, xmlPush: 101, xmlDelete: 102, xmlInsertCopy: 103, xmlPushCopy: 104 } as const
+const OPERATION = { set: 1, delete: 2, transact: 3, fail: 4, clear: 5, insert: 16, push: 17, unshift: 18, remove: 19, textInsert: 32, textDelete: 33, textFormat: 34, textInsertWith: 35, textEmbed: 36, textApplyDelta: 37, textSetAttribute: 38, textRemoveAttribute: 39, textInsertInto: 40, textCleanup: 41, within: 48, insertType: 49, pushType: 50, setType: 51, insertCopy: 52, pushCopy: 53, setCopy: 54, setSubdoc: 55, insertSubdoc: 56, pushSubdoc: 57, loadSubdoc: 58, destroySubdoc: 59, xmlInsert: 100, xmlPush: 101, xmlDelete: 102, xmlInsertCopy: 103, xmlPushCopy: 104 } as const
 const TYPE_KIND: Record<TypeKind, number> = { array: 0, map: 1, text: 2, fragment: 3, element: 4, xmltext: 5, hook: 6 }
 const KIND = { nothing: 0, bytes: 1, value: 2, error: 3 } as const
 const TAG = {
@@ -370,6 +370,25 @@ class Writer {
           this.string(operation.key)
           this.u32(operation.from.doc ?? 0)
           this.place(operation.from)
+          break
+        case 'setSubdoc':
+          this.string(operation.map)
+          this.string(operation.key)
+          this.value(operation.options)
+          break
+        case 'insertSubdoc':
+          this.string(operation.array)
+          this.position(operation.index)
+          this.value(operation.options)
+          break
+        case 'pushSubdoc':
+          this.string(operation.array)
+          this.value(operation.options)
+          break
+        case 'loadSubdoc':
+        case 'destroySubdoc':
+          this.string(operation.map)
+          this.string(operation.key)
           break
       }
   }

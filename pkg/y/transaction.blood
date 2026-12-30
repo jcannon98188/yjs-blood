@@ -67,6 +67,7 @@ struct Pending {
     deleted: Vec<Range>
     /// The right halves of what was split.
     split: Vec<Id>
+    subdocs: SubdocChanges
     /// Queued without a call to tell its observer: not yet told that it opened.
     unannounced: bool
 }
@@ -236,6 +237,7 @@ priv fn close_transaction(mut doc: y.Doc) -> Pending {
     let done = std.mem.replace(mut doc.current, empty_pending())
     done.split.append_move(std.mem.replace(mut doc.store.revisit, []))
     done.changed = std.mem.replace(mut doc.store.changed, no_changes())
+    take_subdocs(mut done.subdocs, std.mem.replace(mut doc.store.subdocs, no_subdocs()))
     done
 }
 
@@ -325,6 +327,7 @@ priv fn empty_pending() -> Pending {
         before: [],
         deleted: [],
         split: [],
+        subdocs: no_subdocs(),
         unannounced: false,
     }
 }
@@ -426,7 +429,33 @@ priv fn clean_up(
         doc.reported = .None
         doc.update_v2 = []
     }
+    if any_subdocs(doc.reporting.subdocs) {
+        hold_subdocs(mut doc)
+        tell(mut doc, .Subdocs, observe)
+        destroy_removed(mut doc, observe)
+    }
     doc.reporting = empty_pending()
+}
+
+/// Yjs destroys each subdocument a transaction removed, and for a deleted one that runs an empty
+/// transaction of its own, which reports it removed again.
+priv fn destroy_removed(mut doc: y.Doc, observe: (mut y.Doc, y.Event) -> ()) {
+    for (instance, index) in doc.reporting.subdocs.removed.order.clone() {
+        if doc.store.docs[index].live || doc.store.docs[index].gone {
+            continue
+        }
+        doc.store.docs[index].gone = true
+        // Destroyed since, which left this instance with nothing to do.
+        if doc.store.docs[index].instance != instance {
+            continue
+        }
+        let pending = empty_pending()
+        pending.before = states(doc.store)
+        pending.unannounced = true
+        note_instance(mut pending.subdocs.removed, instance, index)
+        doc.queue.push(move pending)
+        announce(mut doc, observe)
+    }
 }
 
 /// Whether any client has written since `before`.

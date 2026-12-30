@@ -1,0 +1,524 @@
+namespace y
+
+// Expected bytes and events come from Yjs 13.6.33 with `doc.clientID = 7`.
+
+test "a subdocument entry in a map is written as Yjs writes it, with its load options" {
+    let doc = Doc.new(7, 0)
+    let m = doc.map("m")?
+    change(mut doc, .{}, { mut tx => let _made = m.set_subdoc(mut tx, "k", .{ guid: .Some("g") })? })?
+    assert full(doc)?.view_of() == [1, 1, 7, 0, 41, 1, 1, 109, 1, 107, 1, 103, 118, 0, 0]
+    let other = Doc.new(7, 0)
+    let m2 = other.map("m")?
+    change(mut other, .{}, { mut tx =>
+        let meta = y.Object.new()
+        meta.set("a", .Number(1.0))
+        let _made = m2.set_subdoc(
+            mut tx, "k", .{ guid: .Some("g"), gc: false, auto_load: true, meta: .Object(move meta) })?
+    })?
+    assert full(other)?.view_of() == [1, 1, 7, 0, 41, 1, 1, 109, 1, 107, 1, 103, 118, 3, 2, 103, 99, 121, 8, 97, 117, 116, 111, 76, 111, 97, 100, 120, 4, 109, 101, 116, 97, 118, 1, 1, 97, 125, 1, 0]
+}
+
+test "a handle reads the entry, in a map and in an array" {
+    let doc = Doc.new(7, 0)
+    let m = doc.map("m")?
+    change(mut doc, .{}, { mut tx =>
+        let made = m.set_subdoc(mut tx, "k", .{ guid: .Some("g"), gc: false, auto_load: true, meta: .Str("x") })?
+        assert made.guid(tx.doc) == "g" && !made.gc(tx.doc) && made.auto_load(tx.doc)
+        assert made.meta(tx.doc) == y.Value.Str("x") && made.should_load(tx.doc)
+    })?
+    let .Some(found) = m.get_subdoc(doc, "k") else { assert false }
+    assert found.guid(doc) == "g" && m.get(doc, "k") == Option.Some(y.Value.Undefined)
+    assert m.get_shared(doc, "k") is .None
+    let other = Doc.new(7, 0)
+    let list = other.array("a")?
+    change(mut other, .{}, { mut tx =>
+        list.push(mut tx, [.Number(1.0)])?
+        let _a = list.push_subdoc(mut tx, .{ guid: .Some("a") })?
+        let _b = list.insert_subdoc(mut tx, 2, .{ guid: .Some("b") })?
+        list.push(mut tx, [.Number(2.0)])?
+    })?
+    assert full(other)?.view_of() == [1, 4, 7, 0, 8, 1, 1, 97, 1, 125, 1, 137, 7, 0, 1, 97, 118, 0, 137, 7, 1, 1, 98, 118, 0, 136, 7, 2, 1, 125, 2, 0]
+    let .Some(second) = list.get_subdoc(other, 2) else { assert false }
+    assert second.guid(other) == "b" && second.gc(other) && !second.auto_load(other)
+    assert list.get_subdoc(other, 0) is .None && list.get_subdoc(other, 9) is .None
+}
+
+test "a peer's entry is read in both formats, loaded only if it asks to be" {
+    // Yjs: `k` holds the guid `g`, and `l` the guid `h` with `autoLoad`.
+    let update: [u8; 35] = [1, 2, 7, 0, 41, 1, 1, 109, 1, 107, 1, 103, 118, 0, 41, 1, 1, 109, 1, 108, 1, 104, 118, 1, 8, 97, 117, 116, 111, 76, 111, 97, 100, 120, 0]
+    let doc = Doc.new(9, 0)
+    doc.apply_update(update, .{}, { _, _ => })?
+    let m = doc.map("m")?
+    let .Some(g) = m.get_subdoc(doc, "k") else { assert false }
+    let .Some(h) = m.get_subdoc(doc, "l") else { assert false }
+    assert g.guid(doc) == "g" && !g.should_load(doc) && h.guid(doc) == "h" && h.should_load(doc)
+    assert full(doc)?.view_of() == update
+    let second = Doc.new(9, 0)
+    second.apply_update_v2(doc.encode_state_as_update_v2([0])?, .{}, { _, _ => })?
+    assert full(second)?.view_of() == update
+}
+
+test "copying a type writes a new entry for each one in it, as Yjs's clone does" {
+    let doc = Doc.new(7, 0)
+    let m = doc.map("m")?
+    let a = doc.array("a")?
+    change(mut doc, .{}, { mut tx =>
+        let src = m.set_map(mut tx, "src")
+        let _k = src.set_subdoc(mut tx, "k", .{ guid: .Some("n"), gc: false, auto_load: true, meta: .Number(1.0) })?
+        let _l = src.set_subdoc(mut tx, "l", .{ guid: .Some("o"), should_load: false })?
+        let inner = a.push_array(mut tx)
+        inner.push(mut tx, [.Number(1.0)])?
+        let _p = inner.push_subdoc(mut tx, .{ guid: .Some("p") })?
+        inner.push(mut tx, [.Number(2.0)])?
+    })?
+    let .Some(source) = m.get_shared(doc, "src") else { assert false }
+    let .Some(inner) = a.get_shared(doc, 0) else { assert false }
+    let map_told = log_of(mut doc, { mut tx => let _copy = m.set_copy(mut tx, "copy", source)? })?
+    assert map_told == "beforeAll before calls after cleanup update updateV2 subdocs(+n,o Ln - =n,o,p,n,o) afterAll"
+    change(mut doc, .{}, { mut tx => let _copy = a.push_copy(mut tx, inner)? })?
+    assert full(doc)?.view_of() == [1, 14, 7, 0, 39, 1, 1, 109, 3, 115, 114, 99, 1, 41, 0, 7, 0, 1, 107, 1, 110, 118, 3, 2, 103, 99, 121, 8, 97, 117, 116, 111, 76, 111, 97, 100, 120, 4, 109, 101, 116, 97, 125, 1, 41, 0, 7, 0, 1, 108, 1, 111, 118, 0, 7, 1, 1, 97, 0, 8, 0, 7, 3, 1, 125, 1, 137, 7, 4, 1, 112, 118, 0, 136, 7, 5, 1, 125, 2, 39, 1, 1, 109, 4, 99, 111, 112, 121, 1, 41, 0, 7, 7, 1, 107, 1, 110, 118, 3, 2, 103, 99, 121, 8, 97, 117, 116, 111, 76, 111, 97, 100, 120, 4, 109, 101, 116, 97, 125, 1, 41, 0, 7, 7, 1, 108, 1, 111, 118, 0, 135, 7, 3, 0, 8, 0, 7, 10, 1, 125, 1, 137, 7, 11, 1, 112, 118, 0, 136, 7, 12, 1, 125, 2, 0]
+}
+
+test "a subdocument entry reads as an empty object, and an XML child or attribute that is one as such" {
+    let doc = Doc.new(7, 0)
+    let m = doc.map("m")?
+    let a = doc.array("a")?
+    change(mut doc, .{}, { mut tx =>
+        let _k = m.set_subdoc(mut tx, "k", .{ guid: .Some("g") })?
+        a.push(mut tx, [.Number(1.0)])?
+        let _q = a.push_subdoc(mut tx, .{ guid: .Some("q") })?
+    })?
+    assert m.to_value(doc)?.to_json()? == Option.Some("{\"k\":{}}")
+    assert a.to_value(doc)?.to_json()? == Option.Some("[1,{}]")
+    // Yjs: `<p>` holds a child that is the entry `c`, and its attribute `at` is the entry `d`.
+    let update: [u8; 31] = [1, 3, 7, 0, 7, 1, 1, 102, 3, 1, 112, 9, 0, 7, 0, 1, 99, 118, 0, 41, 0, 7, 0, 2, 97, 116, 1, 100, 118, 0, 0]
+    let other = Doc.new(9, 0)
+    other.apply_update(update, .{}, { _, _ => })?
+    let f = other.xml_fragment("f")?
+    assert f.to_string(other) == "<p at=\"[object Object]\">[object Object]</p>"
+    let .Some(element) = f.get(other, 0) else { assert false }
+    let .Shared(shared) = element else { assert false }
+    let .Some(node) = node_of_shared(shared) else { assert false }
+    change(mut other, .{}, { mut tx => let _copy = f.push_copy(mut tx, node)? })?
+    assert f.to_string(other) == "<p at=\"[object Object]\">[object Object]</p><p at=\"[object Object]\">[object Object]</p>"
+    assert full(other)?.view_of() == [2, 3, 9, 0, 135, 7, 0, 3, 1, 112, 9, 0, 9, 0, 1, 99, 118, 0, 41, 0, 9, 0, 2, 97, 116, 1, 100, 118, 0, 3, 7, 0, 7, 1, 1, 102, 3, 1, 112, 9, 0, 7, 0, 1, 99, 118, 0, 41, 0, 7, 0, 2, 97, 116, 1, 100, 118, 0, 0]
+}
+
+test "a copy from another document has its own entry, with the same GUID and options" {
+    let other = Doc.new(8, 0)
+    let source = other.map("m")?
+    change(mut other, .{}, { mut tx => let _a = source.set_subdoc(mut tx, "k", .{ guid: .Some("g"), meta: .Str("x") })? })?
+    let doc = Doc.new(7, 0)
+    let m = doc.map("m")?
+    change(mut doc, .{}, { mut tx => let _copy = m.set_copy_from(mut tx, "copy", other, .Map(source))? })?
+    assert full(doc)?.view_of() == [1, 2, 7, 0, 39, 1, 1, 109, 4, 99, 111, 112, 121, 1, 41, 0, 7, 0, 1, 107, 1, 103, 118, 1, 4, 109, 101, 116, 97, 119, 1, 120, 0]
+    assert guids(doc, doc.subdocs()) == "g" && guids(other, other.subdocs()) == "g"
+}
+
+priv fn note_old(mut seen: Vec<str>, doc: y.Doc, m: y.Map, a: y.Array) {
+    for change in m.changes(doc) {
+        if change.old is .Some(old) && old is .Subdoc(entry) {
+            seen.push("old ${entry.guid(doc)}")
+        }
+    }
+    for element in a.added(doc) {
+        if element is .Subdoc(entry) {
+            seen.push("added ${entry.guid(doc)}")
+        }
+    }
+}
+
+test "an observer reads an entry that was replaced, and one that was added, as entries" {
+    let doc = Doc.new(7, 0)
+    let m = doc.map("m")?
+    let a = doc.array("a")?
+    change(mut doc, .{}, { mut tx => let _a = m.set_subdoc(mut tx, "k", .{ guid: .Some("g") })? })?
+    let seen: Vec<str> = []
+    doc.transact(.{}, { mut tx =>
+        m.set(mut tx, "k", .Number(1.0))?
+        let _q = a.push_subdoc(mut tx, .{ guid: .Some("q") })?
+    }, { d, event =>
+        if event is .AfterTransaction {
+            note_old(mut seen, d, m, a)
+        }
+    })?
+    assert std.text.join(seen, ",") == "old g,added q"
+}
+
+test "the update tools carry an entry through, and obfuscating one gives it a number for a GUID and no options" {
+    // Yjs: `k` of `m` holds the guid `g` with options, and the array `a` holds 1, the guid `secret` and 2.
+    let update: [u8; 65] = [1, 4, 7, 0, 41, 1, 1, 109, 1, 107, 1, 103, 118, 3, 2, 103, 99, 121, 8, 97, 117, 116, 111, 76, 111, 97, 100, 120, 4, 109, 101, 116, 97, 118, 1, 1, 97, 125, 1, 8, 1, 1, 97, 1, 125, 1, 137, 7, 1, 6, 115, 101, 99, 114, 101, 116, 118, 0, 136, 7, 2, 1, 125, 2, 0]
+    let v2 = convert_update_v1_to_v2(update[0..65], .{})?
+    assert v2.view_of() == [0, 0, 2, 71, 1, 2, 3, 0, 0, 7, 41, 0, 8, 0, 137, 0, 136, 14, 10, 109, 107, 103, 97, 115, 101, 99, 114, 101, 116, 65, 2, 6, 1, 1, 0, 2, 65, 0, 1, 4, 0, 118, 3, 2, 103, 99, 121, 8, 97, 117, 116, 111, 76, 111, 97, 100, 120, 4, 109, 101, 116, 97, 118, 1, 1, 97, 125, 1, 125, 1, 118, 0, 125, 2, 0]
+    assert convert_update_v2_to_v1(v2.view_of(), .{})?.view_of() == update
+    let hidden = obfuscate_update(update[0..65], .{})?
+    assert hidden.view_of() == [1, 4, 7, 0, 41, 1, 1, 109, 1, 48, 1, 48, 118, 0, 8, 1, 1, 97, 1, 125, 1, 137, 7, 1, 1, 50, 118, 0, 136, 7, 2, 1, 125, 3, 0]
+    let hidden2 = obfuscate_update_v2(v2.view_of(), .{})?
+    assert hidden2.view_of() == [0, 0, 2, 71, 1, 2, 3, 0, 0, 7, 41, 0, 8, 0, 137, 0, 136, 8, 5, 109, 48, 48, 97, 50, 65, 3, 1, 1, 0, 2, 65, 0, 1, 4, 0, 118, 0, 125, 1, 118, 0, 125, 3, 0]
+}
+
+/// An update that sets `k` of the map `m` to an entry with the GUID `g` and these option bytes.
+priv fn entry_update(options: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = [1, 1, 7, 0, 41, 1, 1, 109, 1, 107, 1, 103]
+    for byte in options {
+        out.push(byte)
+    }
+    out.push(0)
+    out
+}
+
+priv fn entry_refused(update: [u8]) -> bool {
+    let doc = Doc.new(9, 0)
+    let done: Option<()> = try doc.apply_update(update, .{}, { _, _ => })
+    done.is_none()
+}
+
+// Where an entry differs from Yjs.
+
+test "an entry with null or undefined options, or a GUID among them that is no string, is refused, where Yjs throws or writes it back" {
+    assert entry_refused(entry_update([126]).view_of())
+    assert entry_refused(entry_update([127]).view_of())
+    assert entry_refused(entry_update([118, 1, 4, 103, 117, 105, 100, 125, 1]).view_of())
+    // What is no object gives no options, as in Yjs.
+    assert !entry_refused(entry_update([119, 0]).view_of())
+}
+
+test "no truncated or too deeply nested entry makes a read trap" {
+    let whole = entry_update([118, 1, 4, 109, 101, 116, 97, 118, 1, 1, 97, 125, 1])
+    assert !entry_refused(whole.view_of())
+    for end in 1..whole.len() {
+        assert entry_refused(whole.view_of()[0..end])
+    }
+    let deep: Vec<u8> = [118, 1, 4, 109, 101, 116, 97]
+    for _ in 0..100000 {
+        deep.push(117)
+        deep.push(1)
+    }
+    deep.push(126)
+    assert entry_refused(entry_update(deep.view_of()).view_of())
+}
+
+test "a `meta` nested too deeply to be read back is refused" {
+    let doc = Doc.new(7, 0)
+    let m = doc.map("m")?
+    let meta: y.Value = .Null
+    for _ in 0..600 {
+        meta = .Array([move meta])
+    }
+    change(mut doc, .{}, { mut tx =>
+        let made: Option<y.Subdoc> = try m.set_subdoc(mut tx, "k", .{ meta: meta.clone() })
+        assert made.is_none()
+    })
+    assert full(doc)?.view_of() == [0, 0]
+}
+
+test "a copy is an entry of its own, where Yjs puts the one `Doc` in both places" {
+    let doc = Doc.new(7, 0)
+    let m = doc.map("m")?
+    change(mut doc, .{}, { mut tx =>
+        let src = m.set_map(mut tx, "src")
+        let _k = src.set_subdoc(mut tx, "k", .{ guid: .Some("g") })?
+    })?
+    let .Some(source) = m.get_shared(doc, "src") else { assert false }
+    change(mut doc, .{}, { mut tx => let _copy = m.set_copy(mut tx, "copy", source)? })?
+    assert guids(doc, doc.subdocs()) == "g,g"
+    assert log_of(mut doc, { mut tx => m.delete(mut tx, "src") }).contains("-g =g)")
+    let .Some(.Map(copy)) = m.get_shared(doc, "copy") else { assert false }
+    let .Some(kept) = copy.get_subdoc(doc, "k") else { assert false }
+    assert kept.guid(doc) == "g"
+}
+
+test "a document has no GUID unless it is given one, where Yjs draws one" {
+    assert Doc.new(7, 0).guid == ""
+    assert Doc.new(7, 0).collectionid is .None
+}
+
+priv fn note_told(mut seen: Vec<str>, doc: y.Doc, event: y.Event) {
+    if !(event is .Changed(_)) {
+        seen.push(told(doc, event))
+    }
+}
+
+priv fn guids(doc: y.Doc, list: Vec<y.Subdoc>) -> str {
+    let found: Vec<str> = []
+    for entry in list {
+        found.push(entry.guid(doc))
+    }
+    std.text.join(found, ",")
+}
+
+/// One event as a word, and for `Subdocs` what it reports and what the document then holds.
+priv fn told(doc: y.Doc, event: y.Event) -> str {
+    match event {
+        .BeforeAllTransactions => "beforeAll",
+        .BeforeTransaction => "before",
+        .BeforeObserverCalls => "calls",
+        .Changed(_) => "changed",
+        .AfterTransaction => "after",
+        .AfterTransactionCleanup => "cleanup",
+        .Update => "update",
+        .UpdateV2 => "updateV2",
+        .Subdocs => {
+            let added = guids(doc, doc.subdocs_added())
+            let loaded = guids(doc, doc.subdocs_loaded())
+            let removed = guids(doc, doc.subdocs_removed())
+            let held = guids(doc, doc.subdocs())
+            "subdocs(+${added} L${loaded} -${removed} =${held})"
+        }
+        .AfterAllTransactions => "afterAll",
+    }
+}
+
+/// Runs `body` as a transaction and answers what was told of it, without the changed types.
+priv fn log_of(mut doc: y.Doc, body: (mut y.Txn) -> () fails E) -> str fails E {
+    let seen: Vec<str> = []
+    doc.transact(.{}, body, { d, event =>
+        if !(event is .Changed(_)) {
+            seen.push(told(d, event))
+        }
+    })?
+    std.text.join(seen, " ")
+}
+
+/// A document whose map `m` holds the entries `g` under `k` and `h` under `l`.
+priv fn two_entries(mut doc: y.Doc) -> y.Map fails { y.TypeMismatch, y.ValueError } {
+    let m = doc.map("m")?
+    change(mut doc, .{}, { mut tx => let _a = m.set_subdoc(mut tx, "k", .{ guid: .Some("g") })? })?
+    change(mut doc, .{}, { mut tx => let _b = m.set_subdoc(mut tx, "l", .{ guid: .Some("h") })? })?
+    m
+}
+
+priv fn entry_at(doc: y.Doc, m: y.Map, key: str) -> y.Subdoc {
+    let .Some(found) = m.get_subdoc(doc, key) else { assert false }
+    found
+}
+
+test "a new entry is reported added and loaded, after the updates" {
+    let doc = Doc.new(7, 0)
+    let m = doc.map("m")?
+    let log = log_of(mut doc, { mut tx => let _a = m.set_subdoc(mut tx, "k", .{ guid: .Some("g") })? })?
+    assert log == "beforeAll before calls after cleanup update updateV2 subdocs(+g Lg - =g) afterAll"
+}
+
+test "each deleted entry is reported removed again, in an empty transaction of its own" {
+    let doc = Doc.new(7, 0)
+    let m = two_entries(mut doc)?
+    let log = log_of(mut doc, { mut tx => m.clear(mut tx) })
+    assert log == "beforeAll before calls after cleanup update updateV2 subdocs(+ L -g,h =) before before calls after cleanup subdocs(+ L -g =) calls after cleanup subdocs(+ L -h =) afterAll"
+}
+
+test "a deleted parent removes the entries in it" {
+    let doc = Doc.new(7, 0)
+    let a = doc.array("a")?
+    change(mut doc, .{}, { mut tx =>
+        let inner = a.push_map(mut tx)
+        let _a = inner.set_subdoc(mut tx, "k", .{ guid: .Some("g") })?
+    })?
+    let log = log_of(mut doc, { mut tx => a.delete(mut tx, 0, 1)? })?
+    assert log == "beforeAll before calls after cleanup update updateV2 subdocs(+ L -g =) before calls after cleanup subdocs(+ L -g =) afterAll"
+}
+
+test "an entry made and deleted in one transaction is only told to load" {
+    let doc = Doc.new(7, 0)
+    let m = doc.map("m")?
+    let log = log_of(mut doc, { mut tx =>
+        let _a = m.set_subdoc(mut tx, "k", .{ guid: .Some("g") })?
+        m.delete(mut tx, "k")
+    })?
+    assert log == "beforeAll before calls after cleanup update updateV2 subdocs(+ Lg - =) afterAll"
+}
+
+test "a peer's entry is added, and loaded only if it asks to be" {
+    let source = Doc.new(7, 0)
+    let m = source.map("m")?
+    change(mut source, .{}, { mut tx =>
+        let _a = m.set_subdoc(mut tx, "k", .{ guid: .Some("g") })?
+        let _b = m.set_subdoc(mut tx, "l", .{ guid: .Some("h"), auto_load: true })?
+    })?
+    let doc = Doc.new(9, 0)
+    let seen: Vec<str> = []
+    doc.apply_update(full(source)?.view_of(), .{}, { d, event =>
+        if event is .Subdocs {
+            seen.push(told(d, event))
+        }
+    })?
+    assert std.text.join(seen, " ") == "subdocs(+g,h Lh - =g,h)"
+}
+
+test "load is reported once, and an entry deleted in the same transaction stays reported loaded" {
+    let doc = Doc.new(7, 0)
+    let m = doc.map("m")?
+    change(mut doc, .{}, { mut tx => let _a = m.set_subdoc(mut tx, "k", .{ guid: .Some("g"), should_load: false })? })?
+    let g = entry_at(doc, m, "k")
+    let log = log_of(mut doc, { mut tx => g.load(mut tx) })
+    assert log == "beforeAll before calls after cleanup subdocs(+ Lg - =g) afterAll" && g.should_load(doc)
+    assert log_of(mut doc, { mut tx => g.load(mut tx) }) == "beforeAll before calls after cleanup afterAll"
+}
+
+test "destroy resets an entry, which is reported removed and added" {
+    let doc = Doc.new(7, 0)
+    let m = two_entries(mut doc)?
+    let g = entry_at(doc, m, "k")
+    let before = full(doc)?
+    let log = log_of(mut doc, { mut tx => g.destroy(mut tx) })
+    assert log == "beforeAll before calls after cleanup subdocs(+g L -g =h,g) afterAll"
+    assert !g.should_load(doc) && full(doc)? == before
+    let twice = log_of(mut doc, { mut tx =>
+        g.destroy(mut tx)
+        g.destroy(mut tx)
+    })
+    assert twice == "beforeAll before calls after cleanup subdocs(+g,g L -g,g =h,g) afterAll"
+}
+
+test "an entry destroyed in the transaction that deletes or makes it" {
+    let doc = Doc.new(7, 0)
+    let m = two_entries(mut doc)?
+    let g = entry_at(doc, m, "k")
+    let gone = log_of(mut doc, { mut tx =>
+        g.destroy(mut tx)
+        m.delete(mut tx, "k")
+    })
+    assert gone == "beforeAll before calls after cleanup update updateV2 subdocs(+ L -g =h) afterAll"
+    let h = entry_at(doc, m, "l")
+    let after = log_of(mut doc, { mut tx =>
+        m.delete(mut tx, "l")
+        h.destroy(mut tx)
+    })
+    assert after == "beforeAll before calls after cleanup update updateV2 subdocs(+ L -h =) afterAll"
+    let made = log_of(mut doc, { mut tx =>
+        let n = m.set_subdoc(mut tx, "n", .{ guid: .Some("n") })?
+        n.destroy(mut tx)
+    })?
+    assert made == "beforeAll before calls after cleanup update updateV2 subdocs(+n,n Ln -n =n) afterAll"
+}
+
+test "a subdocs observer that destroys a deleted entry runs its second transaction for it" {
+    let doc = Doc.new(7, 0)
+    let m = two_entries(mut doc)?
+    let g = entry_at(doc, m, "k")
+    let seen: Vec<str> = []
+    let once = true
+    doc.transact(.{}, { mut tx => m.delete(mut tx, "k") }, { mut d, event =>
+        if !(event is .Changed(_)) {
+            seen.push(told(d, event))
+        }
+        if event == .Subdocs && once {
+            once = false
+            d.transact(.{}, { mut tx => g.destroy(mut tx) }, { _, _ => })
+        }
+    })
+    assert std.text.join(seen, " ") == "beforeAll before calls after cleanup update updateV2 subdocs(+ L -g =h) calls after cleanup subdocs(+ L -g =h) afterAll"
+}
+
+test "undoing a new entry reports it removed twice, and redo puts a copy back" {
+    let doc = Doc.new(7, 0)
+    let m = doc.map("m")?
+    let um = doc.undo_manager(.Types([y.Shared.Map(m)]), .{ capture_timeout: 0 })
+    change(mut doc, .{}, { mut tx => let _a = m.set_subdoc(mut tx, "k", .{ guid: .Some("g") })? })?
+    let seen: Vec<str> = []
+    assert um.undo(mut doc, { d, event => note_told(mut seen, d, event) })
+    assert std.text.join(seen, " ") == "beforeAll before calls after cleanup update updateV2 subdocs(+ L -g =) before calls after cleanup subdocs(+ L -g =) afterAll"
+    seen.clear()
+    assert um.redo(mut doc, { d, event => note_told(mut seen, d, event) })
+    assert std.text.join(seen, " ") == "beforeAll before calls after cleanup update updateV2 subdocs(+g L - =g) afterAll"
+    let back = entry_at(doc, m, "k")
+    assert back.guid(doc) == "g" && !back.should_load(doc)
+    assert full(doc)?.view_of() == [1, 2, 7, 0, 41, 1, 1, 109, 1, 107, 1, 103, 118, 0, 169, 7, 0, 1, 103, 118, 0, 1, 7, 1, 0, 1]
+}
+
+test "a restored entry is loaded only if it loads by itself" {
+    for auto_load in [true, false] {
+        let doc = Doc.new(7, 0)
+        let m = doc.map("m")?
+        change(mut doc, .{}, { mut tx =>
+            let _a = m.set_subdoc(mut tx, "k", .{ guid: .Some("g"), auto_load, meta: .Number(1.0) })?
+        })?
+        let um = doc.undo_manager(.Types([y.Shared.Map(m)]), .{ capture_timeout: 0 })
+        change(mut doc, .{}, { mut tx => m.delete(mut tx, "k") })
+        assert um.undo(mut doc, { _, _ => {} })
+        let back = entry_at(doc, m, "k")
+        assert back.should_load(doc) == auto_load && back.auto_load(doc) == auto_load
+        assert back.meta(doc) == y.Value.Number(1.0)
+    }
+}
+
+/// A peer of `two_entries` that deletes `k`, with a manager that has something to redo. Answers
+/// whether it could undo and redo after the deletion.
+priv fn after_remote_delete(whole: bool) -> (bool, bool) fails { y.TypeMismatch, y.ValueError, y.Malformed, y.LengthExceeded } {
+    let source = Doc.new(7, 0)
+    let m = two_entries(mut source)?
+    let doc = Doc.new(9, 0)
+    doc.apply_update(full(source)?.view_of(), .{}, { _, _ => })?
+    let t = doc.text("t")?
+    let um = if whole {
+        doc.undo_manager(.Document, .{ capture_timeout: 0 })
+    } else {
+        doc.undo_manager(.Types([y.Shared.Text(t)]), .{ capture_timeout: 0 })
+    }
+    change(mut doc, .{}, { mut tx => t.insert(mut tx, 0, "x")? })?
+    assert um.undo(mut doc, { _, _ => {} }) && um.can_redo(doc)
+    change(mut source, .{}, { mut tx => m.delete(mut tx, "k") })
+    doc.apply_update(full(source)?.view_of(), .{ kind: "peer" }, { _, _ => })?
+    let found = (um.can_undo(doc), um.can_redo(doc))
+    assert !um.undo(mut doc, { _, _ => {} })
+    found
+}
+
+test "a peer deleting an entry clears the redo stack of a manager of the whole document" {
+    // The empty second transaction is local, so the manager takes it for a new change.
+    assert after_remote_delete(true)? == (true, false)
+    assert after_remote_delete(false)? == (false, true)
+}
+
+/// Whether `guid` has the form of a version 4 UUID, as Yjs draws them.
+priv fn is_uuid_v4(guid: str) -> bool {
+    if guid.len() != 36 {
+        return false
+    }
+    for i in 0..36u64 {
+        let b = guid.byte(i)
+        let ok = if i == 8 || i == 13 || i == 18 || i == 23 {
+            b == '-'
+        } else if i == 14 {
+            b == '4'
+        } else if i == 19 {
+            b == '8' || b == '9' || b == 'a' || b == 'b'
+        } else {
+            (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')
+        }
+        if !ok {
+            return false
+        }
+    }
+    true
+}
+
+/// The GUIDs of two entries made without one, in a new document.
+priv fn drawn(client_id: u64, seed: u64) -> (str, str) fails { y.TypeMismatch, y.ValueError } {
+    let doc = Doc.new(client_id, seed)
+    let m = doc.map("m")?
+    change(mut doc, .{}, { mut tx =>
+        let _a = m.set_subdoc(mut tx, "k", .{})?
+        let _b = m.set_subdoc(mut tx, "l", .{})?
+    })?
+    (entry_at(doc, m, "k").guid(doc), entry_at(doc, m, "l").guid(doc))
+}
+
+test "an entry without a guid draws a version 4 UUID from the seed, client ID and a counter" {
+    let first = drawn(7, 1)?
+    assert is_uuid_v4(first.0) && is_uuid_v4(first.1) && first.0 != first.1
+    let again = drawn(7, 1)?
+    assert again.0 == first.0 && again.1 == first.1
+    assert drawn(7, 2)?.0 != first.0 && drawn(8, 1)?.0 != first.0 && drawn(8, 1)?.0 != first.1
+}
+
+test "an app opens a document for an entry" {
+    let doc = Doc.new(7, 0)
+    doc.collectionid = .Some("shelf")
+    let m = doc.map("m")?
+    change(mut doc, .{}, { mut tx => let _a = m.set_subdoc(mut tx, "k", .{ guid: .Some("g"), gc: false })? })?
+    let opened = doc.open_subdoc(entry_at(doc, m, "k"), 3)
+    assert opened.guid == "g" && !opened.gc && opened.client_id == 7
+    assert opened.collectionid == Option.Some("shelf")
+    assert doc.guid == ""
+}

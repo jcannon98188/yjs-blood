@@ -158,6 +158,7 @@ priv fn event_code(event: y.Event) -> u8 {
         .AfterTransactionCleanup => 5,
         .Update => 6,
         .UpdateV2 => 7,
-        .AfterAllTransactions => 8,
+        .Subdocs => 8,
+        .AfterAllTransactions => 9,
     }
 }

@@ -11,6 +11,11 @@ pub struct Doc {
     /// The structs, values and delete ranges one update may decode to. An update that holds more
     /// is refused and changes nothing.
     pub decode_cap: u64
+    /// The document's GUID: the entry's, for a subdocument. Where Yjs draws a random one for any
+    /// other document, it is empty.
+    pub guid: str
+    /// The app's, handed on to the subdocuments it opens.
+    pub collectionid: Option<str>
     /// Supplies what Yjs would draw at random later.
     priv seed: u64
     priv store: Store
@@ -41,6 +46,8 @@ pub fn Doc.new(client_id: u64, seed: u64) -> Doc {
         client_id,
         gc: true,
         decode_cap: DEFAULT_DECODE_CAP,
+        guid: "",
+        collectionid: .None,
         seed,
         store: new_store(),
         current: empty_pending(),

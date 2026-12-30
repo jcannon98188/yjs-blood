@@ -25,7 +25,12 @@ export function observerOracle(docs: Y.Doc[], reads: Reads) {
   let observed: Y.Doc | undefined
   const text = (s: string) => reads.wellFormed(s) as string
   const element = (value: unknown): Value =>
-    value instanceof Y.AbstractType ? ['type', kindIndex(value)] : ['value', reads.wellFormed(value) as Value]
+    value instanceof Y.AbstractType
+      ? ['type', kindIndex(value)]
+      : value instanceof Y.Doc
+        ? ['subdoc', text(value.guid)]
+        : ['value', reads.wellFormed(value) as Value]
+  const guids = (docs: Set<Y.Doc>): Value => [...docs].map((doc) => text(doc.guid))
 
   const rootOf = (type: AnyType): AnyType => {
     let at = type
@@ -150,6 +155,9 @@ export function observerOracle(docs: Y.Doc[], reads: Reads) {
     doc.on('afterTransactionCleanup', () => note('afterTransactionCleanup'))
     doc.on('update', (update: Uint8Array) => note('update', update))
     doc.on('updateV2', (update: Uint8Array) => note('updateV2', update))
+    doc.on('subdocs', ({ loaded, added, removed }: Record<'loaded' | 'added' | 'removed', Set<Y.Doc>>) =>
+      note('subdocs', guids(loaded), guids(added), guids(removed), guids(doc.subdocs)),
+    )
     doc.on('afterAllTransactions', () => note('afterAllTransactions'))
   }
 

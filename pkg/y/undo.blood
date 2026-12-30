@@ -852,6 +852,7 @@ priv fn copy_content(mut store: Store, key: std.SlotMap.Key<Item>, id: Id) -> Co
             store.types[copy].tag = tag
             .Type(copy)
         }
+        .Doc(index) => .Doc(copy_entry(mut store, index)),
         .Gc => assert false,
     }
 }

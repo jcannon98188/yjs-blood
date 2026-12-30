@@ -1,5 +1,5 @@
 // Steps on updates without a document. Their updates come from the script's own documents and
-// transactions, from earlier such steps, or are made up here: collected ranges, skipped ranges and
+// transactions, from earlier such steps, or are made up here: collected ranges, skipped ranges subdocuments and
 // strings on few clients and clocks, so that merging meets overlaps, gaps and ties.
 import * as fc from 'fast-check'
 import type { Step, ToolSource } from './script.ts'
@@ -15,7 +15,7 @@ function varUint(n: number): number[] {
 const client = fc.integer({ min: 1, max: 3 })
 
 const struct = fc.record({
-  kind: fc.constantFrom('collected' as const, 'skipped' as const, 'string' as const, 'following' as const),
+  kind: fc.constantFrom('collected' as const, 'skipped' as const, 'string' as const, 'following' as const, 'subdoc' as const),
   length: fc.integer({ min: 1, max: 5 }),
 })
 
@@ -34,6 +34,13 @@ const deletions = fc.record({
 const characters = (clock: number, length: number) =>
   Array.from({ length }, (_, i) => 97 + ((clock + i) % 26))
 
+/** A subdocument entry's content, which follows from its clock as a string's characters do. */
+const entry = (clock: number) => [
+  1, 97 + (clock % 26),
+  // The options, of which every other entry has none: `{autoLoad: true}`.
+  ...(clock % 2 === 0 ? [118, 0] : [118, 1, 8, ...Buffer.from('autoLoad'), 120]),
+]
+
 const craftedUpdate = fc
   .record({
     sections: fc.uniqueArray(section, { maxLength: 2, selector: (s) => s.client }),
@@ -47,10 +54,12 @@ const craftedUpdate = fc
       for (const { kind, length } of structs) {
         if (kind === 'collected') bytes.push(0, length)
         else if (kind === 'skipped') bytes.push(10, length)
+        // An entry at the start of the root 't'. It has a length of one.
+        else if (kind === 'subdoc') bytes.push(9, 1, 1, 116, ...entry(clock))
         // A string at the start of the root 't', or one after the unit before it.
         else if (kind === 'string' || clock === 0) bytes.push(4, 1, 1, 116, length, ...characters(clock, length))
         else bytes.push(132, client, ...varUint(clock - 1), length, ...characters(clock, length))
-        clock += length
+        clock += kind === 'subdoc' ? 1 : length
       }
     }
     bytes.push(deleted.length)

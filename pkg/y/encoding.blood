@@ -15,6 +15,7 @@ const EMBED_REF: u8 = 5
 const FORMAT_REF: u8 = 6
 // A struct with no content at all: Yjs's `GC`.
 const GC_REF: u8 = 0
+const DOC_REF: u8 = 9
 // The type a `TYPE_REF` holds.
 const ARRAY_TYPE: u64 = 0
 const MAP_TYPE: u64 = 1
@@ -29,7 +30,7 @@ const HAS_RIGHT_ORIGIN: u8 = 0x40
 const HAS_SUB: u8 = 0x20
 
 /// lib0's `writeAny`: a tag, then the value.
-priv fn UpdateEncoder.write_any(mut e: UpdateEncoder, value: y.Value) {
+fn UpdateEncoder.write_any(mut e: UpdateEncoder, value: y.Value) {
     match value {
         .Undefined => e.rest.write_u8(127),
         .Null => e.rest.write_u8(126),
@@ -124,7 +125,11 @@ priv fn write_item(mut e: UpdateEncoder, store: Store, key: std.SlotMap.Key<Item
         _ => .None,
     }
     let tag: str = if it.content is .Type(index) { store.types[index].tag.clone() } else { "" }
-    write_content(mut e, it.content, holds, tag, it.len, offset)
+    if it.content is .Doc(index) {
+        write_doc(mut e, store.docs[index])
+    } else {
+        write_content(mut e, it.content, holds, tag, it.len, offset)
+    }
 }
 
 /// Writes a struct as an update held it.
@@ -153,7 +158,11 @@ priv fn write_ref(mut e: UpdateEncoder, ref: StructRef) {
             e.write_string(sub)
         }
     }
-    write_content(mut e, ref.content, ref.holds, ref.tag, ref.len, 0)
+    if ref.subdoc is .Some(entry) {
+        write_doc(mut e, entry)
+    } else {
+        write_content(mut e, ref.content, ref.holds, ref.tag, ref.len, 0)
+    }
 }
 
 /// The info byte and the two origins.
@@ -173,6 +182,7 @@ priv fn write_head(
         .Type(_) => TYPE_REF,
         .Format { key: _, value: _, object: _ } => FORMAT_REF,
         .Embed(_) => EMBED_REF,
+        .Doc(_) => DOC_REF,
         .Gc => assert false,
     }
     let info = kind
@@ -229,6 +239,8 @@ priv fn write_content(
             e.write_json(value)
         }
         .Embed(value) => e.write_json(value),
+        // Written by `write_doc`, which needs the entry.
+        .Doc(_) => assert false,
         .Type(_) => {
             let .Some(kind) = holds else { assert false }
             e.write_type(kind, tag)

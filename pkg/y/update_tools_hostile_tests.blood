@@ -57,12 +57,6 @@ test "a struct of no length is refused, where Yjs reads it" {
     assert refuses_v1(empty[0..7], .{})
 }
 
-test "content the port does not yet decode is refused, where Yjs converts it" {
-    // One subdocument entry in the root "a": the GUID "g" and no options.
-    let subdoc: [u8; 13] = [1, 1, 1, 0, 9, 1, 1, 97, 1, 103, 118, 0, 0]
-    assert refuses_v1(subdoc[0..13], .{})
-}
-
 test "from 64 updates on, which of a GC struct and an item under one ID is kept may differ from Yjs" {
     let many: Vec<Vec<u8>> = []
     for i in 0..64 {

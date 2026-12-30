@@ -22,6 +22,11 @@ const SET_TYPE: u8 = 51
 const INSERT_COPY: u8 = 52
 const PUSH_COPY: u8 = 53
 const SET_COPY: u8 = 54
+const SET_SUBDOC: u8 = 55 // map:string, key:string, options:value
+const INSERT_SUBDOC: u8 = 56 // array:string, index:u64, options:value
+const PUSH_SUBDOC: u8 = 57 // array:string, options:value
+const LOAD_SUBDOC: u8 = 58 // map:string, key:string; nothing where there is no entry
+const DESTROY_SUBDOC: u8 = 59 // map:string, key:string; the same
 
 const ARRAY_KIND: u8 = 0
 const MAP_KIND: u8 = 1
@@ -52,6 +57,11 @@ enum NestedOperation {
     InsertCopy { array: str, index: u64, source: Source }
     PushCopy { array: str, source: Source }
     SetCopy { map: str, key: str, source: Source }
+    SetSubdoc { map: str, key: str, options: y.Value }
+    InsertSubdoc { array: str, index: u64, options: y.Value }
+    PushSubdoc { array: str, options: y.Value }
+    LoadSubdoc { map: str, key: str }
+    DestroySubdoc { map: str, key: str }
 }
 
 priv fn read_kind(mut r: std.bytes.Reader) -> u8 fails { BadRequest } {
@@ -108,9 +118,51 @@ priv fn read_nested_operation(mut r: std.bytes.Reader, op: u8) -> NestedOperatio
         let map = read_str(mut r)?
         let key = read_str(mut r)?
         .SetCopy { map, key, source: read_source(mut r)? }
+    } else if op == SET_SUBDOC {
+        let map = read_str(mut r)?
+        let key = read_str(mut r)?
+        .SetSubdoc { map, key, options: plain(read_value(mut r)?) }
+    } else if op == INSERT_SUBDOC {
+        let array = read_str(mut r)?
+        let index = read_u64(mut r)?
+        .InsertSubdoc { array, index, options: plain(read_value(mut r)?) }
+    } else if op == PUSH_SUBDOC {
+        let array = read_str(mut r)?
+        .PushSubdoc { array, options: plain(read_value(mut r)?) }
+    } else if op == LOAD_SUBDOC {
+        let map = read_str(mut r)?
+        let key = read_str(mut r)?
+        .LoadSubdoc { map, key }
+    } else if op == DESTROY_SUBDOC {
+        let map = read_str(mut r)?
+        let key = read_str(mut r)?
+        .DestroySubdoc { map, key }
     } else {
         fail BadRequest {}
     }
+}
+
+/// The options a script gives an entry, as the properties of an object.
+priv fn subdoc_options(given: y.Value) -> y.SubdocOptions {
+    let options = y.SubdocOptions {}
+    if given is .Object(o) {
+        if o.get("guid") is .Some(guid) && guid is .Str(s) {
+            options.guid = .Some(s.clone())
+        }
+        if o.get("gc") is .Some(gc) && gc is .Bool(b) {
+            options.gc = b
+        }
+        if o.get("autoLoad") is .Some(auto_load) && auto_load is .Bool(b) {
+            options.auto_load = b
+        }
+        if o.get("shouldLoad") is .Some(should_load) && should_load is .Bool(b) {
+            options.should_load = b
+        }
+        if o.get("meta") is .Some(meta) {
+            options.meta = meta.clone()
+        }
+    }
+    options
 }
 
 /// Follows a path down from a type.
@@ -244,6 +296,37 @@ priv fn apply_nested_operation(
     current: u64,
 ) fails { ScriptFailed } {
     match operation {
+        .SetSubdoc { map, key, options } => {
+            let handle = map_in(mut tx, map, target)?
+            if (try handle.set_subdoc(mut tx, key, subdoc_options(options))).is_err() {
+                fail ScriptFailed {}
+            }
+        }
+        .InsertSubdoc { array, index, options } => {
+            let handle = array_in(mut tx, array, target)?
+            let written: Option<y.Subdoc> = try handle.insert_subdoc(mut tx, index, subdoc_options(options))
+            if written.is_none() {
+                fail ScriptFailed {}
+            }
+        }
+        .PushSubdoc { array, options } => {
+            let handle = array_in(mut tx, array, target)?
+            if (try handle.push_subdoc(mut tx, subdoc_options(options))).is_err() {
+                fail ScriptFailed {}
+            }
+        }
+        .LoadSubdoc { map, key } => {
+            let handle = map_in(mut tx, map, target)?
+            if handle.get_subdoc(tx.doc(), key) is .Some(entry) {
+                entry.load(mut tx)
+            }
+        }
+        .DestroySubdoc { map, key } => {
+            let handle = map_in(mut tx, map, target)?
+            if handle.get_subdoc(tx.doc(), key) is .Some(entry) {
+                entry.destroy(mut tx)
+            }
+        }
         .InsertType { array, index, made } => {
             let handle = array_in(mut tx, array, target)?
             let written: Option<()> = try insert_new(mut tx, handle, index, made)

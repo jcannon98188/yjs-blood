@@ -285,6 +285,9 @@ enum Held {
     Embed(y.Value)
     /// A type, by its place in the snapshots.
     Type(u64)
+    /// A subdocument entry, as it was read: a value reads it as an empty object, and a copy writes a
+    /// new entry from it.
+    Subdoc(DocEntry)
 }
 
 /// A type and every type in it, each before those it holds. A snapshot that is not `for_copy` is for
@@ -347,7 +350,7 @@ priv fn snapshot(store: Store, root: u64, for_copy: bool) -> Vec<Snapshot> {
                     depths.push(depth + 1)
                     .Type(types.len() - 1)
                 } else {
-                    .Value(value_at(it, it.len - 1))
+                    held_at(store, it, it.len - 1)
                 }
                 parts.push(Part { key: .Some(name.clone()), held, attributes: new_attrs() })
             }
@@ -389,10 +392,10 @@ priv fn snapshot(store: Store, root: u64, for_copy: bool) -> Vec<Snapshot> {
                 }
             } else if name.is_some() {
                 // The last of its units, as `get` has it.
-                parts.push(Part { key: name.clone(), held: .Value(value_at(it, it.len - 1)), attributes: new_attrs() })
+                parts.push(Part { key: name.clone(), held: held_at(store, it, it.len - 1), attributes: new_attrs() })
             } else if countable(it) {
                 for i in 0..it.len {
-                    parts.push(Part { key: .None, held: .Value(value_at(it, i)), attributes: new_attrs() })
+                    parts.push(Part { key: .None, held: held_at(store, it, i), attributes: new_attrs() })
                 }
             }
         }
@@ -401,6 +404,14 @@ priv fn snapshot(store: Store, root: u64, for_copy: bool) -> Vec<Snapshot> {
         at += 1
     }
     all
+}
+
+/// The value or the entry at `offset` in an item that shows.
+priv fn held_at(store: Store, it: Item, offset: u64) -> Held {
+    match it.content {
+        .Doc(index) => .Subdoc(store.docs[index].clone()),
+        _ => .Value(value_at(it, offset)),
+    }
 }
 
 /// Ends a text's run of characters, if there is one.
@@ -468,6 +479,7 @@ priv fn take_part(held: Held, mut built: Vec<y.Value>, count: u64) -> y.Value {
         .Value(value) => value.clone(),
         // Only in a snapshot for a copy.
         .Embed(_) => assert false,
+        .Subdoc(_) => .Object(y.Object.new()),
         .Type(at) => std.mem.replace(mut built[count - 1 - at], .Undefined),
     }
 }

@@ -436,7 +436,35 @@ const undo: Family = {
   finalReads: [],
 }
 
-export const families = [maps, arrays, texts, nested, json, observers, positions, xml, undo]
+// Few, and some alike, as two entries may name one document.
+const subdocOptions = fc.record(
+  {
+    guid: fc.constantFrom('g', 'h', 'i', 'é😀', ''),
+    gc: fc.boolean(),
+    autoLoad: fc.boolean(),
+    shouldLoad: fc.boolean(),
+    meta: scalar,
+  },
+  { requiredKeys: ['guid'] },
+)
+const setSubdoc = fc.record({ op: fc.constant('setSubdoc' as const), map, key, options: subdocOptions })
+const insertSubdoc = fc.record({ op: fc.constant('insertSubdoc' as const), array, options: subdocOptions, pick })
+const callSubdoc = fc.record({ op: fc.constantFrom('loadSubdoc' as const, 'destroySubdoc' as const), map, key })
+
+/** Subdocument entries. */
+const subdocs: Family = {
+  operations: [
+    { weight: 3, arbitrary: setSubdoc },
+    { weight: 1, arbitrary: insertSubdoc },
+    { weight: 1, arbitrary: fc.record({ op: fc.constant('pushSubdoc' as const), array, options: subdocOptions }) },
+    { weight: 2, arbitrary: callSubdoc },
+    { weight: 1, arbitrary: fc.record({ op: fc.constant('within' as const), at: place, choices }) },
+  ],
+  reads: [],
+  finalReads: [],
+}
+
+export const families = [maps, arrays, texts, nested, json, observers, positions, xml, undo, subdocs]
 
 /** Most documents have a manager from the start, and many two. */
 const managing = fc.array(undoManager, { maxLength: 2 })
