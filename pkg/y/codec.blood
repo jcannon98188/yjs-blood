@@ -343,7 +343,16 @@ fn UpdateDecoder.read_string(mut d: UpdateDecoder, mut r: std.bytes.Reader) -> s
 
 /// `read_string` as UTF-16 units, which in v2 may hold half a surrogate pair.
 fn UpdateDecoder.read_units(mut d: UpdateDecoder, mut r: std.bytes.Reader) -> Vec<u16> fails { lib0.Malformed } {
-    if d.v2 { d.string.read()? } else { utf16_of(lib0.read_var_string(mut r)?) }
+    if d.v2 {
+        return d.string.read()?
+    }
+    // As `lib0.read_var_string`, but with no `str` between the bytes and the units: a bulk insert's
+    // text is large.
+    let len = lib0.read_var_uint(mut r)?
+    let .Some(bytes) = r.take(len) else { fail lib0.Malformed {} }
+    let checked = try std.bytes.validate_utf8(bytes)
+    let .Ok(_) = move checked else { fail lib0.Malformed {} }
+    units_of_utf8(bytes)
 }
 
 /// A key as `write_key` writes it, or the number of an earlier one.

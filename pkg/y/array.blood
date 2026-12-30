@@ -210,6 +210,18 @@ priv fn insert_after(
         .None => doc.store.types[parent].start,
     }
     let last = left
+    let plain = for value in values {
+        if !is_plain(value) {
+            break false
+        }
+    } else {
+        true
+    }
+    if plain {
+        // The whole vector becomes the struct's content: no value is copied.
+        let _written = write_run(mut doc, parent, last, right, move values)
+        return
+    }
     let run: Vec<y.Value> = []
     for value in values {
         if value is .Undefined {
@@ -235,6 +247,14 @@ priv fn insert_after(
         run.push(value.clone())
     }
     let _written = write_run(mut doc, parent, last, right, move run)
+}
+
+/// Whether `value` shares a struct with the plain values next to it.
+priv fn is_plain(value: y.Value) -> bool {
+    if value is .Undefined || value is .Binary(_) || value is .Bigint(_) {
+        return false
+    }
+    (try check_content(value)) is .Ok(_)
 }
 
 /// Writes a run of plain values, if there is one, and answers the item now last written.

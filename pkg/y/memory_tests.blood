@@ -1,0 +1,63 @@
+namespace y
+
+// What bulk inserts and loading them may allocate. `std.perf.heap_bytes` counts every allocation
+// this thread has made, so a copy of the values costs here even when it is freed at once.
+
+priv const COUNT: u64 = 10_000
+
+test "inserting many numbers allocates at most 150 bytes a number" {
+    let before = std.perf.heap_bytes()
+    let doc = Doc.new(7, 0)
+    let a = doc.array("a")?
+    doc.transact(.{}, { mut tx => a.push(mut tx, numbers(0, COUNT))? }, { _, _ => {} })?
+    let spent = std.perf.heap_bytes() - before
+    assert a.len(doc) == COUNT
+    assert spent <= 150 * COUNT
+}
+
+test "loading many numbers allocates at most 150 bytes a number" {
+    let source = Doc.new(7, 0)
+    let a = source.array("a")?
+    source.transact(.{}, { mut tx => a.push(mut tx, numbers(0, COUNT))? }, { _, _ => {} })?
+    let update = source.encode_state_as_update([0])?
+    let doc = Doc.new(8, 0)
+    let before = std.perf.heap_bytes()
+    doc.apply_update(update.view_of(), .{}, { _, _ => {} })?
+    let spent = std.perf.heap_bytes() - before
+    assert doc.array("a")?.len(doc) == COUNT
+    assert spent <= 150 * COUNT
+}
+
+priv const LETTERS: u64 = 100_000
+
+test "loading a long string allocates little more than its UTF-16 units" {
+    let source = Doc.new(7, 0)
+    let t = source.text("t")?
+    let letters = std.bytes.Bytes.new()
+    for _ in 0..LETTERS {
+        letters.push_byte('a')
+    }
+    let .Ok(written) = move try letters.to_str() else { assert false }
+    source.transact(.{}, { mut tx => t.insert(mut tx, 0, written)? }, { _, _ => {} })?
+    let update = source.encode_state_as_update([0])?
+    let doc = Doc.new(8, 0)
+    let before = std.perf.heap_bytes()
+    doc.apply_update(update.view_of(), .{}, { _, _ => {} })?
+    let spent = std.perf.heap_bytes() - before
+    assert doc.text("t")?.len(doc) == LETTERS
+    assert spent <= LETTERS * 5 / 2
+}
+
+test "text of every UTF-8 width loads as it was written" {
+    let source = Doc.new(7, 0)
+    let t = source.text("t")?
+    // One, two, three and four bytes a character; the last takes two UTF-16 units.
+    let written = "a\u{e9}\u{20ac}\u{1f600}\u{7ff}\u{800}\u{ffff}\u{10000}\u{10ffff}"
+    source.transact(.{}, { mut tx => t.insert(mut tx, 0, written.clone())? }, { _, _ => {} })?
+    let update = source.encode_state_as_update([0])?
+    let doc = Doc.new(8, 0)
+    doc.apply_update(update.view_of(), .{}, { _, _ => {} })?
+    let loaded = doc.text("t")?
+    assert loaded.len(doc) == 12
+    assert loaded.to_str(doc) == written
+}
