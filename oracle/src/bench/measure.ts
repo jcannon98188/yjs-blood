@@ -158,7 +158,9 @@ export function measure(
   const samples = Array.from({ length: reps }, () => {
     // A young generation of a fixed, small size. V8 otherwise lets it grow to tens of MiB in any run
     // that allocates for long enough, which flattens the growth of a small document.
-    const flags = ['--expose-gc', '--max-semi-space-size=1']
+    // And no JIT compiling on other threads: whether what such a compile sets aside is held at the
+    // peak is down to timing, and moves a small document's figure by more than half.
+    const flags = ['--expose-gc', '--max-semi-space-size=1', '--no-concurrent-recompilation']
     const yjs: Yjs = {
       ...inChild<Omit<Yjs, 'memory'>>([], 'yjs-time', given),
       memory: inChild<{ memory: number }>(flags, 'yjs-memory', given).memory,
