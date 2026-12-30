@@ -1,0 +1,857 @@
+// The undo manager. Ported from yjs 13.6.33, `utils/UndoManager.js`, with `redoItem`, `followRedone`
+// and `keepItem` from `structs/Item.js`, `iterateStructs` from `utils/StructStore.js` and
+// `mergeDeleteSets` from `utils/DeleteSet.js` (MIT, (c) Kevin Jahns and contributors).
+namespace y
+
+/// What a manager records writes to.
+pub enum UndoScope {
+    /// Everything written to the document.
+    Document
+    /// These types and everything in them.
+    Types(Vec<y.Shared>)
+}
+
+/// The origins a manager records.
+pub enum TrackedOrigin {
+    /// This kind and ID.
+    Origin(y.Origin)
+    /// Every origin of this kind.
+    Kind(str)
+}
+
+pub struct UndoOptions {
+    /// Transactions less than this many milliseconds apart are undone as one. The time is what
+    /// `doc.set_time` last gave: without it nothing merges.
+    pub capture_timeout: u64 = 500
+    /// Whose transactions are recorded, besides the manager's own undo and redo.
+    pub tracked_origins: Vec<y.TrackedOrigin> = [.Origin(.{})]
+}
+
+/// An undo manager of one document. It holds no borrow of the document. Its state is in the
+/// document it was made for, so a handle means nothing to any other.
+@derive(Copy, Eq)
+pub struct UndoManager {
+    priv index: u64
+}
+
+/// Deleted or inserted units, as Yjs's `DeleteSet`: the clients in the order its map holds them,
+/// which is the order undo and redo write in, and each one's ranges sorted by clock.
+struct UndoSet {
+    ranges: Vec<Range>
+    /// Where each client's ranges start and end in `ranges`.
+    clients: std.BTreeMap<u64, (u64, u64)>
+}
+
+/// What one undo, or one redo, reverses.
+struct StackItem {
+    insertions: UndoSet
+    deletions: UndoSet
+}
+
+/// What a manager's scope covers.
+struct Reach {
+    /// Whether everything written to the document is in scope.
+    whole: bool
+    /// The types in scope, by index.
+    types: std.BTreeMap<u64, bool>
+}
+
+struct UndoState {
+    reach: Reach
+    tracked: Vec<y.TrackedOrigin>
+    capture_timeout: u64
+    undo_stack: Vec<StackItem>
+    redo_stack: Vec<StackItem>
+    undoing: bool
+    redoing: bool
+    /// Whether a call of `undo` or `redo` that changed something has yet to return. Until it has, as in
+    /// Yjs, one made from an observer takes nothing off a stack and answers for it.
+    popped: bool
+    /// When the last recorded transaction was, or 0 to start a new stack item with the next.
+    last_change: u64
+    /// Records nothing more.
+    destroyed: bool
+}
+
+/// The origin kind of what a manager's undo and redo write.
+const UNDO_KIND: str = "y.UndoManager"
+
+/// The time, in milliseconds, that `capture_timeout` compares.
+pub fn Doc.set_time(mut doc: y.Doc, ms: u64) {
+    doc.time = ms
+}
+
+pub fn Doc.undo_manager(mut doc: y.Doc, scope: y.UndoScope, move options: y.UndoOptions) -> y.UndoManager {
+    let um = y.UndoManager { index: doc.undo.len() }
+    doc.undo.push(UndoState {
+        reach: Reach { whole: scope is .Document, types: std.BTreeMap.new() },
+        tracked: std.mem.replace(mut options.tracked_origins, []),
+        capture_timeout: options.capture_timeout,
+        undo_stack: [],
+        redo_stack: [],
+        undoing: false,
+        redoing: false,
+        popped: false,
+        last_change: 0,
+        destroyed: false,
+    })
+    if scope is .Types(types) {
+        um.add_to_scope(mut doc, types)
+    }
+    um
+}
+
+/// Records writes to these types too.
+pub fn UndoManager.add_to_scope(um: y.UndoManager, mut doc: y.Doc, types: Vec<y.Shared>) {
+    if um.index >= doc.undo.len() {
+        return
+    }
+    for shared in types {
+        let index = index_of_shared(shared)
+        doc.undo[um.index].reach.types.insert(index, true)
+    }
+}
+
+/// The origin of the transactions that `undo` and `redo` run.
+pub fn UndoManager.origin(um: y.UndoManager) -> y.Origin {
+    y.Origin { kind: UNDO_KIND, id: um.index }
+}
+
+pub fn UndoManager.add_tracked_origin(um: y.UndoManager, mut doc: y.Doc, move origin: y.TrackedOrigin) {
+    if um.index < doc.undo.len() {
+        doc.undo[um.index].tracked.push(origin)
+    }
+}
+
+/// Stops recording transactions of this origin, given as it was added.
+pub fn UndoManager.remove_tracked_origin(um: y.UndoManager, mut doc: y.Doc, origin: y.TrackedOrigin) {
+    if um.index >= doc.undo.len() {
+        return
+    }
+    let kept: Vec<y.TrackedOrigin> = []
+    for held in std.mem.replace(mut doc.undo[um.index].tracked, []) {
+        if !same_tracked(held, origin) {
+            kept.push(held.clone())
+        }
+    }
+    doc.undo[um.index].tracked = kept
+}
+
+priv fn same_tracked(a: y.TrackedOrigin, b: y.TrackedOrigin) -> bool {
+    match a {
+        .Origin(origin) => if b is .Origin(other) { origin == other } else { false },
+        .Kind(kind) => if b is .Kind(other) { kind == other } else { false },
+    }
+}
+
+/// Undoes the last stack item that still changes something, as a transaction of the manager's own
+/// origin told to `observe`, and says whether there was one.
+pub fn UndoManager.undo(um: y.UndoManager, mut doc: y.Doc, observe: (mut y.Doc, y.Event) -> ()) -> bool {
+    um.undo_filtered(mut doc, { _ => true }, observe)
+}
+
+/// `undo` with a `gc_filter`, as `transact_filtered` takes one.
+pub fn UndoManager.undo_filtered(
+    um: y.UndoManager,
+    mut doc: y.Doc,
+    gc_filter: (y.ItemInfo) -> bool,
+    observe: (mut y.Doc, y.Event) -> (),
+) -> bool {
+    pop_stack_item(um, mut doc, false, gc_filter, observe)
+}
+
+/// Undoes the last `undo` that still can be, as `undo` does.
+pub fn UndoManager.redo(um: y.UndoManager, mut doc: y.Doc, observe: (mut y.Doc, y.Event) -> ()) -> bool {
+    um.redo_filtered(mut doc, { _ => true }, observe)
+}
+
+pub fn UndoManager.redo_filtered(
+    um: y.UndoManager,
+    mut doc: y.Doc,
+    gc_filter: (y.ItemInfo) -> bool,
+    observe: (mut y.Doc, y.Event) -> (),
+) -> bool {
+    pop_stack_item(um, mut doc, true, gc_filter, observe)
+}
+
+pub fn UndoManager.can_undo(um: y.UndoManager, doc: y.Doc) -> bool {
+    um.index < doc.undo.len() && !doc.undo[um.index].undo_stack.is_empty()
+}
+
+pub fn UndoManager.can_redo(um: y.UndoManager, doc: y.Doc) -> bool {
+    um.index < doc.undo.len() && !doc.undo[um.index].redo_stack.is_empty()
+}
+
+/// Makes the next recorded transaction a stack item of its own.
+pub fn UndoManager.stop_capturing(um: y.UndoManager, mut doc: y.Doc) {
+    if um.index < doc.undo.len() {
+        doc.undo[um.index].last_change = 0
+    }
+}
+
+/// Empties both stacks, in a transaction told to `observe`; none if both are empty.
+pub fn UndoManager.clear(um: y.UndoManager, mut doc: y.Doc, observe: (mut y.Doc, y.Event) -> ()) {
+    um.clear_filtered(mut doc, { _ => true }, observe)
+}
+
+pub fn UndoManager.clear_filtered(
+    um: y.UndoManager,
+    mut doc: y.Doc,
+    gc_filter: (y.ItemInfo) -> bool,
+    observe: (mut y.Doc, y.Event) -> (),
+) {
+    clear_stacks(mut doc, um.index, true, true, gc_filter, observe)
+}
+
+/// Records nothing more. The stacks can still be undone and redone.
+pub fn UndoManager.destroy(um: y.UndoManager, mut doc: y.Doc) {
+    if um.index < doc.undo.len() {
+        doc.undo[um.index].destroyed = true
+    }
+}
+
+priv fn clear_stacks(
+    mut doc: y.Doc,
+    at: u64,
+    undo: bool,
+    redo: bool,
+    gc_filter: (y.ItemInfo) -> bool,
+    observe: (mut y.Doc, y.Event) -> (),
+) {
+    if at >= doc.undo.len() {
+        return
+    }
+    let some_undo = undo && !doc.undo[at].undo_stack.is_empty()
+    let some_redo = redo && !doc.undo[at].redo_stack.is_empty()
+    if !some_undo && !some_redo {
+        return
+    }
+    doc.transact_filtered(.{}, gc_filter, { mut tx =>
+        if undo {
+            for item in std.mem.replace(mut tx.doc.undo[at].undo_stack, []) {
+                release(mut tx.doc, at, item.deletions)
+            }
+        }
+        if redo {
+            for item in std.mem.replace(mut tx.doc.undo[at].redo_stack, []) {
+                release(mut tx.doc, at, item.deletions)
+            }
+        }
+    }, observe)
+}
+
+/// Lets cleanup collect what a dropped stack item kept. Ported from `clearUndoManagerStackItem`.
+priv fn release(mut doc: y.Doc, at: u64, deletions: UndoSet) {
+    let split: Vec<Id> = []
+    for key in items_of(mut doc.store, deletions, mut split) {
+        if in_scope(doc.store, doc.undo[at].reach, key) {
+            keep_item(mut doc.store, key, false)
+        }
+    }
+    doc.current.split.append_move(move split)
+}
+
+/// Every item of the set, cut to its bounds. `split` takes what cleanup has to join again.
+priv fn items_of(mut store: Store, set: UndoSet, mut split: Vec<Id>) -> Vec<std.SlotMap.Key<Item>> {
+    let items: Vec<std.SlotMap.Key<Item>> = []
+    for range in set.ranges {
+        for_each_struct(mut store, range, mut split, { store, key, _ =>
+            if !(item(store, key).content is .Gc) {
+                items.push(key)
+            }
+        })
+    }
+    items
+}
+
+/// Calls `f` with each struct of `range`, cutting the first and last to its bounds. Ported from
+/// `iterateDeletedStructs` and `iterateStructs`: `f` may cut structs too, and the position in the
+/// client's list is followed as Yjs follows it.
+priv fn for_each_struct(
+    mut store: Store,
+    range: Range,
+    mut split: Vec<Id>,
+    f: (mut Store, std.SlotMap.Key<Item>, mut Vec<Id>) -> (),
+) {
+    let .Some(client) = store.client_index.get_cloned(range.client) else { return }
+    if range.len == 0 || range.clock >= client_state(store, client) {
+        return
+    }
+    let end = range.clock + range.len
+    let index = clean_start_index(mut store, client, range.clock, mut split)
+    loop () {
+        let key = store.clients[client].structs[index]
+        index += 1
+        let found = item(store, key)
+        if end < found.id.clock + found.len {
+            let _right = clean_start_index(mut store, client, end, mut split)
+        }
+        f(mut store, key, mut split)
+        if index >= store.clients[client].structs.len()
+            || item(store, store.clients[client].structs[index]).id.clock >= end
+        {
+            break
+        }
+    }
+}
+
+/// The position of the struct that starts at `clock`, cutting one in two if need be.
+priv fn clean_start_index(mut store: Store, client: u64, clock: u64, mut split: Vec<Id>) -> u64 {
+    let index = find_index(store, client, clock)
+    let key = store.clients[client].structs[index]
+    let start = item(store, key).id.clock
+    if start < clock && !is_gc(store, .Some(key)) {
+        let (_right, id) = split_item(mut store, key, clock - start)
+        split.push(id)
+        return index + 1
+    }
+    index
+}
+
+/// Yjs's `getItemCleanStart`.
+priv fn item_from(mut store: Store, id: Id, mut split: Vec<Id>) -> std.SlotMap.Key<Item> {
+    let .Some(client) = store.client_index.get_cloned(id.client) else { assert false }
+    let index = clean_start_index(mut store, client, id.clock, mut split)
+    store.clients[client].structs[index]
+}
+
+/// The struct that now stands for the unit at `id`, after every redo of it, and how far into the
+/// struct the unit is. Ported from `followRedone`.
+priv fn follow_redone(store: Store, id: Id) -> (std.SlotMap.Key<Item>, u64) {
+    loop (next: Id = id, diff: u64 = 0) {
+        let at = Id { client: next.client, clock: next.clock + diff }
+        let key = struct_at(store, at)
+        let found = item(store, key)
+        let into = at.clock - found.id.clock
+        let .Some(redone) = found.redone else { return (key, into) }
+        continue(redone, into)
+    }
+}
+
+/// Keeps cleanup from collecting an item and the items that hold the types around it, or lets it.
+priv fn keep_item(mut store: Store, key: std.SlotMap.Key<Item>, keep: bool) {
+    loop (at: std.SlotMap.Key<Item> = key) {
+        if item(store, at).keep == keep {
+            return
+        }
+        let place = slot(store, at)
+        let items = store.items.values_mut()
+        items[place].keep = keep
+        let parent = item(store, at).parent
+        let .Some(holder) = holder_of(store, parent) else { return }
+        continue(holder)
+    }
+}
+
+/// Whether the item is in a type of the manager's scope, or inside one.
+priv fn in_scope(store: Store, reach: Reach, key: std.SlotMap.Key<Item>) -> bool {
+    reach.whole || type_in_scope(store, reach, item(store, key).parent)
+}
+
+priv fn type_in_scope(store: Store, reach: Reach, ty: u64) -> bool {
+    loop (at: u64 = ty) {
+        if reach.types.contains(at) {
+            return true
+        }
+        let .Some(holder) = holder_of(store, at) else { return false }
+        continue(item(store, holder).parent)
+    }
+}
+
+priv fn tracks(state: UndoState, at: u64, origin: y.Origin) -> bool {
+    if origin.kind == UNDO_KIND && origin.id == at {
+        return true
+    }
+    for tracked in state.tracked {
+        let found = match tracked {
+            .Origin(other) => origin == other,
+            .Kind(kind) => origin.kind == kind,
+        }
+        if found {
+            return true
+        }
+    }
+    false
+}
+
+priv fn empty_set() -> UndoSet {
+    UndoSet { ranges: [], clients: std.BTreeMap.new() }
+}
+
+/// Adds a range that does not start before the last one of its client, whose ranges are the last.
+priv fn add_range(mut set: UndoSet, range: Range) {
+    let start = match set.clients.get_cloned(range.client) {
+        .Some(bounds) => bounds.0,
+        .None => set.ranges.len(),
+    }
+    push_range(mut set.ranges, range)
+    set.clients.insert(range.client, (start, set.ranges.len()))
+}
+
+/// What a transaction deleted: `sorted` by client and clock, the clients in `order`.
+priv fn deletions_of(sorted: Vec<Range>, order: Vec<u64>) -> UndoSet {
+    let found: std.BTreeMap<u64, (u64, u64)> = std.BTreeMap.new()
+    for i in 0..sorted.len() {
+        let client = sorted[i].client
+        let start = match found.get_cloned(client) {
+            .Some(bounds) => bounds.0,
+            .None => i,
+        }
+        found.insert(client, (start, i + 1))
+    }
+    let set = empty_set()
+    for client in order {
+        add_client(mut set, client, sorted, found)
+    }
+    // Any the order missed, as when the manager was made while the transaction was being reported.
+    for range in sorted {
+        add_client(mut set, range.client, sorted, found)
+    }
+    set
+}
+
+/// Adds the ranges of `client`, which `found` places in `sorted`, unless the set has them.
+priv fn add_client(mut set: UndoSet, client: u64, sorted: Vec<Range>, found: std.BTreeMap<u64, (u64, u64)>) {
+    if set.clients.contains(client) {
+        return
+    }
+    if found.get_cloned(client) is .Some(bounds) {
+        for i in bounds.0..bounds.1 {
+            add_range(mut set, sorted[i])
+        }
+    }
+}
+
+/// What a transaction wrote, the clients in the order the store holds them, as Yjs's state vector.
+priv fn insertions_of(store: Store, before: Vec<u64>, after: Vec<u64>) -> UndoSet {
+    let set = empty_set()
+    for client in 0..after.len() {
+        let was = if client < before.len() { before[client] } else { 0 }
+        if after[client] > was {
+            add_range(mut set, Range { client: store.clients[client].id, clock: was, len: after[client] - was })
+        }
+    }
+    set
+}
+
+/// Ported from `mergeDeleteSets`.
+priv fn merge_sets(a: UndoSet, b: UndoSet) -> UndoSet {
+    let set = empty_set()
+    merge_into(mut set, a, b)
+    merge_into(mut set, b, a)
+    set
+}
+
+/// Adds each client of `first` that `set` lacks, with its ranges in both.
+priv fn merge_into(mut set: UndoSet, first: UndoSet, second: UndoSet) {
+    for range in first.ranges {
+        let client = range.client
+        if set.clients.contains(client) {
+            continue
+        }
+        let ranges: Vec<Range> = []
+        for source in [first.clients.get_cloned(client), .None] {
+            if source is .Some(bounds) {
+                for i in bounds.0..bounds.1 {
+                    ranges.push(first.ranges[i])
+                }
+            }
+        }
+        if second.clients.get_cloned(client) is .Some(bounds) {
+            for i in bounds.0..bounds.1 {
+                ranges.push(second.ranges[i])
+            }
+        }
+        ranges.sort_by({ x, y => x.clock.cmp(y.clock) })
+        for found in ranges {
+            add_range(mut set, found)
+        }
+    }
+}
+
+priv fn set_holds(set: UndoSet, id: Id) -> bool {
+    let .Some(bounds) = set.clients.get_cloned(id.client) else { return false }
+    loop (low: u64 = bounds.0, high: u64 = bounds.1) {
+        if low == high {
+            return false
+        }
+        let mid = low + (high - low) / 2
+        let range = set.ranges[mid]
+        if id.clock < range.clock {
+            continue(low, mid)
+        }
+        if id.clock >= range.clock + range.len {
+            continue(mid + 1, high)
+        }
+        return true
+    }
+}
+
+/// What each manager does as a transaction is about to be reported as `AfterTransaction`: Yjs's
+/// `afterTransaction` listener. `changed` holds the types whose observers were called, `after` the
+/// states when the body was done and `order` the clients in the order it first deleted from them.
+priv fn capture(
+    mut doc: y.Doc,
+    changed: Vec<u64>,
+    after: Vec<u64>,
+    order: Vec<u64>,
+    gc_filter: (y.ItemInfo) -> bool,
+    observe: (mut y.Doc, y.Event) -> (),
+) {
+    for at in 0..doc.undo.len() {
+        if doc.undo[at].destroyed || !tracks(doc.undo[at], at, doc.reporting.origin) {
+            continue
+        }
+        if !doc.undo[at].reach.whole && !any_in_scope(doc.store, doc.undo[at].reach, changed) {
+            continue
+        }
+        let undoing = doc.undo[at].undoing
+        let redoing = doc.undo[at].redoing
+        if undoing {
+            // The next undo starts a stack item of its own.
+            doc.undo[at].last_change = 0
+        } else if !redoing {
+            clear_stacks(mut doc, at, false, true, gc_filter, observe)
+        }
+        let insertions = insertions_of(doc.store, doc.reporting.before, after)
+        let deletions = deletions_of(doc.reporting.deleted, order)
+        let split: Vec<Id> = []
+        for key in items_of(mut doc.store, deletions, mut split) {
+            if in_scope(doc.store, doc.undo[at].reach, key) {
+                keep_item(mut doc.store, key, true)
+            }
+        }
+        doc.reporting.split.append_move(move split)
+        let now = doc.time
+        let last = doc.undo[at].last_change
+        let soon = last > 0 && (now < last || now - last < doc.undo[at].capture_timeout)
+        let top: Option<StackItem> = .None
+        if soon && !undoing && !redoing {
+            top = pop_last(mut doc.undo[at].undo_stack)
+        }
+        let added = match move top {
+            .Some(previous) => StackItem {
+                insertions: merge_sets(previous.insertions, insertions),
+                deletions: merge_sets(previous.deletions, deletions),
+            },
+            .None => StackItem { insertions, deletions },
+        }
+        if undoing {
+            doc.undo[at].redo_stack.push(move added)
+        } else {
+            doc.undo[at].undo_stack.push(move added)
+        }
+        if !undoing && !redoing {
+            doc.undo[at].last_change = now
+        }
+    }
+}
+
+priv fn any_in_scope(store: Store, reach: Reach, changed: Vec<u64>) -> bool {
+    for ty in changed {
+        if type_in_scope(store, reach, ty) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn pop_stack_item(
+    um: y.UndoManager,
+    mut doc: y.Doc,
+    redo: bool,
+    gc_filter: (y.ItemInfo) -> bool,
+    observe: (mut y.Doc, y.Event) -> (),
+) -> bool {
+    let at = um.index
+    if at >= doc.undo.len() {
+        return false
+    }
+    // Set before the transaction opens, where an observer can already call one of the two.
+    if redo {
+        doc.undo[at].redoing = true
+    } else {
+        doc.undo[at].undoing = true
+    }
+    // The transaction runs even when the stack is empty, as in Yjs.
+    doc.transact_filtered(um.origin(), gc_filter, { mut tx =>
+        while !tx.doc.undo[at].popped {
+            let popped = if redo { pop_last(mut tx.doc.undo[at].redo_stack) } else { pop_last(mut tx.doc.undo[at].undo_stack) }
+            let .Some(entry) = move popped else { break }
+            tx.doc.undo[at].popped = reverse(mut tx.doc, at, entry)
+        }
+        forget_places(mut tx.doc)
+    }, observe)
+    if redo {
+        doc.undo[at].redoing = false
+    } else {
+        doc.undo[at].undoing = false
+    }
+    let performed = doc.undo[at].popped
+    doc.undo[at].popped = false
+    performed
+}
+
+/// Yjs drops the search markers of each sequence the transaction has changed so far.
+priv fn forget_places(mut doc: y.Doc) {
+    for i in 0..doc.store.changed.types.len() {
+        let index = doc.store.changed.types[i].index
+        if doc.store.changed.types[i].seq && doc.store.types[index].markers.is_some() {
+            doc.store.types[index].markers = .Some(without_places(mut doc.store, index))
+        }
+    }
+}
+
+/// Deletes what the stack item's transactions wrote and writes again what they deleted. Says
+/// whether that changed anything.
+priv fn reverse(mut doc: y.Doc, at: u64, entry: StackItem) -> bool {
+    // Out of the document while the callbacks below read it: they cut structs as they go.
+    let reach = std.mem.replace(mut doc.undo[at].reach, Reach { whole: false, types: std.BTreeMap.new() })
+    let split: Vec<Id> = []
+    let to_delete: Vec<std.SlotMap.Key<Item>> = []
+    for range in entry.insertions.ranges {
+        for_each_struct(mut doc.store, range, mut split, { mut store, key, mut split =>
+            let found = item(store, key)
+            if !(found.content is .Gc) {
+                let target = key
+                if found.redone.is_some() {
+                    let (latest, into) = follow_redone(store, found.id)
+                    target = latest
+                    if into > 0 {
+                        let start = item(store, latest).id
+                        target = item_from(mut store, Id { client: start.client, clock: start.clock + into }, mut split)
+                    }
+                }
+                if !item(store, target).deleted && in_scope(store, reach, target) {
+                    to_delete.push(target)
+                }
+            }
+        })
+    }
+    // In the order found, each once.
+    let to_redo: Vec<std.SlotMap.Key<Item>> = []
+    let redoable: std.BTreeMap<u64, bool> = std.BTreeMap.new()
+    for range in entry.deletions.ranges {
+        for_each_struct(mut doc.store, range, mut split, { store, key, _ =>
+            let found = item(store, key)
+            if !(found.content is .Gc) && in_scope(store, reach, key)
+                && !set_holds(entry.insertions, found.id) && !redoable.contains(slot(store, key))
+            {
+                redoable.insert(slot(store, key), true)
+                to_redo.push(key)
+            }
+        })
+    }
+    doc.current.split.append_move(move split)
+    doc.undo[at].reach = reach
+    let performed = false
+    for key in to_redo {
+        if redo_item(mut doc, at, key, redoable, entry.insertions) {
+            performed = true
+        }
+    }
+    // In reverse, so that what is in a type goes before the type.
+    for i in 0..to_delete.len() {
+        delete_item(mut doc.store, mut doc.current.deleted, to_delete[to_delete.len() - 1 - i])
+        performed = true
+    }
+    performed
+}
+
+/// Writes a deleted item again, and first the deleted types around it that the stack item deleted
+/// too. Says whether it is written, now or before. Ported from `redoItem`, with a list for its
+/// recursion, as peers choose how deep types nest.
+priv fn redo_item(
+    mut doc: y.Doc,
+    at: u64,
+    key: std.SlotMap.Key<Item>,
+    redoable: std.BTreeMap<u64, bool>,
+    insertions: UndoSet,
+) -> bool {
+    // The item, then each deleted holder that has to be written first.
+    let chain: Vec<std.SlotMap.Key<Item>> = [key]
+    loop (current: std.SlotMap.Key<Item> = key) {
+        if item(doc.store, current).redone.is_some() {
+            break
+        }
+        let .Some(holder) = holder_of(doc.store, item(doc.store, current).parent) else { break }
+        let found = item(doc.store, holder)
+        if !found.deleted || found.redone.is_some() {
+            break
+        }
+        if !redoable.contains(slot(doc.store, holder)) {
+            return false
+        }
+        chain.push(holder)
+        continue(holder)
+    }
+    for i in 0..chain.len() {
+        if !redo_one(mut doc, at, chain[chain.len() - 1 - i], insertions) {
+            return false
+        }
+    }
+    true
+}
+
+/// `redo_item` of an item whose holder is there or has been written again.
+priv fn redo_one(mut doc: y.Doc, at: u64, key: std.SlotMap.Key<Item>, insertions: UndoSet) -> bool {
+    let split: Vec<Id> = []
+    let done = redo_into(mut doc, at, key, insertions, mut split)
+    doc.current.split.append_move(move split)
+    done
+}
+
+priv fn redo_into(
+    mut doc: y.Doc,
+    at: u64,
+    key: std.SlotMap.Key<Item>,
+    insertions: UndoSet,
+    mut split: Vec<Id>,
+) -> bool {
+    if item(doc.store, key).redone is .Some(redone) {
+        let _cut = item_from(mut doc.store, redone, mut split)
+        return true
+    }
+    let original = item(doc.store, key).parent
+    let sub = item(doc.store, key).sub.clone()
+    // The item that holds the type to write into; none for a root.
+    let holder = holder_of(doc.store, original)
+    if holder is .Some(first) && item(doc.store, first).deleted {
+        let latest = first
+        while item(doc.store, latest).redone is .Some(redone) {
+            latest = item_from(mut doc.store, redone, mut split)
+        }
+        holder = .Some(latest)
+    }
+    let parent: u64 = original
+    if holder is .Some(found) {
+        let .Type(inner) = item(doc.store, found).content else { return false }
+        parent = inner
+    }
+    let left: Option<std.SlotMap.Key<Item>> = .None
+    let right: Option<std.SlotMap.Key<Item>> = .None
+    if sub is .Some(name) {
+        let next = item(doc.store, key).right
+        if next is .Some(_) {
+            let current = key
+            while item(doc.store, current).right is .Some(after) {
+                let found = item(doc.store, after)
+                if found.redone.is_none() && !set_holds(insertions, found.id)
+                    && !stack_deletes(doc.undo[at].undo_stack, found.id)
+                    && !stack_deletes(doc.undo[at].redo_stack, found.id)
+                {
+                    break
+                }
+                current = after
+                while item(doc.store, current).redone is .Some(redone) {
+                    current = item_from(mut doc.store, redone, mut split)
+                }
+            }
+            // Another client has written under the key since.
+            if item(doc.store, current).right.is_some() {
+                return false
+            }
+            left = .Some(current)
+        } else {
+            left = doc.store.types[parent].map.get_cloned(name)
+        }
+        // A left in another type would mislead a peer about where this goes.
+        if left is .Some(found) && holder_of(doc.store, item(doc.store, found).parent) != holder {
+            left = doc.store.types[parent].map.get_cloned(name)
+        }
+    } else {
+        left = item(doc.store, key).left
+        right = .Some(key)
+        // The nearest on each side that is, or was written again, in the type written into.
+        while left is .Some(beside) {
+            if traced(mut doc.store, beside, holder, mut split) is .Some(found) {
+                left = .Some(found)
+                break
+            }
+            left = item(doc.store, beside).left
+        }
+        while right is .Some(beside) {
+            if traced(mut doc.store, beside, holder, mut split) is .Some(found) {
+                right = .Some(found)
+                break
+            }
+            right = item(doc.store, beside).right
+        }
+    }
+    let origin: Option<Id> = match left {
+        .Some(k) => .Some(last_id(item(doc.store, k))),
+        .None => .None,
+    }
+    let right_origin: Option<Id> = match right {
+        .Some(k) => .Some(item(doc.store, k).id),
+        .None => .None,
+    }
+    let client = doc.client_id
+    let id = Id { client, clock: state(doc.store, client) }
+    let len = item(doc.store, key).len
+    let content = copy_content(mut doc.store, key, id)
+    let place = slot(doc.store, key)
+    let items = doc.store.items.values_mut()
+    items[place].redone = .Some(id)
+    integrate(mut doc.store, mut doc.current.deleted, NewItem {
+        id,
+        len,
+        origin,
+        right_origin,
+        left,
+        right,
+        parent,
+        sub,
+        content: move content,
+    })
+    keep_item(mut doc.store, struct_at(doc.store, id), true)
+    true
+}
+
+/// The item, or the first of its redos, that is in the type `holder` holds, or in a root if none.
+priv fn traced(
+    mut store: Store,
+    key: std.SlotMap.Key<Item>,
+    holder: Option<std.SlotMap.Key<Item>>,
+    mut split: Vec<Id>,
+) -> Option<std.SlotMap.Key<Item>> {
+    loop (at: std.SlotMap.Key<Item> = key) {
+        if holder_of(store, item(store, at).parent) == holder {
+            return .Some(at)
+        }
+        let .Some(redone) = item(store, at).redone else { return .None }
+        continue(item_from(mut store, redone, mut split))
+    }
+}
+
+priv fn stack_deletes(stack: Vec<StackItem>, id: Id) -> bool {
+    for entry in stack {
+        if set_holds(entry.deletions, id) {
+            return true
+        }
+    }
+    false
+}
+
+/// The content of a redone item: Yjs's `content.copy()`. A shared type comes back empty, and what
+/// was in it is written into the copy afterwards.
+priv fn copy_content(mut store: Store, key: std.SlotMap.Key<Item>, id: Id) -> Content {
+    let found = item(store, key)
+    match found.content {
+        .Any(values) => .Any(values.clone()),
+        .Json(values) => .Json(values.clone()),
+        .Binary(bytes) => .Binary(bytes.clone()),
+        .String(units) => .String(units.clone()),
+        .Deleted => .Deleted,
+        .Format { key: name, value, object } => .Format { key: name.clone(), value: value.clone(), object },
+        .Embed(value) => .Embed(value.clone()),
+        .Type(index) => {
+            let kind = store.types[index].kind
+            let tag = store.types[index].tag.clone()
+            let copy = add_type(mut store, "", kind, .Some(id))
+            store.types[copy].tag = tag
+            .Type(copy)
+        }
+        .Gc => assert false,
+    }
+}

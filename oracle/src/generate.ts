@@ -395,7 +395,51 @@ const xml: Family = {
   ],
 }
 
-export const families = [maps, arrays, texts, nested, json, observers, positions, xml]
+// Few, so that managers track the same ones.
+const origin = fc.constantFrom({ kind: '', id: 0 }, { kind: 'a', id: 0 }, { kind: 'a', id: 1 }, { kind: 'b', id: 0 })
+const tracked = fc.oneof(origin, fc.constantFrom({ kind: 'a' }, { kind: 'b' }))
+/** Mostly whole roots, so that writes land in a manager's scope. */
+const scopePlaces = fc.array(
+  fc.oneof({ weight: 3, arbitrary: place.map((place) => ({ ...place, picks: [] })) }, { weight: 1, arbitrary: place }),
+  { minLength: 1, maxLength: 4 },
+)
+const undoManager = fc.record(
+  {
+    op: fc.constant('undoManager' as const),
+    doc,
+    scope: fc.oneof({ weight: 2, arbitrary: scopePlaces }, { weight: 1, arbitrary: fc.constant(null) }),
+    // Left out for the default.
+    tracked: fc.array(tracked, { maxLength: 3 }),
+    captureTimeout: fc.constantFrom(0, 500),
+  },
+  { requiredKeys: ['op', 'doc', 'scope', 'captureTimeout'] },
+)
+/** A manager by its number, whichever it falls on. */
+const manager = fc.nat(5)
+const call = <Op extends string>(op: Op) => fc.record({ op: fc.constant(op), manager })
+
+/** Undo managers, and what they take back. */
+const undo: Family = {
+  operations: [],
+  reads: [
+    { weight: 2, arbitrary: undoManager },
+    { weight: 2, arbitrary: fc.record({ op: fc.constant('setTime' as const), doc, ms: fc.nat(3000) }) },
+    { weight: 6, arbitrary: call('undo' as const) },
+    { weight: 4, arbitrary: call('redo' as const) },
+    { weight: 1, arbitrary: call('clear' as const) },
+    { weight: 1, arbitrary: call('stopCapturing' as const) },
+    { weight: 1, arbitrary: call('destroy' as const) },
+    { weight: 1, arbitrary: call('canUndo' as const) },
+    { weight: 1, arbitrary: fc.record({ op: fc.constant('addToScope' as const), manager, types: scopePlaces }) },
+    { weight: 1, arbitrary: fc.record({ op: fc.constant('track' as const), manager, remove: fc.boolean(), tracked }) },
+  ],
+  finalReads: [],
+}
+
+export const families = [maps, arrays, texts, nested, json, observers, positions, xml, undo]
+
+/** Most documents have a manager from the start, and many two. */
+const managing = fc.array(undoManager, { maxLength: 2 })
 
 /** Most documents are watched from the start. */
 const watching = fc.oneof(
@@ -441,6 +485,8 @@ const reaction: fc.Arbitrary<Reaction> = fc.oneof(
   { weight: 1, arbitrary: fc.record({ on: event, fragment: fc.constantFrom('f', 'g', 'p', 'q') }) },
   { weight: 1, arbitrary: fc.record({ on: event, element: fc.constantFrom('e', 'p', 'r') }) },
   { weight: 2, arbitrary: fc.record({ on: event, at: fc.nat(99) }) },
+  { weight: 1, arbitrary: fc.record({ on: event, undo: fc.nat(5) }) },
+  { weight: 1, arbitrary: fc.record({ on: event, redo: fc.nat(5) }) },
 )
 
 /** Calls for the observer to make, writing as it is told. */
@@ -448,6 +494,7 @@ const react = fc.record({ op: fc.constant('react' as const), doc, reactions: fc.
 
 export const step: fc.Arbitrary<Step> = fc.oneof(
   { weight: 6, arbitrary: fc.record({ op: fc.constant('transact' as const), doc, ops: operations }) },
+  { weight: 2, arbitrary: fc.record({ op: fc.constant('transact' as const), doc, ops: operations, origin }) },
   { weight: 2, arbitrary: react },
   ...families.flatMap((family) => family.reads),
   { weight: 2, arbitrary: toolStep },
@@ -468,15 +515,23 @@ export const options = fc.oneof(
 const reportV2: Step = { op: 'reportV2' }
 
 /** What scripts are made of: their steps, their observers, and the reads they end with. */
-type World = { step: fc.Arbitrary<Step>; watching: fc.Arbitrary<Step[]>; finalReads: Step[] }
+type World = {
+  step: fc.Arbitrary<Step>
+  watching: fc.Arbitrary<Step[]>
+  /** The managers made before anything is written. */
+  managing: fc.Arbitrary<Step[]>
+  finalReads: Step[]
+}
 
 /** One peer: transactions and reads, then everything it holds. */
-const onePeer = ({ step, watching, finalReads }: World): fc.Arbitrary<Script> => fc
-  .tuple(fc.maxSafeNat(), options, watching, fc.array(step, { minLength: 1, maxLength: 12, size: 'max' }))
-  .map(([clientID, options, watching, steps]) => [
+const onePeer = ({ step, watching, managing, finalReads }: World): fc.Arbitrary<Script> => fc
+  .tuple(fc.maxSafeNat(), options, watching, managing, fc.array(step, { minLength: 1, maxLength: 12, size: 'max' }))
+  .map(([clientID, options, watching, managing, steps]) => [
+
     reportV2,
     { op: 'newDoc', clientID, ...options },
     ...watching,
+    ...managing,
     // A tool step reads the updates again, where Yjs keeps a `__proto__` key as a prototype.
     ...(steps.some((step) => step.op === 'tool') ? withoutProto(steps) : steps),
     ...finalReads,
@@ -537,14 +592,15 @@ const peerDocs: fc.Arbitrary<NewDoc[]> = fc
  * Two to five peers that edit and exchange updates, in order or not, in either format. Each is read as
  * it is, then given everything and read again.
  */
-const manyPeers = ({ step, watching, finalReads }: World): fc.Arbitrary<Script> => peerDocs.chain((peers) =>
+const manyPeers = ({ step, watching, managing, finalReads }: World): fc.Arbitrary<Script> => peerDocs.chain((peers) =>
   fc
     .tuple(
       fc.array(peerStep(step, peers.length), { minLength: 1, maxLength: 24, size: 'max' }),
       fc.array(fc.boolean(), { minLength: peers.length, maxLength: peers.length }),
       watching,
+      managing,
     )
-    .map(([steps, v2, watching]) => {
+    .map(([steps, v2, watching, managing]) => {
       const docs = peers.map((_, doc) => doc)
       const state = (doc: number): Step[] => [
         ...finalReads.map((read) => ({ ...read, doc }) as Step),
@@ -556,6 +612,7 @@ const manyPeers = ({ step, watching, finalReads }: World): fc.Arbitrary<Script> 
         reportV2,
         ...peers,
         ...docs.flatMap((doc) => watching.map((step) => structuredClone({ ...step, doc }) as Step)),
+        ...docs.flatMap((doc) => managing.map((step) => structuredClone({ ...step, doc }) as Step)),
         ...withoutProto(steps),
         ...docs.flatMap(state),
         // More than any script's transactions report.
@@ -565,7 +622,7 @@ const manyPeers = ({ step, watching, finalReads }: World): fc.Arbitrary<Script> 
     }),
 )
 
-const everything: World = { step, watching, finalReads: families.flatMap((family) => family.finalReads) }
+const everything: World = { step, watching, managing, finalReads: families.flatMap((family) => family.finalReads) }
 
 export const scripts: fc.Arbitrary<Script> = fc.oneof(onePeer(everything), manyPeers(everything))
 
@@ -597,6 +654,7 @@ const xmlWorld: World = {
     { weight: 1, arbitrary: fc.record({ op: fc.constant('nestedRead' as const), doc, at: xmlPlace }) },
   ),
   watching: fc.oneof({ weight: 1, arbitrary: xmlRoots }, { weight: 1, arbitrary: watching }),
+  managing: fc.constant([]),
   finalReads: [...xml.finalReads, { op: 'events', doc: 0 }],
 }
 

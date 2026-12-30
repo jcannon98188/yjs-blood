@@ -47,6 +47,19 @@ function name(step: Step): string {
       return `${step.v2 ? 'v2 ' : ''}sync from doc ${step.from} to doc ${step.to}`
     case 'transact':
       return `updates of a transaction on doc ${step.doc}`
+    case 'undoManager':
+      return `new undo manager of doc ${step.doc}`
+    case 'setTime':
+      return `time of doc ${step.doc}`
+    case 'undo':
+    case 'redo':
+    case 'clear':
+    case 'stopCapturing':
+    case 'destroy':
+    case 'canUndo':
+    case 'addToScope':
+    case 'track':
+      return `${step.op} of undo manager ${step.manager}`
     case 'mapGet':
     case 'mapHas':
       return `${step.op} ${inspect(step.map)} ${inspect(step.key)} of doc ${step.doc}`

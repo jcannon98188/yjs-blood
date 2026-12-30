@@ -30,6 +30,9 @@ pub struct Doc {
     priv update: Vec<u8>
     priv reported: Option<Reported>
     priv update_v2: Vec<u8>
+    /// The undo managers, in the order they were made, and the time their merging goes by.
+    priv undo: Vec<UndoState>
+    priv time: u64
 }
 
 /// The app chooses the client ID, at most 2^53 - 1, and a seed: the library draws no randomness.
@@ -50,5 +53,7 @@ pub fn Doc.new(client_id: u64, seed: u64) -> Doc {
         update: [],
         reported: .None,
         update_v2: [],
+        undo: [],
+        time: 0,
     }
 }

@@ -6,6 +6,8 @@ import { observerOracle } from './observe.ts'
 import { syncOracle } from './sync.ts'
 import { toolOracle } from './tools.ts'
 import { positionOracle } from './positions.ts'
+import { undoOracle } from './undo.ts'
+import { at } from './clock.ts'
 import { isShared, kindIndex, kindOf, newType, rootType, type Shared } from './kinds.ts'
 import { isNode, readXml } from './xml.ts'
 import type { ArrayOperation, GcFilter, NestedOperation, Operation, Pick, Place, Reaction, Result, Script, Source, Step, TextOperation, Value, XmlOperation } from './script.ts'
@@ -583,13 +585,13 @@ function collecting(doc: Y.Doc, v2: boolean, reports: (Report | null)[], use: ()
 }
 
 /** The updates the document reports for one transaction. A body that fails keeps what it wrote. */
-function transact(docs: Docs, operations: Operation[], v2: boolean): (Report | null)[] {
+function transact(docs: Docs, operations: Operation[], v2: boolean, origin: object | null): (Report | null)[] {
   const doc = docs.all[docs.current]
   const updates: (Report | null)[] = []
   let failed = false
   collecting(doc, v2, updates, () => {
   try {
-    doc.transact(() => apply(docs, operations))
+    doc.transact(() => apply(docs, operations), origin)
   } catch (error) {
     if (!expected(error)) throw error
     failed = true
@@ -711,7 +713,9 @@ export function runKeeping(script: Script, docs: Y.Doc[]): Result[] {
   const react = (doc: Y.Doc, reaction: Reaction) => {
     const index = docs.indexOf(doc)
     try {
-      if ('ops' in reaction) {
+      if ('undo' in reaction || 'redo' in reaction) {
+        undo.react(reaction)
+      } else if ('ops' in reaction) {
         if (twins.get(index) === doc.clientID) reaction.ops = []
         doc.transact(() => apply({ all: docs, current: index }, reaction.ops))
       } else if (!('at' in reaction)) {
@@ -750,7 +754,31 @@ export function runKeeping(script: Script, docs: Y.Doc[]): Result[] {
       return update === undefined ? [] : receive(docs[to], update, v2)
     })
   const position = positionOracle(docs, find, deepWellFormed)
-  const run = () => script.map((step): Result => {
+  const undo = undoOracle(docs, {
+    find,
+    expected,
+    reporting: (doc, call) => {
+      const updates: (Report | null)[] = []
+      collecting(doc, reportV2, updates, () => observer.during(doc, call))
+      keep(updates)
+      return updates
+    },
+  })
+  /** Puts the updates a call reported on the log. */
+  const keep = (updates: (Report | null)[]) => {
+    for (const update of updates) {
+      if (update instanceof Uint8Array) logV2[log.push(update) - 1] = undefined
+      else if (update !== null) logV2[log.length - 1] = update[0]
+    }
+  }
+  /** The document a step writes to or is about, whose time its managers read. */
+  const stepped = (step: Step): Y.Doc | undefined =>
+    'to' in step && (step.op === 'deliver' || step.op === 'redeliver' || step.op === 'sync')
+      ? docs[step.to]
+      : 'doc' in step
+        ? docs[step.doc]
+        : undefined
+  const answer = (step: Step): Result => {
     switch (step.op) {
       case 'newDoc': {
         const doc = new Y.Doc({ gc: step.gc ?? true, gcFilter: step.gcFilter ? gcFilters[step.gcFilter] : () => true })
@@ -787,11 +815,9 @@ export function runKeeping(script: Script, docs: Y.Doc[]): Result[] {
       case 'transact': {
         // Written into the script, so that the port is given the same.
         if (twins.get(step.doc) === docs[step.doc].clientID) step.ops = []
-        const updates = observer.during(docs[step.doc], () => transact({ all: docs, current: step.doc }, step.ops, reportV2))
-        for (const update of updates) {
-          if (update instanceof Uint8Array) logV2[log.push(update) - 1] = undefined
-          else if (update !== null) logV2[log.length - 1] = update[0]
-        }
+        const origin = step.origin ? undo.origin(step.origin) : null
+        const updates = observer.during(docs[step.doc], () => transact({ all: docs, current: step.doc }, step.ops, reportV2, origin))
+        keep(updates)
         return { kind: 'value', value: updates }
       }
       case 'deliver': {
@@ -815,6 +841,8 @@ export function runKeeping(script: Script, docs: Y.Doc[]): Result[] {
         observer.observe(step.doc, step.within, step.deltas)
         return { kind: 'nothing' }
       case 'react':
+        // Written into the script, so that the port is given the same.
+        step.reactions = undo.reactions(docs[step.doc], step.reactions)
         observer.react(step.doc, step.reactions)
         return { kind: 'nothing' }
       case 'events':
@@ -869,9 +897,26 @@ export function runKeeping(script: Script, docs: Y.Doc[]): Result[] {
         return sync(step)
       case 'syncRead':
         return observer.during(docs[step.doc], () => sync(step))
+      case 'undoManager':
+      case 'setTime':
+      case 'undo':
+      case 'redo':
+      case 'clear':
+      case 'stopCapturing':
+      case 'destroy':
+      case 'canUndo':
+      case 'addToScope':
+      case 'track':
+        return undo.step(step)
       default:
         return awareness(step)
     }
-  })
+  }
+  const run = () =>
+    script.map((step): Result => {
+      // The managers' own steps set the time themselves.
+      const doc = stepped(step)
+      return doc && step.op !== 'undoManager' && step.op !== 'setTime' ? at(undo.timeOf(doc), () => answer(step)) : answer(step)
+    })
   return quietly(run)
 }
