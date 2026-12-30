@@ -1,12 +1,11 @@
 ---
 kind: ticket
 title: Formatting cleanup and event deltas
-status: claimed
-claimed_by: impl-43
+status: resolved
 blocked_by: [41, 42]
 tags: [ready-for-agent, enhancement]
 created: 2026-12-29
-updated: 2026-12-30T00:42:12Z
+updated: 2026-12-30T02:04:55Z
 ---
 
 ## Question
@@ -19,7 +18,11 @@ Milestone 7. Read the spec (`yjs-port/spec`): "Shared types", part "Text and del
 
 ## Acceptance criteria
 
-- [ ] #1 Bytes agree across peers with automatic cleanup, with and without an observer that reads the delta.
-- [ ] #2 `text.delta` is cached until the observer returns and fails outside one.
-- [ ] #3 `cleanupYTextFormatting` and `tryGc` are exposed and agree with Yjs.
-- [ ] #4 Delta reads are in the script generator; `blood check` and `blood lint` are clean.
+- [x] #1 Bytes agree across peers with automatic cleanup, with and without an observer that reads the delta.
+- [x] #2 `text.delta` is cached until the observer returns and fails outside one.
+- [x] #3 `cleanupYTextFormatting` and `tryGc` are exposed and agree with Yjs.
+- [x] #4 Delta reads are in the script generator; `blood check` and `blood lint` are clean.
+
+## Answer
+
+Format cleanup after a peer's changes, `cleanupYTextFormatting`, `tryGc` and event deltas are ported and merged into `yjs-port` (60fd8c6). Verified on the merged tree: `blood test --skip-tag slow` (286 passed), `blood check` and `blood lint` clean; in `oracle/`, `npm ci`, typecheck and `node src/run.ts` (8031 of 8031 scripts match on every target). The npm tests pass 65 of 66; the failure is the planted-quadratic bench test on native memory (yjs-port/59). Departures from Yjs are listed in the spec under "Differences from Yjs". The long deep run was not run.
