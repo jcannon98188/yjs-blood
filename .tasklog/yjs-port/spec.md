@@ -130,7 +130,7 @@ The operations, edge cases and neighbour choices are those of Yjs; the inventory
 - `insert`, `insert_embed`, `delete` and `format` fail past the end.
 - `apply_delta` checks the whole delta before writing. It stays lenient past the end as Yjs is. `apply_delta_drop_final_newline` (name indicative) is `sanitize: false`.
 - A null format value removes the format; undefined is rejected.
-- `text.delta(mut doc)` is the only way to read an event delta. The first read may delete redundant format items. It is cached until the observer returns and fails outside one. `to_delta` does not write.
+- `text.delta(mut doc, observe)` is the only way to read an event delta. The first read may delete redundant format items. It is cached until the observer returns and fails outside one. `to_delta` does not write.
 - Formatting cleanup after remote transactions runs as in Yjs, as a separate local transaction with its own update. `cleanupYTextFormatting` and `tryGc` are exposed.
 - Texts have their own attributes (`set_attribute` and the rest).
 
@@ -346,6 +346,10 @@ The one-hour deep run is not a condition for each milestone. It is run once, on 
 - `apply_delta` refuses a delta adding more than 16,777,216 padding newlines.
 - A format value with a nested object or array, written again, is not treated as the one already stored.
 - `__proto__` as a format key is an ordinary key: `to_delta` lists it (Yjs leaves it out), `insert_with` other attributes removes it (Yjs keeps it), and `insert` inside an object value of it adds no formats (Yjs writes the object's properties as formats).
+- `text.delta` takes an observer, told `BeforeTransaction`, because the first read may run a transaction.
+- `text.delta` fails anywhere but in the observer's `Changed` for that text (Yjs's event delta can be read later).
+- An event delta leaves out an embed of undefined, which only a v2 peer can write (Yjs throws).
+- `doc.try_gc` takes only the filter and covers everything the document holds deleted (Yjs `tryGc` takes a delete set).
 
 ### Snapshots and positions
 

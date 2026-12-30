@@ -15,7 +15,7 @@ pub struct Txn {
     priv doc: y.Doc
 }
 
-/// TextEvent inside a transaction.
+/// Reading inside a transaction.
 pub fn Txn.doc(tx: y.Txn) -> view y.Doc {
     tx.doc
 }
