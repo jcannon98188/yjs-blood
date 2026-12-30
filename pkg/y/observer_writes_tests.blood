@@ -267,3 +267,29 @@ test "a root XML element created in an observer queues an empty transaction" {
     })?
     assert said(heard, "beforeAll before beforeCalls changed before after cleanup update updateV2 beforeCalls after cleanup afterAll")
 }
+
+// Yjs's `length` of the fragment reads 0 in the empty transaction its fetch runs, so its `push` there
+// inserts in front of what a peer wrote.
+test "a fragment pushed to in the empty transaction of its fetch is appended to" {
+    let doc = Doc.new(18, 0)
+    let update: [u8; 12] = [1, 1, 25, 0, 7, 1, 1, 102, 3, 1, 112, 0]
+    let fetched = Vec.new()
+    let pushed = Vec.new()
+    let updates: Vec<Vec<u8>> = []
+    doc.apply_update(update[0..update.len()], .{}, { mut d, event =>
+        if event == .BeforeObserverCalls && fetched.is_empty() {
+            fetched.push(true)
+            let .Ok(_) = try d.xml_fragment("f") else { assert false }
+        } else if event == .BeforeTransaction && !fetched.is_empty() && pushed.is_empty() {
+            pushed.push(true)
+            let .Ok(f) = try d.xml_fragment("f") else { assert false }
+            d.transact(.{}, { mut tx => let _new = f.push_element(mut tx, "p") }, { _, _ => })
+        }
+        if event == .Update {
+            updates.push(d.update_v1())
+        }
+    })?
+    assert updates.len() == 2
+    assert updates[1].view_of() == [1, 1, 18, 0, 135, 25, 0, 3, 1, 112, 0]
+    check_store(doc.store)
+}

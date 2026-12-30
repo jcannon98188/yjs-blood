@@ -1,0 +1,17 @@
+[
+  { "op": "newDoc", "clientID": 0 },
+  {
+    "op": "transact",
+    "doc": 0,
+    "ops": [
+      { "op": "xmlInsert", "fragment": "f", "node": "element", "name": "", "index": 0 },
+      {
+        "op": "xmlInsertCopy",
+        "fragment": "f",
+        "from": { "kind": "fragment", "root": "f", "doc": 0, "path": [] },
+        "index": 0
+      }
+    ]
+  },
+  { "op": "xmlRead", "doc": 0, "at": { "kind": "fragment", "root": "f", "path": [] }, "selector": "" }
+]

@@ -69,12 +69,21 @@ pub fn Array.delete(a: y.Array, mut tx: y.Txn, index: u64, len: u64) fails { y.L
     if len == 0 {
         return
     }
-    if index >= visible_len(tx.doc.store, a.index) {
-        fail y.LengthExceeded {}
+    // A root a peer uses as a text holds formats, which Yjs deletes and counts as it comes to them.
+    // So the walk starts right after the value before `index`, and can go on past the last one.
+    let first: Option<std.SlotMap.Key<Item>> = if tx.doc.store.types[a.index].has_formats {
+        match left_of(mut tx.doc, a.index, index)? {
+            .Some(left) => item(tx.doc.store, left).right,
+            .None => tx.doc.store.types[a.index].start,
+        }
+    } else {
+        if index >= visible_len(tx.doc.store, a.index) {
+            fail y.LengthExceeded {}
+        }
+        let (found, offset) = find_position(tx.doc.store, a.index, index)
+        .Some(if offset > 0 { split(mut tx.doc, found, offset) } else { found })
     }
-    let (found, offset) = find_position(tx.doc.store, a.index, index)
-    let first = if offset > 0 { split(mut tx.doc, found, offset) } else { found }
-    loop (next: Option<std.SlotMap.Key<Item>> = .Some(first), rest: u64 = len) {
+    loop (next: Option<std.SlotMap.Key<Item>> = first, rest: u64 = len) {
         if rest == 0 {
             return
         }

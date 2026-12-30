@@ -169,7 +169,8 @@ priv fn step(store: Store, root: u64, key: std.SlotMap.Key<Item>) -> Option<std.
 
 priv fn name_matches(doc: y.Doc, node: y.XmlNode, upper: str) -> bool {
     match node {
-        .Element(e) => upper_case(doc.store.types[e.index].tag) == upper,
+        // Yjs takes an empty node name for no name.
+        .Element(e) => !doc.store.types[e.index].tag.is_empty() && upper_case(doc.store.types[e.index].tag) == upper,
         _ => false,
     }
 }

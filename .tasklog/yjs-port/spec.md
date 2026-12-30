@@ -315,6 +315,7 @@ The one-hour deep run is not a condition for each milestone. It is run once, on 
 - The empty transaction's `BeforeTransaction` is told when the observer returns, or before the next transaction it starts, not inside the fetch.
 - Fetching a new root array, XML fragment or XML element outside any transaction or observer runs no empty transaction.
 - An observer of that empty transaction that fetches the same name gets the same type (Yjs makes a second one, and encoding throws once it is written to).
+- An observer of that empty transaction finds in a fragment or element what a peer wrote there, and pushes after it (Yjs reads its length as 0 there, and pushes in front).
 - An observer passed to a transaction started from an observer while a transaction is being cleaned up is told only `BeforeTransaction`; the outermost call's observer is told the rest.
 - The outermost call's `gc_filter` also serves the queued transactions.
 
@@ -331,7 +332,7 @@ The one-hour deep run is not a condition for each milestone. It is run once, on 
 - Text writes past the end fail (Yjs appends, truncates, pads or ignores). `insert` does not add null keys to the caller's attributes. `apply_delta` rejects shared types and subdocuments. Undefined format values fail at the call.
 - "Insert a copy" keeps text attributes, `XmlText` attributes and copies `XmlHook` nesting deeply, where `clone` does not.
 - `toDOM` is omitted. XML children inserted through the API are XML nodes only. Query and walker skip non-nodes where Yjs throws. Case mapping ignores locale.
-- "Insert a copy" of an element also copies shared types held in its attributes (Yjs `clone` throws).
+- "Insert a copy" of an element or a text also copies shared types held in its attributes (Yjs `clone` throws for an element; for a text it drops the attributes).
 - XML `to_string` writes nothing for a `null` or undefined child, and `[object Object]` for an object with its own `toString` key (Yjs throws on these).
 - `first_child`, `next_sibling`, `prev_sibling` and the walker pass over children that are not XML nodes (Yjs may answer them).
 - `XmlHook` and nested fragments have `next_sibling` and `prev_sibling` through `XmlNode` (Yjs has none).
@@ -385,6 +386,7 @@ The one-hour deep run is not a condition for each milestone. It is run once, on 
 ### Arrays
 
 - After an out-of-range `Array.delete` throws, Yjs leaves its search markers stale and can then insert at the wrong position. The port follows the list. The oracle clears Yjs's markers after that throw (found in "Array insert and delete").
+- On an array that holds a peer's formats (a root the peer uses as a text), Yjs's search markers do not look at them, so where `insert` and `delete` land can depend on which places it has cached. The port follows the list, as Yjs does without markers: `delete` deletes and counts the formats it comes to (found in "Observers that write").
 
 ### Blood workarounds
 
@@ -401,7 +403,7 @@ The one-hour deep run is not a condition for each milestone. It is run once, on 
 
 ### Updates (found in "Peers exchange updates in order")
 
-- Rejected as malformed: zero-length structs, clocks past 2^53-1, origin neighbours in two different types, a later neighbour from the same client, and nesting deeper than 512.
+- Rejected as malformed: zero-length structs, clocks past 2^53-1, origin neighbours in two different types, a struct whose already-held units are in another type or map entry than the rest (two writers under one client ID), a later neighbour from the same client, and nesting deeper than 512.
 - A lone surrogate inside legacy `ContentJSON` text becomes U+FFFD, so the text written back differs from Yjs's (found in "Decode legacy ContentJSON").
 
 ### Update tools (found in "Tools that work without a document")

@@ -1,0 +1,12 @@
+[
+  { "op": "newDoc", "clientID": 17 },
+  { "op": "newDoc", "clientID": 663742342151702 },
+  { "op": "newDoc", "clientID": 1135921345283341 },
+  {
+    "op": "transact",
+    "doc": 1,
+    "ops": [{ "op": "textInsertWith", "text": "x", "string": "a", "attributes": { "b": true }, "index": 0 }]
+  },
+  { "op": "deliver", "to": 0, "count": 1, "v2": false },
+  { "op": "transact", "doc": 0, "ops": [{ "op": "remove", "array": "x", "index": 0, "length": 1 }] }
+]
