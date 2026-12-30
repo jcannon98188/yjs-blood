@@ -77,6 +77,7 @@ const OP = {
   track: 128,
   canUndo: 129,
   transactAs: 130,
+  stackEvents: 131,
 } as const
 const TOOL = { merge: 1, convert: 2, diff: 3, stateVector: 4, meta: 5, obfuscate: 6, decodeStateVector: 7 } as const
 /** The document's default, which Yjs has no counterpart of. */
@@ -503,6 +504,9 @@ class Writer {
           for (const tracked of step.tracked) this.tracked(tracked)
         }
         this.u64(BigInt(step.captureTimeout))
+        this.u8([undefined, 'notA', 'local'].indexOf(step.capture))
+        this.u8([undefined, 'nothing', 'notEntries', 'notTypes', 'inArrays'].indexOf(step.deletes))
+        this.u8(step.ignoreRemoteMapChanges ? 1 : 0)
         break
       case 'setTime':
         this.u32(step.doc)
@@ -510,15 +514,22 @@ class Writer {
         break
       case 'undo':
       case 'redo':
-      case 'clear':
       case 'stopCapturing':
       case 'destroy':
       case 'canUndo':
         this.u32(step.manager)
         break
+      case 'clear':
+        this.u32(step.manager)
+        this.u8([undefined, 'undo', 'redo'].indexOf(step.stack))
+        break
       case 'addToScope':
         this.u32(step.manager)
-        this.places(step.types)
+        this.u8(step.types === null ? 1 : 0)
+        this.places(step.types ?? [])
+        break
+      case 'stackEvents':
+        this.u32(step.doc)
         break
       case 'track':
         this.u32(step.manager)

@@ -916,6 +916,7 @@ export function runKeeping(script: Script, docs: Y.Doc[]): Result[] {
       case 'canUndo':
       case 'addToScope':
       case 'track':
+      case 'stackEvents':
         return undo.step(step)
       default:
         return awareness(step)

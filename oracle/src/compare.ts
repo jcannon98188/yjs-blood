@@ -51,6 +51,8 @@ function name(step: Step): string {
       return `updates of a transaction on doc ${step.doc}`
     case 'undoManager':
       return `new undo manager of doc ${step.doc}`
+    case 'stackEvents':
+      return `stack events of doc ${step.doc}`
     case 'setTime':
       return `time of doc ${step.doc}`
     case 'undo':
