@@ -186,12 +186,26 @@ priv fn apply_in_transaction(
 }
 
 /// What a reported transaction's update is written from. It is written only if it is asked for,
-/// or before the next transaction changes the store.
+/// or before something changes the store.
 struct Reported {
     /// Which format's event it is for.
     v2: bool
     before: Vec<u64>
     deleted: Vec<Range>
+}
+
+/// Writes the reported update now, if it has not been. An observer may read it after changing the
+/// store, and Yjs encodes it before any observer hears: whatever cuts, drops or adds structs calls
+/// this first.
+priv fn encode_reported(mut doc: y.Doc) {
+    if std.mem.replace(mut doc.reported, .None) is .Some(reported) {
+        let written = encode_transaction(doc.store, reported.before, reported.deleted, reported.v2)
+        if reported.v2 {
+            doc.update_v2 = written
+        } else {
+            doc.update = written
+        }
+    }
 }
 
 /// Opens a transaction and tells `observe` so. What the observer writes now is part of it.
@@ -211,14 +225,7 @@ priv fn open_transaction(
     observe: (mut y.Doc, y.Event) -> (),
 ) {
     // The observer of an update writes: what it reads stays what was reported.
-    if std.mem.replace(mut doc.reported, .None) is .Some(reported) {
-        let written = encode_transaction(doc.store, reported.before, reported.deleted, reported.v2)
-        if reported.v2 {
-            doc.update_v2 = written
-        } else {
-            doc.update = written
-        }
-    }
+    encode_reported(mut doc)
     let header = empty_pending()
     header.origin = pending.origin.clone()
     header.local = pending.local

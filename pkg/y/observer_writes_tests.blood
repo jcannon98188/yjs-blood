@@ -295,3 +295,101 @@ test "a fragment pushed to in the empty transaction of its fetch is appended to"
     assert updates[1].view_of() == [1, 1, 18, 0, 135, 25, 0, 3, 1, 112, 0]
     check_store(doc.store)
 }
+
+// Yjs encodes a transaction's update before its handlers run, so an observer reads that whatever it
+// has done to the store since.
+
+/// A snapshot holding the first three units of client 7.
+priv fn three_units() -> y.Snapshot fails { y.TypeMismatch } {
+    let other = Doc.new(7, 0)
+    let t = other.text("t")?
+    other.transact(.{}, { mut tx => t.insert(mut tx, 0, "abc") catch { y.LengthExceeded {} => assert false } }, { _, _ => {} })
+    other.snapshot()
+}
+
+/// "abcdef" inserted by client 7, as Yjs 13.6.33 reports it.
+fn typed_v1() -> [u8; 16] {
+    [1, 1, 7, 0, 4, 1, 1, 116, 6, 97, 98, 99, 100, 101, 102, 0]
+}
+
+test "the update is unchanged by reading the text at a snapshot from its observer" {
+    let doc = Doc.new(7, 0)
+    doc.gc = false
+    let t = doc.text("t")?
+    let s = three_units()?
+    let read: Vec<Vec<u8>> = []
+    doc.transact(.{}, { mut tx => t.insert(mut tx, 0, "abcdef") catch { y.LengthExceeded {} => assert false } }, { mut d, event =>
+        if event == .Update {
+            let _delta = t.delta_at(mut d, .Some(s.clone()), .None, { _, _, _ => .Null })
+            read.push(d.update_v1())
+        }
+    })
+    let want = typed_v1()
+    assert read[0].view_of() == want[0..want.len()]
+    check_store(doc.store)
+}
+
+test "the update is unchanged by collecting from its observer" {
+    let doc = Doc.new(7, 0)
+    doc.gc = false
+    let t = doc.text("t")?
+    let read: Vec<Vec<u8>> = []
+    doc.transact(.{}, { mut tx =>
+        t.insert(mut tx, 0, "abcdef") catch { y.LengthExceeded {} => assert false }
+        t.delete(mut tx, 1, 2) catch { y.LengthExceeded {} => assert false }
+    }, { mut d, event =>
+        if event == .Update {
+            d.try_gc({ _ => true })
+            read.push(d.update_v1())
+        }
+    })
+    // As Yjs 13.6.33: the deleted "bc" is still there.
+    let want: [u8; 28] = [1, 3, 7, 0, 4, 1, 1, 116, 1, 97, 132, 7, 0, 2, 98, 99, 132, 7, 2, 3, 100, 101, 102, 1, 7, 1, 1, 2]
+    assert read[0].view_of() == want[0..want.len()]
+    check_store(doc.store)
+}
+
+// An earlier snapshot of the document cuts "abcdef" after its third unit.
+test "the v1 update is unchanged by taking an earlier one, which the v2 update then shows" {
+    let doc = Doc.new(7, 0)
+    doc.gc = false
+    let t = doc.text("t")?
+    let s = three_units()?
+    let v1: Vec<Vec<u8>> = []
+    let v2: Vec<Vec<u8>> = []
+    doc.transact(.{}, { mut tx => t.insert(mut tx, 0, "abcdef") catch { y.LengthExceeded {} => assert false } }, { mut d, event =>
+        if event == .Update {
+            let made: Option<Vec<u8>> = try d.update_at(s.clone())
+            assert made.is_some()
+            v1.push(d.update_v1())
+        }
+        if event == .UpdateV2 {
+            v2.push(d.update_v2())
+        }
+    })
+    let want_v1 = typed_v1()
+    assert v1[0].view_of() == want_v1[0..want_v1.len()]
+    // Yjs 13.6.33 encodes v2 after the handlers of v1, so it has the cut.
+    let want_v2: [u8; 32] = [0, 0, 2, 71, 0, 1, 4, 0, 3, 4, 0, 132, 11, 7, 116, 97, 98, 99, 100, 101, 102, 1, 67, 0, 1, 1, 0, 0, 1, 2, 0, 0]
+    assert v2[0].view_of() == want_v2[0..want_v2.len()]
+    check_store(doc.store)
+}
+
+test "the v2 update is unchanged by taking an earlier one from its observer" {
+    let doc = Doc.new(7, 0)
+    doc.gc = false
+    let t = doc.text("t")?
+    let s = three_units()?
+    let read: Vec<Vec<u8>> = []
+    doc.transact(.{}, { mut tx => t.insert(mut tx, 0, "abcdef") catch { y.LengthExceeded {} => assert false } }, { mut d, event =>
+        if event == .UpdateV2 {
+            let made: Option<Vec<u8>> = try d.update_at(s.clone())
+            assert made.is_some()
+            read.push(d.update_v2())
+        }
+    })
+    // As Yjs 13.6.33.
+    let want: [u8; 27] = [0, 0, 1, 7, 0, 0, 1, 4, 10, 7, 116, 97, 98, 99, 100, 101, 102, 1, 6, 1, 1, 0, 0, 1, 1, 0, 0]
+    assert read[0].view_of() == want[0..want.len()]
+    check_store(doc.store)
+}

@@ -62,6 +62,7 @@ priv fn info(store: Store, it: Item) -> y.ItemInfo {
 /// `tryGc` does over `createDeleteSetFromStructStore`. A document with `gc` off collects nothing by
 /// itself, so this is how to collect it later.
 pub fn Doc.try_gc(mut doc: y.Doc, filter: (y.ItemInfo) -> bool) {
+    encode_reported(mut doc)
     let deleted = deletes_in(doc.store)
     collect(mut doc.store, deleted, filter)
     let deleted = deletes_in(doc.store)
