@@ -318,6 +318,7 @@ The one-hour deep run is not a condition for each milestone. It is run once, on 
 - An observer of that empty transaction finds in a fragment or element what a peer wrote there, and pushes after it (Yjs reads its length as 0 there, and pushes in front).
 - An observer passed to a transaction started from an observer while a transaction is being cleaned up is told only `BeforeTransaction`; the outermost call's observer is told the rest.
 - The outermost call's `gc_filter` also serves the queued transactions.
+- Yjs does not move its search markers for a peer's update and drops a type's only just before its event, so what an observer writes until then can land elsewhere or throw. The port follows the list (except in a text first fetched after formats reached it, where it keeps and drops markers as Yjs does).
 
 ### Values
 

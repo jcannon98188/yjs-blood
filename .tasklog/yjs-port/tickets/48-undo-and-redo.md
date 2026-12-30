@@ -1,11 +1,12 @@
 ---
 kind: ticket
 title: Undo and redo
-status: open
+status: claimed
+claimed_by: impl-48
 blocked_by: [29, 41]
 tags: [ready-for-agent, enhancement]
 created: 2026-12-29
-updated: 2026-12-29
+updated: 2026-12-30T00:42:12Z
 ---
 
 ## Question
