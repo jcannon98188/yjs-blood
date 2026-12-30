@@ -587,8 +587,8 @@ const onePeer = ({ step, watching, managing, finalReads, options: made = options
     { op: 'newDoc', clientID, ...options },
     ...watching,
     ...managing,
-    // A tool step, and a read as of a snapshot, reads the updates again, where Yjs keeps a `__proto__` key as a prototype.
-    ...(steps.some((step) => step.op === 'tool' || step.op === 'readAt') ? withoutProto(steps) : steps),
+    // A tool step, and some snapshot steps, read the updates again, where Yjs keeps a `__proto__` key as a prototype.
+    ...(steps.some((step) => ['tool', 'readAt', 'snapshotContains'].includes(step.op)) ? withoutProto(steps) : steps),
     ...finalReads,
     { op: 'stateVector', doc: 0 },
     { op: 'updateV1', doc: 0 },
