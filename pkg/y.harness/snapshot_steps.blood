@@ -25,7 +25,13 @@ const RESTORE: u8 = 109
 const READ_AT: u8 = 110
 const DELTA_AT: u8 = 111
 
-priv fn snapshot_step(op: u8, mut r: std.bytes.Reader, mut docs: Vec<y.Doc>, mut response: std.bytes.Bytes) fails { BadRequest } {
+priv fn snapshot_step(
+    op: u8,
+    mut r: std.bytes.Reader,
+    mut docs: Vec<y.Doc>,
+    users: Vec<UserHandle>,
+    mut response: std.bytes.Bytes,
+) fails { BadRequest } {
     if op == SNAPSHOT {
         let doc = read_doc(mut r, docs)?
         push_value_result(mut response, snapshot_wire(docs[doc].snapshot()))
@@ -50,7 +56,7 @@ priv fn snapshot_step(op: u8, mut r: std.bytes.Reader, mut docs: Vec<y.Doc>, mut
         read_at_step(mut r, mut docs[doc], mut response)?
     } else {
         let doc = read_doc(mut r, docs)?
-        delta_at_step(mut r, mut docs[doc], mut response)?
+        delta_at_step(mut r, mut docs[doc], doc, users, mut response)?
     }
 }
 
@@ -184,7 +190,13 @@ priv fn map_at_wire(m: y.Map, doc: y.Doc, snapshot: y.Snapshot) -> Wire {
     .Array([.Array(entries), .Array(shared)])
 }
 
-priv fn delta_at_step(mut r: std.bytes.Reader, mut doc: y.Doc, mut response: std.bytes.Bytes) fails { BadRequest } {
+priv fn delta_at_step(
+    mut r: std.bytes.Reader,
+    mut doc: y.Doc,
+    at: u64,
+    users: Vec<UserHandle>,
+    mut response: std.bytes.Bytes,
+) fails { BadRequest } {
     let place = read_place(mut r)?
     let has_snapshot = read_u8(mut r)? != 0
     let snapshot: Option<y.Snapshot> = .None
@@ -200,8 +212,15 @@ priv fn delta_at_step(mut r: std.bytes.Reader, mut doc: y.Doc, mut response: std
         refused = refused || previous.is_none()
     }
     let answer = read_u8(mut r)?
-    if answer > 3 {
+    if answer > 4 {
         fail BadRequest {}
+    }
+    // The handle that names users, if it is one of this document.
+    let data: Option<y.UserData> = .None
+    if answer == 4 {
+        if read_handle(mut r, users)? is .Some(handle) && handle.doc == at {
+            data = .Some(handle.data)
+        }
     }
     if refused {
         push_value_result(mut response, .Bool(false))
@@ -220,7 +239,9 @@ priv fn delta_at_step(mut r: std.bytes.Reader, mut doc: y.Doc, mut response: std
         response.push_byte(ERROR)
         return
     }
-    let delta = text.delta_at(mut doc, snapshot, previous, { _, change, id => ychange_answer(answer, change, id) })
+    let delta = text.delta_at(mut doc, snapshot, previous, { view, change, id =>
+        if answer == 4 { user_label(data, view, change, id) } else { ychange_answer(answer, change, id) }
+    })
     push_value_result(mut response, inserts_wire(delta))
 }
 

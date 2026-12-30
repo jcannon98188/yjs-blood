@@ -1,0 +1,204 @@
+namespace y
+
+priv fn user_edit(mut doc: y.Doc, body: (mut y.Txn) -> () fails E) fails E {
+    doc.transact(.{}, body, { _, _ => {} })?
+}
+
+priv fn push(mut doc: y.Doc, a: y.Array, move values: Vec<y.Value>) {
+    user_edit(mut doc, { mut tx => try { a.push(mut tx, values.clone())? } catch { _ => assert false } })
+}
+
+priv fn drop_at(mut doc: y.Doc, a: y.Array, index: u64) {
+    user_edit(mut doc, { mut tx => try { a.delete(mut tx, index, 1)? } catch { _ => assert false } })
+}
+
+/// The lists of the entry of `name` in the store map.
+priv fn listed(doc: y.Doc, store: y.Map, name: str, list: str) -> Vec<y.Value> {
+    let .Some(shared) = store.get_shared(doc, name) else { assert false }
+    let .Map(entry) = shared else { assert false }
+    let .Some(found) = entry.get_shared(doc, list) else { assert false }
+    let .Array(array) = found else { assert false }
+    array.to_vec(doc)
+}
+
+test "a mapping writes the user's entry, and a local deletion is recorded after the call" {
+    let doc = Doc.new(7, 0)
+    let store = doc.map("users")?
+    let list = doc.array("list")?
+    let data = doc.user_data(.None)?
+    user_edit(mut doc, { mut tx => data.set_user_mapping(mut tx, 7, "ann") })
+    assert listed(doc, store, "ann", "ids") == [y.Value.Number(7.0)]
+    assert listed(doc, store, "ann", "ds").is_empty()
+    push(mut doc, list, [.Str("a"), .Str("b")])
+    drop_at(mut doc, list, 1)
+    let recorded = listed(doc, store, "ann", "ds")
+    assert recorded.len() == 1
+    // One client, 7, with one range: the second unit of the list, whose clock follows the entry's four.
+    assert recorded[0] == y.Value.Binary([1, 7, 1, 5, 1])
+    assert data.user_by_client_id(doc, 7) == Option.Some("ann")
+    assert data.user_by_client_id(doc, 8).is_none()
+    assert data.user_by_deleted_id(doc, .{ client: 7, clock: 5 }) == Option.Some("ann")
+    assert data.user_by_deleted_id(doc, .{ client: 7, clock: 4 }).is_none()
+}
+
+priv fn sync_into(from: y.Doc, mut to: y.Doc) fails { y.Malformed } {
+    let update = from.encode_state_as_update([0])?
+    try { to.apply_update(update.view_of(), .{}, { _, _ => {} })? } catch { _ => assert false }
+}
+
+// Yjs throws on each of these.
+test "stored data that is not as a mapping writes it is skipped" {
+    let doc = Doc.new(1, 0)
+    let store = doc.map("users")?
+    user_edit(mut doc, { mut tx =>
+        store.set(mut tx, "text", .Str("not a map"))?
+        let odd = store.set_map(mut tx, "odd")
+        odd.set(mut tx, "ids", .Number(3.0))?
+        let _empty = store.set_map(mut tx, "empty")
+        let eve = store.set_map(mut tx, "eve")
+        let ids = eve.set_array(mut tx, "ids")
+        ids.push(mut tx, [.Str("4"), .Number(-1.0), .Number(1.5), .Number(9.0e18), .Number(3.0)])?
+        let ds = eve.set_array(mut tx, "ds")
+        ds.push(mut tx, [.Number(1.0), .Binary([255]), .Binary([1, 9, 1, 2]), .Binary([1, 9, 1, 2, 3])])?
+    })?
+    let data = doc.user_data(.None)?
+    assert data.user_by_client_id(doc, 3) == Option.Some("eve")
+    assert data.user_by_client_id(doc, 1).is_none() && data.user_by_client_id(doc, 4).is_none()
+    assert data.user_by_deleted_id(doc, .{ client: 9, clock: 4 }) == Option.Some("eve")
+    assert data.user_by_deleted_id(doc, .{ client: 9, clock: 5 }).is_none()
+    // The same, arriving once the handle is reading.
+    let found = listed(doc, store, "eve", "ds")
+    assert found.len() == 4
+    let .Some(shared) = store.get_shared(doc, "eve") else { assert false }
+    let .Map(eve) = shared else { assert false }
+    let .Some(list) = eve.get_shared(doc, "ds") else { assert false }
+    let .Array(ds) = list else { assert false }
+    push(mut doc, ds, [.Str("no"), .Binary([1]), .Binary([1, 9, 1, 8, 1])])
+    assert data.user_by_deleted_id(doc, .{ client: 9, clock: 8 }) == Option.Some("eve")
+    // A name that holds something is not given an entry, and nothing is recorded under it.
+    user_edit(mut doc, { mut tx => data.set_user_mapping(mut tx, 1, "text") })
+    push(mut doc, ds, [.Str("x")])
+    drop_at(mut doc, ds, 0)
+    assert store.get(doc, "text") == Option.Some(y.Value.Str("not a map"))
+}
+
+// Yjs throws where the entry has gone.
+test "a user entry that was removed gets no more writes and is not made again" {
+    let doc = Doc.new(7, 0)
+    let store = doc.map("users")?
+    let list = doc.array("list")?
+    let data = doc.user_data(.None)?
+    user_edit(mut doc, { mut tx => data.set_user_mapping(mut tx, 7, "ann") })
+    push(mut doc, list, [.Str("a"), .Str("b")])
+    user_edit(mut doc, { mut tx => store.delete(mut tx, "ann") })
+    drop_at(mut doc, list, 0)
+    assert !store.has(doc, "ann")
+    assert data.user_by_client_id(doc, 7) == Option.Some("ann")
+    // Another entry under the name is given the clients listed under it.
+    user_edit(mut doc, { mut tx =>
+        let entry = store.set_map(mut tx, "ann")
+        let _ids = entry.set_array(mut tx, "ids")
+        let _ds = entry.set_array(mut tx, "ds")
+    })
+    assert listed(doc, store, "ann", "ids") == [y.Value.Number(7.0)]
+    // As in Yjs, the name's record is written too, though it is empty.
+    assert listed(doc, store, "ann", "ds") == [y.Value.Binary([0])]
+    drop_at(mut doc, list, 0)
+    assert listed(doc, store, "ann", "ds").len() == 2
+}
+
+test "of two entries made at once for one name, the one that lost is copied to the other" {
+    let a = Doc.new(1, 0)
+    let b = Doc.new(2, 0)
+    let in_a = a.user_data(.None)?
+    let in_b = b.user_data(.None)?
+    let text = a.array("list")?
+    user_edit(mut a, { mut tx => in_a.set_user_mapping(mut tx, 1, "ann") })
+    push(mut a, text, [.Str("a")])
+    drop_at(mut a, text, 0)
+    user_edit(mut b, { mut tx => in_b.set_user_mapping(mut tx, 2, "ann") })
+    // The entry of client 2 wins, and doc 1 writes what it knows into it.
+    sync_into(b, mut a)?
+    let store = a.map("users")?
+    // Every client now listed under the name, the winner's own among them.
+    assert listed(a, store, "ann", "ids") == [y.Value.Number(2.0), y.Value.Number(1.0), y.Value.Number(2.0)]
+    // The deletions are lost, as in Yjs: reading the winner's entry replaces the record before it is
+    // copied, so what is written is empty.
+    assert listed(a, store, "ann", "ds") == [y.Value.Binary([0])]
+    sync_into(a, mut b)?
+    assert in_b.user_by_client_id(b, 1) == Option.Some("ann")
+    assert in_b.user_by_deleted_id(b, .{ client: 1, clock: 4 }).is_none()
+}
+
+test "both lookups are current when the observer runs, which the write follows" {
+    let source = Doc.new(7, 0)
+    let list = source.array("list")?
+    let theirs = source.user_data(.None)?
+    user_edit(mut source, { mut tx => theirs.set_user_mapping(mut tx, 7, "ann") })
+    push(mut source, list, [.Str("a")])
+    drop_at(mut source, list, 0)
+    let update = source.encode_state_as_update([0])?
+    let peer = Doc.new(2, 0)
+    let data = peer.user_data(.None)?
+    let seen: Vec<bool> = []
+    peer.apply_update(update.view_of(), .{}, { mut d, event =>
+        if event == .AfterTransaction {
+            seen.push(data.user_by_client_id(d, 7) == Option.Some("ann") && data.user_by_deleted_id(d, .{ client: 7, clock: 4 }).is_some())
+        }
+    })?
+    assert seen == [true]
+    // A local deletion is not yet recorded when the observer of its call runs.
+    let during: Vec<u64> = []
+    let after: Vec<u64> = []
+    let store = source.map("users")?
+    push(mut source, list, [.Str("b")])
+    source.transact(.{}, { mut tx => try { list.delete(mut tx, 0, 1)? } catch { _ => assert false } }, { mut d, event =>
+        if event == .AfterTransaction { during.push(listed(d, store, "ann", "ds").len()) }
+        if event == .AfterAllTransactions { after.push(listed(d, store, "ann", "ds").len()) }
+    })
+    assert during[0] == 1 && after[0] == 1
+    assert listed(source, store, "ann", "ds").len() == 2
+}
+
+test "a recording filter is asked with the name, the origin and the deletions of its call" {
+    let doc = Doc.new(7, 0)
+    let store = doc.map("users")?
+    let list = doc.array("list")?
+    let data = doc.user_data(.None)?
+    user_edit(mut doc, { mut tx => data.set_user_mapping(mut tx, 7, "ann") })
+    push(mut doc, list, [.Str("a"), .Str("b")])
+    let asked: Vec<y.DeletedRange> = []
+    let typist = y.Origin { kind: "typist", id: 3 }
+    doc.transact_recorded(typist, { _, name, origin, ranges =>
+        assert name == "ann" && origin == typist
+        for range in ranges {
+            asked.push(range)
+        }
+        false
+    }, { _ => true }, { mut tx => try { list.delete(mut tx, 0, 1)? } catch { _ => assert false } }, { _, _ => {} })
+    assert asked == [y.DeletedRange { client: 7, clock: 4, len: 1 }]
+    assert listed(doc, store, "ann", "ds").is_empty()
+    drop_at(mut doc, list, 0)
+    assert listed(doc, store, "ann", "ds").len() == 1
+}
+
+test "a snapshot difference is labelled with who wrote and deleted each run" {
+    let doc = Doc.new(7, 0)
+    doc.gc = false
+    let text = doc.text("t")?
+    let data = doc.user_data(.None)?
+    user_edit(mut doc, { mut tx => data.set_user_mapping(mut tx, 7, "ann") })
+    user_edit(mut doc, { mut tx => try { text.insert(mut tx, 0, "ab")? } catch { _ => assert false } })
+    let before = doc.snapshot()
+    user_edit(mut doc, { mut tx => try { text.delete(mut tx, 0, 1)? } catch { _ => assert false } })
+    let names: Vec<str> = []
+    let _delta = text.delta_at(mut doc, .Some(doc.snapshot()), .Some(before), { view, change, id =>
+        let found = match change {
+            .Added => data.user_by_client_id(view, id.client),
+            .Removed => data.user_by_deleted_id(view, id),
+        }
+        if move found is .Some(name) { names.push(name) }
+        .Null
+    })
+    assert names == ["ann"]
+}

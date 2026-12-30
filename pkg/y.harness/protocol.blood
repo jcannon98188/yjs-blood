@@ -73,8 +73,9 @@ pub fn run(request: [u8]) -> Vec<u8> fails { BadRequest } {
     let awareness: Vec<y.protocols.Awareness> = []
     let watches: Vec<Watch> = []
     let managers: Vec<Managed> = []
+    let users: Vec<UserHandle> = []
     for _ in 0..count {
-        step(mut r, mut docs, mut filters, mut peers, mut watches, mut awareness, mut managers, mut response)?
+        step(mut r, mut docs, mut filters, mut peers, mut watches, mut awareness, mut managers, mut users, mut response)?
         // One for each document, however it was made.
         while watches.len() < docs.len() {
             watches.push(new_watch())
@@ -94,6 +95,7 @@ priv fn step(
     mut watches: Vec<Watch>,
     mut awareness: Vec<y.protocols.Awareness>,
     mut managers: Vec<Managed>,
+    mut users: Vec<UserHandle>,
     mut response: std.bytes.Bytes,
 ) fails { BadRequest } {
     let op = read_u8(mut r)?
@@ -216,9 +218,11 @@ priv fn step(
         let doc = read_doc(mut r, docs)?
         xml_read_step(mut r, mut docs[doc], mut response)?
     } else if op >= SNAPSHOT && op <= DELTA_AT {
-        snapshot_step(op, mut r, mut docs, mut response)?
+        snapshot_step(op, mut r, mut docs, users, mut response)?
     } else if op >= UNDO_MANAGER && op <= TRANSACT_AS {
         undo_step(op, mut r, mut docs, filters, mut peers, mut watches, mut managers, mut response)?
+    } else if op >= USER_DATA && op <= TRANSACT_RECORDED {
+        user_data_step(op, mut r, mut docs, filters, mut peers, mut watches, mut users, mut response)?
     } else if op >= RELATIVE_POSITION {
         position_step(op, mut r, mut docs, mut response)?
     } else {

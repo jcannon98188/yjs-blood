@@ -350,6 +350,9 @@ priv fn drain(mut doc: y.Doc, gc_filter: (y.ItemInfo) -> bool, observe: (mut y.D
         observe(mut doc, .AfterAllTransactions)
         doc.after_all = outer
     }
+    if !doc.after_all {
+        write_user_data(mut doc, { _, _, _, _ => true }, gc_filter, observe)
+    }
 }
 
 priv fn clean_up(
@@ -388,6 +391,9 @@ priv fn clean_up(
             if doc.store.types[index].kind.is_text() {
                 doc.reading = .Some(TextEvent { text: index, delta: .None })
             }
+            if !doc.users.indexes.is_empty() {
+                read_user_changes(mut doc, index)
+            }
             tell(mut doc, .Changed(shared), observe)
             doc.reading = .None
             // Asked after the observer, which may have given it its first format.
@@ -398,6 +404,7 @@ priv fn clean_up(
     }
     // Before the observer hears, as a manager made before it was attached does in Yjs.
     capture(mut doc, told, after, order, gc_filter, observe)
+    queue_deletions(mut doc)
     tell(mut doc, .AfterTransaction, observe)
     if unclean_text {
         cleanup_after_transaction(mut doc, after, order, observe)
