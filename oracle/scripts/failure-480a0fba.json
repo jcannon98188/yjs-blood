@@ -1,0 +1,15 @@
+[
+  { "op": "newDoc", "clientID": 7885228740637127 },
+  { "op": "newDoc", "clientID": 1796355314610648, "gc": false },
+  { "op": "newDoc", "clientID": 7885228740637127, "seed": 902544995906021, "twin": true },
+  { "op": "undoManager", "doc": 1, "scope": null, "captureTimeout": 0 },
+  { "op": "restore", "doc": 1, "of": { "form": 0, "bytes": { "$": "binary", "value": [0, 0] } } },
+  {
+    "op": "transact",
+    "doc": 0,
+    "ops": [{ "op": "set", "map": "m", "key": "a", "value": false }],
+    "origin": { "kind": "", "id": 0 }
+  },
+  { "op": "redeliver", "to": 1, "at": 0, "v2": false },
+  { "op": "undo", "manager": 0 }
+]

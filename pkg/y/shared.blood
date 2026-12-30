@@ -259,13 +259,13 @@ pub fn Shared.to_value(shared: y.Shared, doc: y.Doc) -> y.Value fails { y.ValueE
     }
 }
 
-/// What a shared type holds, without the types in it: they are further parts of the snapshot.
-struct Snapshot {
+/// What a shared type holds, without the types in it: they are further parts of the read.
+struct TypeShot {
     kind: TypeKind
     /// The type read, and its node or hook name.
     index: u64
     tag: str
-    /// How many types are around it, itself included, from the one that was snapshotted.
+    /// How many types are around it, itself included, from the one that was read.
     depth: u64
     parts: Vec<Part>
 }
@@ -283,19 +283,19 @@ enum Held {
     Value(y.Value)
     /// A text's embed.
     Embed(y.Value)
-    /// A type, by its place in the snapshots.
+    /// A type, by its place in the reads.
     Type(u64)
     /// A subdocument entry, as it was read: a value reads it as an empty object, and a copy writes a
     /// new entry from it.
     Subdoc(DocEntry)
 }
 
-/// A type and every type in it, each before those it holds. A snapshot that is not `for_copy` is for
+/// A type and every type in it, each before those it holds. A read that is not `for_copy` is for
 /// a value: it follows no type in a text, and reads nothing of an XML type whose value is its string.
-priv fn snapshot(store: Store, root: u64, for_copy: bool) -> Vec<Snapshot> {
+priv fn type_shots(store: Store, root: u64, for_copy: bool) -> Vec<TypeShot> {
     let types: Vec<u64> = [root]
     let depths: Vec<u64> = [1]
-    let all: Vec<Snapshot> = []
+    let all: Vec<TypeShot> = []
     let at: u64 = 0
     while at < types.len() {
         let index = types[at]
@@ -304,7 +304,7 @@ priv fn snapshot(store: Store, root: u64, for_copy: bool) -> Vec<Snapshot> {
         let tag: str = store.types[index].tag.clone()
         let parts: Vec<Part> = []
         if !for_copy && is_string_value(kind) {
-            all.push(Snapshot { kind, index, tag, depth, parts })
+            all.push(TypeShot { kind, index, tag, depth, parts })
             at += 1
             continue
         }
@@ -354,7 +354,7 @@ priv fn snapshot(store: Store, root: u64, for_copy: bool) -> Vec<Snapshot> {
                 }
                 parts.push(Part { key: .Some(name.clone()), held, attributes: new_attrs() })
             }
-            all.push(Snapshot { kind, index, tag, depth, parts })
+            all.push(TypeShot { kind, index, tag, depth, parts })
             at += 1
             continue
         }
@@ -400,7 +400,7 @@ priv fn snapshot(store: Store, root: u64, for_copy: bool) -> Vec<Snapshot> {
             }
         }
         push_run(mut parts, mut units)
-        all.push(Snapshot { kind, index, tag, depth, parts })
+        all.push(TypeShot { kind, index, tag, depth, parts })
         at += 1
     }
     all
@@ -429,8 +429,8 @@ priv fn is_string_value(kind: TypeKind) -> bool {
 
 /// A type as one value, built from the innermost types out.
 priv fn value_of(store: Store, root: u64) -> y.Value fails { y.ValueError } {
-    let all = snapshot(store, root, false)
-    // The snapshots after `at`, turned into values, the last first.
+    let all = type_shots(store, root, false)
+    // The reads after `at`, turned into values, the last first.
     let built: Vec<y.Value> = []
     let count = all.len()
     for back in 0..count {
@@ -477,7 +477,7 @@ priv fn value_of(store: Store, root: u64) -> y.Value fails { y.ValueError } {
 priv fn take_part(held: Held, mut built: Vec<y.Value>, count: u64) -> y.Value {
     match held {
         .Value(value) => value.clone(),
-        // Only in a snapshot for a copy.
+        // Only in a read for a copy.
         .Embed(_) => assert false,
         .Subdoc(_) => .Object(y.Object.new()),
         .Type(at) => std.mem.replace(mut built[count - 1 - at], .Undefined),

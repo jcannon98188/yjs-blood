@@ -288,7 +288,7 @@ priv fn two_entries(mut doc: y.Doc) -> y.Map fails { y.TypeMismatch, y.ValueErro
     m
 }
 
-priv fn entry_at(doc: y.Doc, m: y.Map, key: str) -> y.Subdoc {
+priv fn entry_under(doc: y.Doc, m: y.Map, key: str) -> y.Subdoc {
     let .Some(found) = m.get_subdoc(doc, key) else { assert false }
     found
 }
@@ -349,7 +349,7 @@ test "load is reported once, and an entry deleted in the same transaction stays 
     let doc = Doc.new(7, 0)
     let m = doc.map("m")?
     change(mut doc, .{}, { mut tx => let _a = m.set_subdoc(mut tx, "k", .{ guid: .Some("g"), should_load: false })? })?
-    let g = entry_at(doc, m, "k")
+    let g = entry_under(doc, m, "k")
     let log = log_of(mut doc, { mut tx => g.load(mut tx) })
     assert log == "beforeAll before calls after cleanup subdocs(+ Lg - =g) afterAll" && g.should_load(doc)
     assert log_of(mut doc, { mut tx => g.load(mut tx) }) == "beforeAll before calls after cleanup afterAll"
@@ -358,7 +358,7 @@ test "load is reported once, and an entry deleted in the same transaction stays 
 test "destroy resets an entry, which is reported removed and added" {
     let doc = Doc.new(7, 0)
     let m = two_entries(mut doc)?
-    let g = entry_at(doc, m, "k")
+    let g = entry_under(doc, m, "k")
     let before = full(doc)?
     let log = log_of(mut doc, { mut tx => g.destroy(mut tx) })
     assert log == "beforeAll before calls after cleanup subdocs(+g L -g =h,g) afterAll"
@@ -373,13 +373,13 @@ test "destroy resets an entry, which is reported removed and added" {
 test "an entry destroyed in the transaction that deletes or makes it" {
     let doc = Doc.new(7, 0)
     let m = two_entries(mut doc)?
-    let g = entry_at(doc, m, "k")
+    let g = entry_under(doc, m, "k")
     let gone = log_of(mut doc, { mut tx =>
         g.destroy(mut tx)
         m.delete(mut tx, "k")
     })
     assert gone == "beforeAll before calls after cleanup update updateV2 subdocs(+ L -g =h) afterAll"
-    let h = entry_at(doc, m, "l")
+    let h = entry_under(doc, m, "l")
     let after = log_of(mut doc, { mut tx =>
         m.delete(mut tx, "l")
         h.destroy(mut tx)
@@ -395,7 +395,7 @@ test "an entry destroyed in the transaction that deletes or makes it" {
 test "a subdocs observer that destroys a deleted entry runs its second transaction for it" {
     let doc = Doc.new(7, 0)
     let m = two_entries(mut doc)?
-    let g = entry_at(doc, m, "k")
+    let g = entry_under(doc, m, "k")
     let seen: Vec<str> = []
     let once = true
     doc.transact(.{}, { mut tx => m.delete(mut tx, "k") }, { mut d, event =>
@@ -421,7 +421,7 @@ test "undoing a new entry reports it removed twice, and redo puts a copy back" {
     seen.clear()
     assert um.redo(mut doc, { d, event => note_told(mut seen, d, event) })
     assert std.text.join(seen, " ") == "beforeAll before calls after cleanup update updateV2 subdocs(+g L - =g) afterAll"
-    let back = entry_at(doc, m, "k")
+    let back = entry_under(doc, m, "k")
     assert back.guid(doc) == "g" && !back.should_load(doc)
     assert full(doc)?.view_of() == [1, 2, 7, 0, 41, 1, 1, 109, 1, 107, 1, 103, 118, 0, 169, 7, 0, 1, 103, 118, 0, 1, 7, 1, 0, 1]
 }
@@ -436,7 +436,7 @@ test "a restored entry is loaded only if it loads by itself" {
         let um = doc.undo_manager(.Types([y.Shared.Map(m)]), .{ capture_timeout: 0 })
         change(mut doc, .{}, { mut tx => m.delete(mut tx, "k") })
         assert um.undo(mut doc, { _, _ => {} })
-        let back = entry_at(doc, m, "k")
+        let back = entry_under(doc, m, "k")
         assert back.should_load(doc) == auto_load && back.auto_load(doc) == auto_load
         assert back.meta(doc) == y.Value.Number(1.0)
     }
@@ -501,7 +501,7 @@ priv fn drawn(client_id: u64, seed: u64) -> (str, str) fails { y.TypeMismatch, y
         let _a = m.set_subdoc(mut tx, "k", .{})?
         let _b = m.set_subdoc(mut tx, "l", .{})?
     })?
-    (entry_at(doc, m, "k").guid(doc), entry_at(doc, m, "l").guid(doc))
+    (entry_under(doc, m, "k").guid(doc), entry_under(doc, m, "l").guid(doc))
 }
 
 test "an entry without a guid draws a version 4 UUID from the seed, client ID and a counter" {
@@ -517,7 +517,7 @@ test "an app opens a document for an entry" {
     doc.collectionid = .Some("shelf")
     let m = doc.map("m")?
     change(mut doc, .{}, { mut tx => let _a = m.set_subdoc(mut tx, "k", .{ guid: .Some("g"), gc: false })? })?
-    let opened = doc.open_subdoc(entry_at(doc, m, "k"), 3)
+    let opened = doc.open_subdoc(entry_under(doc, m, "k"), 3)
     assert opened.guid == "g" && !opened.gc && opened.client_id == 7
     assert opened.collectionid == Option.Some("shelf")
     assert doc.guid == ""
