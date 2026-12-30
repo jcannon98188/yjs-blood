@@ -42,8 +42,9 @@ struct StructRef {
     content: Content
     /// The kind of the type a `.Type` content holds. The type is made when the struct goes in.
     holds: Option<TypeKind>
-    /// The node name or hook name of the type, if its kind has one.
-    tag: str
+    /// The node name or hook name of the type, if its kind has one. Boxed to keep every other struct
+    /// small.
+    tag: Option<std.Box<str>>
     /// A Skip struct: a gap in its client's structs, which says nothing about them.
     skip: bool
 }
@@ -52,6 +53,13 @@ struct StructRef {
 struct Refs {
     client: u64
     refs: Vec<StructRef>
+}
+
+priv fn tag_name(ref: StructRef) -> str {
+    match ref.tag {
+        .Some(name) => name.get(),
+        .None => "",
+    }
 }
 
 /// An update's blocks of structs, as they are written: one client may have several.
@@ -133,7 +141,7 @@ priv fn read_struct(
             sub: .None,
             content: .Gc,
             holds: .None,
-            tag: "",
+            tag: .None,
             skip: false,
         }
     }
@@ -155,7 +163,7 @@ priv fn read_struct(
     let len: u64 = 1
     let content: Content = .Deleted
     let holds: Option<TypeKind> = .None
-    let tag = ""
+    let tag: Option<std.Box<str>> = .None
     if kind == DELETED_REF {
         len = d.read_len(mut r)?
     } else if kind == BINARY_REF {
@@ -182,9 +190,10 @@ priv fn read_struct(
         content = .Any(values_of(move values))
     } else if kind == FORMAT_REF {
         let key = d.read_key(mut r)?
-        content = .Format { key, value: read_json(mut d, mut r, mut budget)?, object: 0 }
+        let value = read_json(mut d, mut r, mut budget)?
+        content = .Format(std.Box.new(FormatContent { key, value, object: 0 }))
     } else if kind == EMBED_REF {
-        content = .Embed(read_json(mut d, mut r, mut budget)?)
+        content = .Embed(std.Box.new(read_json(mut d, mut r, mut budget)?))
     } else if kind == TYPE_REF {
         let type_ref = d.read_type_ref(mut r)?
         holds = if type_ref == ARRAY_TYPE {
@@ -194,12 +203,12 @@ priv fn read_struct(
         } else if type_ref == TEXT_TYPE {
             .Some(.Text)
         } else if type_ref == XML_ELEMENT_TYPE {
-            tag = d.read_key(mut r)?
+            tag = .Some(std.Box.new(d.read_key(mut r)?))
             .Some(.XmlElement)
         } else if type_ref == XML_FRAGMENT_TYPE {
             .Some(.XmlFragment)
         } else if type_ref == XML_HOOK_TYPE {
-            tag = d.read_key(mut r)?
+            tag = .Some(std.Box.new(d.read_key(mut r)?))
             .Some(.XmlHook)
         } else if type_ref == XML_TEXT_TYPE {
             .Some(.XmlText)

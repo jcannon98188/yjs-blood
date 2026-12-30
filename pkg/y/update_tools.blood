@@ -266,12 +266,12 @@ priv fn hide(mut cache: Replacements, mut ref: StructRef, number: u64) {
         ""
     }
     if prefix != "" {
-        let name: str = ref.tag.clone()
+        let name = tag_name(ref)
         if cache.names.get_cloned(name) is .None {
             cache.names.insert(name.clone(), "$prefix$number")
         }
         if cache.names.get_cloned(name) is .Some(given) {
-            ref.tag = given
+            ref.tag = .Some(std.Box.new(move given))
         }
     }
     let content = std.mem.replace(mut ref.content, .Deleted)
@@ -300,13 +300,15 @@ priv fn hide(mut cache: Replacements, mut ref: StructRef, number: u64) {
             }
             ref.content = .String(units_of(move hidden))
         }
-        .Embed(_) => ref.content = .Embed(.Object(y.Object.new())),
-        .Format { key, value, object } => {
-            if cache.format_keys.get_cloned(key) is .None {
-                cache.format_keys.insert(key.clone(), "$number")
+        .Embed(_) => ref.content = .Embed(std.Box.new(.Object(y.Object.new()))),
+        .Format(boxed) => {
+            let format = boxed.view()
+            if cache.format_keys.get_cloned(format.key) is .None {
+                cache.format_keys.insert(format.key.clone(), "$number")
             }
-            let renamed: str = if cache.format_keys.get_cloned(key) is .Some(given) { given } else { "" }
-            ref.content = .Format { key: renamed, value: hide_format_value(mut cache, value, number), object }
+            let renamed: str = if cache.format_keys.get_cloned(format.key) is .Some(given) { given } else { "" }
+            let value = hide_format_value(mut cache, format.value.clone(), number)
+            ref.content = .Format(std.Box.new(FormatContent { key: renamed, value, object: format.object }))
         }
         other => ref.content = move other,
     }

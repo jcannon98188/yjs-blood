@@ -37,7 +37,7 @@ priv fn without_places(mut store: Store, parent: u64) -> Markers {
 
 /// Whether an item's length counts towards positions.
 priv fn countable(it: Item) -> bool {
-    !(it.content is .Format { key: _, value: _, object: _ } || it.content is .Deleted)
+    !(it.content is .Format(_) || it.content is .Deleted)
 }
 
 /// An item at or before `index` to walk from and the units before it, or none where Yjs walks from

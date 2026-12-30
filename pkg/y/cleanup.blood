@@ -48,7 +48,7 @@ priv fn info(store: Store, it: Item) -> y.ItemInfo {
             .String(_) => .String,
             .Deleted => .Deleted,
             .Type(_) => .Type,
-            .Format { key: _, value: _, object: _ } => .Format,
+            .Format(_) => .Format,
             .Embed(_) => .Embed,
             .Gc => assert false,
         },
@@ -220,7 +220,7 @@ priv fn mergeable(store: Store, left_key: std.SlotMap.Key<Item>, right_key: std.
         .String(_) => right.content is .String(_),
         .Deleted => right.content is .Deleted,
         .Type(_) => false,
-        .Format { key: _, value: _, object: _ } => false,
+        .Format(_) => false,
         .Embed(_) => false,
         .Gc => false,
     }
@@ -281,7 +281,7 @@ priv fn merge(mut store: Store, left: std.SlotMap.Key<Item>, right: std.SlotMap.
         // Refused by `mergeable`.
         .Binary(_) => assert false,
         .Type(_) => assert false,
-        .Format { key: _, value: _, object: _ } => assert false,
+        .Format(_) => assert false,
         .Embed(_) => assert false,
         .Deleted => {}
         .Gc => items[at].content = .Gc

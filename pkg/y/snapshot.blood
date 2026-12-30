@@ -509,7 +509,7 @@ priv fn runs_at(
             }
             .Embed(value) => {
                 push_string(mut out, mut units, current)
-                out.push(Run { what: .Embed(value.clone()), held: 0, attributes: copy_attrs(current) })
+                out.push(Run { what: .Embed(value.get()), held: 0, attributes: copy_attrs(current) })
             }
             .Type(index) => {
                 push_string(mut out, mut units, current)
@@ -519,11 +519,12 @@ priv fn runs_at(
                     attributes: copy_attrs(current),
                 })
             }
-            .Format { key: borrowed, value, object } => {
+            .Format(boxed) => {
                 if now {
-                    let name = borrowed.clone()
+                    let format = boxed.view()
+                    let name = format.key.clone()
                     push_string(mut out, mut units, current)
-                    follow_format(mut current, name, value, object)
+                    follow_format(mut current, name, format.value, format.object)
                 }
             }
             _ => {}

@@ -459,7 +459,7 @@ priv fn follow_redone(store: Store, id: Id) -> (std.SlotMap.Key<Item>, u64) {
         let key = struct_at(store, at)
         let found = item(store, key)
         let into = at.clock - found.id.clock
-        let .Some(redone) = found.redone else { return (key, into) }
+        let .Some(redone) = redone_of(found) else { return (key, into) }
         continue(redone, into)
     }
 }
@@ -893,7 +893,7 @@ priv fn redo_into(
     insertions: UndoSet,
     mut split: Vec<Id>,
 ) -> bool {
-    if item(doc.store, key).redone is .Some(redone) {
+    if redone_of(item(doc.store, key)) is .Some(redone) {
         let _cut = item_from(mut doc.store, redone, mut split)
         return true
     }
@@ -903,7 +903,7 @@ priv fn redo_into(
     let holder = holder_of(doc.store, original)
     if holder is .Some(first) && item(doc.store, first).deleted {
         let latest = first
-        while item(doc.store, latest).redone is .Some(redone) {
+        while redone_of(item(doc.store, latest)) is .Some(redone) {
             latest = item_from(mut doc.store, redone, mut split)
         }
         holder = .Some(latest)
@@ -928,7 +928,7 @@ priv fn redo_into(
                     break
                 }
                 current = after
-                while item(doc.store, current).redone is .Some(redone) {
+                while redone_of(item(doc.store, current)) is .Some(redone) {
                     current = item_from(mut doc.store, redone, mut split)
                 }
             }
@@ -977,7 +977,7 @@ priv fn redo_into(
     let content = copy_content(mut doc.store, key, id)
     let place = slot(doc.store, key)
     let items = doc.store.items.values_mut()
-    items[place].redone = .Some(id)
+    items[place].redone = .Some(std.Box.new(id))
     integrate(mut doc.store, mut doc.current.deleted, NewItem {
         id,
         len,
@@ -1004,7 +1004,7 @@ priv fn traced(
         if holder_of(store, item(store, at).parent) == holder {
             return .Some(at)
         }
-        let .Some(redone) = item(store, at).redone else { return .None }
+        let .Some(redone) = redone_of(item(store, at)) else { return .None }
         continue(item_from(mut store, redone, mut split))
     }
 }
@@ -1028,8 +1028,12 @@ priv fn copy_content(mut store: Store, key: std.SlotMap.Key<Item>, id: Id) -> Co
         .Binary(bytes) => .Binary(bytes.clone()),
         .String(units) => .String(units.clone()),
         .Deleted => .Deleted,
-        .Format { key: name, value, object } => .Format { key: name.clone(), value: value.clone(), object },
-        .Embed(value) => .Embed(value.clone()),
+        .Format(boxed) => {
+            let format = boxed.view()
+            let value = format.value.clone()
+            .Format(std.Box.new(FormatContent { key: format.key.clone(), value, object: format.object }))
+        }
+        .Embed(value) => .Embed(std.Box.new(value.get())),
         .Type(index) => {
             let kind = store.types[index].kind
             let tag = store.types[index].tag.clone()
