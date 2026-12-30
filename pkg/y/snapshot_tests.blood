@@ -1,0 +1,364 @@
+namespace y
+
+// Expected bytes come from Yjs 13.6.33 with `gc: false`.
+
+/// Client 7 writes "abcdef", client 9 adds "XY" after it, then client 7 deletes "bc".
+priv fn edited(mut doc: y.Doc) -> y.Text fails { y.TypeMismatch, y.Malformed } {
+    doc.gc = false
+    let t = doc.text("t")?
+    doc.transact(.{}, { mut tx => t.insert(mut tx, 0, "abcdef") catch { y.LengthExceeded {} => assert false } }, { _, _ => {} })
+    let peer = Doc.new(9, 0)
+    peer.apply_update(doc.encode_state_as_update([0])?.view_of(), .{}, { _, _ => {} })?
+    let theirs = peer.text("t")?
+    peer.transact(.{}, { mut tx => theirs.insert(mut tx, 6, "XY") catch { y.LengthExceeded {} => assert false } }, { _, _ => {} })
+    let added = peer.encode_state_as_update(doc.encode_state_vector().view_of())?
+    doc.apply_update(added.view_of(), .{}, { _, _ => {} })?
+    doc.transact(.{}, { mut tx => t.delete(mut tx, 1, 2) catch { y.LengthExceeded {} => assert false } }, { _, _ => {} })
+    t
+}
+
+test "a snapshot records the deletions and the state, and is encoded as Yjs encodes it" {
+    let doc = Doc.new(7, 0)
+    let _t = edited(mut doc)?
+    let s = doc.snapshot()
+    assert s.encode() == [1, 7, 1, 1, 2, 2, 9, 2, 7, 6]
+    assert s.encode_v2()? == [1, 7, 1, 1, 1, 2, 9, 2, 7, 6]
+}
+
+test "a snapshot read from either form equals the one that was encoded" {
+    let doc = Doc.new(7, 0)
+    let t = edited(mut doc)?
+    let s = doc.snapshot()
+    assert y.Snapshot.decode(s.encode().view_of(), .{})? == s
+    assert y.Snapshot.decode_v2(s.encode_v2()?.view_of(), .{})? == s
+    doc.transact(.{}, { mut tx => t.delete(mut tx, 0, 1) catch { y.LengthExceeded {} => assert false } }, { _, _ => {} })
+    assert doc.snapshot() != s
+}
+
+test "the order a snapshot was written in does not count, and it is written again by client, highest first" {
+    let low_first = y.Snapshot.decode([0, 2, 7, 6, 9, 2], .{})?
+    assert low_first == y.Snapshot.decode([0, 2, 9, 2, 7, 6, 99], .{})?
+    assert low_first.encode() == [0, 2, 9, 2, 7, 6]
+    let two = y.Snapshot.decode([2, 7, 1, 1, 2, 9, 1, 0, 1, 0], .{})?
+    assert two.encode() == [2, 9, 1, 0, 1, 7, 1, 1, 2, 0]
+}
+
+test "a snapshot decoder spends one of its cap on each delete range and state entry" {
+    let bytes: [u8; 10] = [1, 7, 1, 1, 2, 2, 9, 2, 7, 6]
+    let fits: y.Limits = .{ decode_cap: 3 }
+    let short: y.Limits = .{ decode_cap: 2 }
+    assert y.Snapshot.decode(bytes[0..10], fits)?.encode() == bytes
+    let decoded = try y.Snapshot.decode(bytes[0..10], short)
+    assert decoded is .Err(_)
+}
+
+test "a snapshot cut short is refused, and so is a number above 2^53-1, which Yjs reads" {
+    let bytes: [u8; 10] = [1, 7, 1, 1, 2, 2, 9, 2, 7, 6]
+    for n in 0..10 {
+        let v1 = try y.Snapshot.decode(bytes[0..n], .{})
+        assert v1 is .Err(_)
+    }
+    // A clock of 2^53.
+    let decoded = try y.Snapshot.decode([0, 1, 7, 128, 128, 128, 128, 128, 128, 128, 16], .{})
+    assert decoded is .Err(_)
+}
+
+/// The whole state of `edited`, as a v1 and as a v2 update.
+const EDITED_V1: [u8; 37] = [2, 1, 9, 0, 132, 7, 5, 2, 88, 89, 3, 7, 0, 4, 1, 1, 116, 1, 97, 132, 7, 0, 2, 98, 99, 132, 7, 2, 3, 100, 101, 102, 1, 7, 1, 1, 2]
+const EDITED_V2: [u8; 47] = [0, 0, 3, 9, 71, 2, 3, 10, 74, 4, 0, 5, 132, 0, 4, 0, 132, 15, 9, 88, 89, 116, 97, 98, 99, 100, 101, 102, 2, 65, 0, 2, 3, 1, 1, 0, 0, 2, 1, 0, 3, 0, 1, 7, 1, 1, 1]
+
+test "a snapshot contains an update that adds no struct and deletes nothing it does not" {
+    let doc = Doc.new(7, 0)
+    let _t = edited(mut doc)?
+    let s = doc.snapshot()
+    assert snapshot_contains_update(s, EDITED_V1[0..37], .{})?
+    assert snapshot_contains_update_v2(s, EDITED_V2[0..47], .{})?
+    // One more unit, "z".
+    assert !snapshot_contains_update(s, [1, 1, 7, 6, 68, 7, 0, 1, 122, 1, 7, 1, 1, 2], .{})?
+    // A deletion alone, of "a".
+    assert !snapshot_contains_update(s, [0, 1, 7, 1, 0, 1], .{})?
+    assert snapshot_contains_update(s, [0, 1, 7, 1, 1, 1], .{})?
+    // A snapshot whose ranges are not sorted and joined contains no update, as in Yjs.
+    let unsorted = y.Snapshot.decode([1, 7, 2, 3, 1, 1, 1, 0], .{})?
+    assert !snapshot_contains_update(unsorted, [0, 0], .{})?
+}
+
+test "an update is read no further than the first struct a snapshot lacks" {
+    let doc = Doc.new(7, 0)
+    let _t = edited(mut doc)?
+    let s = doc.snapshot()
+    // The "z" above, and then nothing where the delete set should be.
+    assert !snapshot_contains_update(s, [1, 1, 7, 6, 68, 7, 0, 1, 122], .{})?
+    let held = try snapshot_contains_update(s, EDITED_V1[0..32], .{})
+    assert held is .Err(_)
+    let capped: y.Limits = .{ decode_cap: 2 }
+    let over = try snapshot_contains_update(s, EDITED_V1[0..37], capped)
+    assert over is .Err(_)
+}
+
+test "a snapshot is restored as the update Yjs's createDocFromSnapshot builds, and the document is left as it was" {
+    let doc = Doc.new(7, 0)
+    let t = edited(mut doc)?
+    let s = doc.snapshot()
+    doc.transact(.{}, { mut tx => t.insert(mut tx, 0, "zz") catch { y.LengthExceeded {} => assert false } }, { _, _ => {} })
+    doc.transact(.{}, { mut tx => t.delete(mut tx, 3, 2) catch { y.LengthExceeded {} => assert false } }, { _, _ => {} })
+    let restored = doc.update_at(s)?
+    assert restored.view_of() == [0, 0, 4, 71, 1, 9, 7, 3, 0, 8, 2, 0, 3, 4, 0, 132, 15, 9, 116, 97, 98, 99, 100, 101, 102, 88, 89, 65, 0, 4, 1, 2, 1, 1, 0, 0, 2, 3, 0, 1, 0, 1, 7, 1, 1, 1]
+    let fresh = Doc.new(1, 0)
+    fresh.apply_update_v2(restored.view_of(), .{}, { _, _ => {} })?
+    assert fresh.text("t")?.to_str(fresh) == "adefXY"
+}
+
+test "restoring a snapshot taken in the middle of what is now one item cuts it and joins it again" {
+    let doc = Doc.new(7, 0)
+    doc.gc = false
+    let t = doc.text("t")?
+    doc.transact(.{}, { mut tx => t.insert(mut tx, 0, "abc") catch { y.LengthExceeded {} => assert false } }, { _, _ => {} })
+    let s = doc.snapshot()
+    doc.transact(.{}, { mut tx => t.insert(mut tx, 3, "def") catch { y.LengthExceeded {} => assert false } }, { _, _ => {} })
+    let before = doc.encode_state_as_update([0])?
+    assert doc.update_at(s)?.view_of() == [0, 0, 1, 7, 0, 0, 1, 4, 7, 4, 116, 97, 98, 99, 1, 3, 1, 1, 0, 0, 1, 1, 0, 0]
+    assert doc.encode_state_as_update([0])?.view_of() == before.view_of()
+}
+
+priv fn refusal(mut doc: y.Doc, s: y.Snapshot) -> str {
+    let _bytes = doc.update_at(s) catch {
+        y.GcEnabled {} => return "gc",
+        y.MissingData {} => return "missing",
+        y.Malformed {} => return "malformed",
+    }
+    "restored"
+}
+
+test "restoring fails with gc on, and for a snapshot ahead of the document" {
+    let doc = Doc.new(7, 0)
+    let _t = edited(mut doc)?
+    let s = doc.snapshot()
+    let collecting = Doc.new(5, 0)
+    assert refusal(mut collecting, collecting.snapshot()) == "gc"
+    let behind = Doc.new(5, 0)
+    behind.gc = false
+    assert behind.update_at(behind.snapshot())?.view_of() == [0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0]
+    assert refusal(mut behind, s) == "missing"
+    // Client 7 has six units here, and seven in the snapshot.
+    assert refusal(mut doc, y.Snapshot.decode([0, 1, 7, 7], .{})?) == "missing"
+    // A range of no units can be read but not written as v2.
+    let empty_range = y.Snapshot.decode([1, 7, 1, 0, 0, 1, 7, 1], .{})?
+    assert refusal(mut doc, empty_range) == "malformed"
+}
+
+test "an array read as of a snapshot checks every unit of an item, where Yjs checks the first" {
+    let doc = Doc.new(7, 0)
+    doc.gc = false
+    let a = doc.array("a")?
+    doc.transact(.{}, { mut tx => a.push(mut tx, [.Number(1.0), .Number(2.0), .Number(3.0)])? }, { _, _ => {} })?
+    doc.transact(.{}, { mut tx => a.delete(mut tx, 1, 1) catch { y.LengthExceeded {} => assert false } }, { _, _ => {} })
+    let s = doc.snapshot()
+    // 1 and 2 are now one deleted item.
+    doc.transact(.{}, { mut tx => a.delete(mut tx, 0, 1) catch { y.LengthExceeded {} => assert false } }, { _, _ => {} })
+    doc.transact(.{}, { mut tx => a.push(mut tx, [.Number(4.0)])? }, { _, _ => {} })?
+    assert a.to_vec_at(doc, s) == [.Number(1.0), .Number(3.0)]
+    assert a.to_vec(doc) == [.Number(3.0), .Number(4.0)]
+}
+
+test "a map read as of a snapshot finds the value within a merged item" {
+    let doc = Doc.new(7, 0)
+    doc.gc = false
+    let m = doc.map("m")?
+    doc.transact(.{}, { mut tx => m.set(mut tx, "k", .Number(1.0))? }, { _, _ => {} })?
+    let s = doc.snapshot()
+    doc.transact(.{}, { mut tx => m.set(mut tx, "k", .Number(2.0))? }, { _, _ => {} })?
+    doc.transact(.{}, { mut tx => m.set(mut tx, "k", .Number(3.0))? }, { _, _ => {} })?
+    doc.transact(.{}, { mut tx => m.set(mut tx, "later", .Number(4.0))? }, { _, _ => {} })?
+    assert m.get_at(doc, s, "k") == .Some(.Number(1.0))
+    assert m.get_at(doc, s, "later") is .None
+    let entries = m.entries_at(doc, s)
+    assert entries.len() == 1
+    assert entries[0].key == "k" && entries[0].value == .Number(1.0)
+    assert m.get_at(doc, doc.snapshot(), "k") == .Some(.Number(3.0))
+}
+
+test "a map read as of a snapshot gives undefined for a value collected since" {
+    let doc = Doc.new(7, 0)
+    let m = doc.map("m")?
+    doc.transact(.{}, { mut tx => m.set(mut tx, "k", .Number(1.0))? }, { _, _ => {} })?
+    let s = doc.snapshot()
+    doc.transact(.{}, { mut tx => m.set(mut tx, "k", .Number(2.0))? }, { _, _ => {} })?
+    assert m.get_at(doc, s, "k") == .Some(.Undefined)
+}
+
+test "types and XML attributes are read as of a snapshot, and one ahead of the document shows what there is" {
+    let doc = Doc.new(7, 0)
+    doc.gc = false
+    let a = doc.array("a")?
+    let f = doc.xml_fragment("x")?
+    let held: Option<y.Map> = .None
+    let p: Option<y.XmlElement> = .None
+    doc.transact(.{}, { mut tx =>
+        held = .Some(a.push_map(mut tx))
+        let e = f.insert_element(mut tx, 0, "p")?
+        e.attributes().set(mut tx, "class", .Str("a"))?
+        p = .Some(e)
+    }, { _, _ => {} })?
+    let s = doc.snapshot()
+    let .Some(e) = p else { assert false }
+    let .Some(inner) = held else { assert false }
+    doc.transact(.{}, { mut tx =>
+        e.attributes().set(mut tx, "class", .Str("b"))?
+        a.delete(mut tx, 0, 1) catch { y.LengthExceeded {} => assert false }
+    }, { _, _ => {} })?
+    assert e.attributes().get_at(doc, s, "class") == .Some(.Str("a"))
+    assert a.to_vec_at(doc, s) == [.Undefined]
+    assert a.get_shared_at(doc, s, 0) is .Some(.Map(_))
+    assert a.get_shared_at(doc, s, 1) is .None
+    assert inner.get_shared_at(doc, s, "k") is .None
+
+    let ahead = y.Snapshot.decode([0, 1, 7, 100], .{})?
+    assert a.to_vec_at(doc, ahead) == [.Undefined]
+    assert e.attributes().get_at(doc, ahead, "class") == .Some(.Str("b"))
+}
+
+priv fn one_field(key: str, move value: y.Value) -> y.Object {
+    let o = y.Object.new()
+    o.set(key, value)
+    o
+}
+
+priv fn kind_of(change: y.YChange) -> str {
+    match change {
+        .Added => "added",
+        .Removed => "removed",
+    }
+}
+
+/// An insert of `s` in bold or not, marked with what changed it, if anything did.
+priv fn piece(move content: y.Inserted, bold: bool, move change: Option<y.Object>) -> y.Delta {
+    let attributes = if bold { one_field("b", .Bool(true)) } else { y.Object.new() }
+    if move change is .Some(o) {
+        attributes.set("ychange", .Object(o))
+    }
+    .Insert(content, attributes)
+}
+
+priv fn by(kind: str, clock: f64) -> y.Object {
+    let o = one_field("type", .Str(kind.clone()))
+    o.set("user", .Number(7.0))
+    o.set("clock", .Number(clock))
+    o
+}
+
+test "a delta between two snapshots marks what was removed and added, with what ychange answers" {
+    let doc = Doc.new(7, 0)
+    doc.gc = false
+    let t = doc.text("t")?
+    doc.transact(.{}, { mut tx =>
+        t.insert(mut tx, 0, "abc") catch { y.LengthExceeded {} => assert false }
+        t.insert(mut tx, 3, "def") catch { y.LengthExceeded {} => assert false }
+    }, { _, _ => {} })
+    let s1 = doc.snapshot()
+    doc.transact(.{}, { mut tx =>
+        t.delete(mut tx, 1, 1) catch { y.LengthExceeded {} => assert false }
+        t.insert(mut tx, 2, "XY") catch { y.LengthExceeded {} => assert false }
+        t.format(mut tx, 0, 2, one_field("b", .Bool(true)))?
+        t.insert_embed(mut tx, 1, .Object(one_field("img", .Number(1.0))), y.Object.new())?
+    }, { _, _ => {} })?
+    let s2 = doc.snapshot()
+    doc.transact(.{}, { mut tx => t.delete(mut tx, 0, 3) catch { y.LengthExceeded {} => assert false } }, { _, _ => {} })
+    let before = doc.encode_state_as_update([0])?
+    let img: y.Value = .Object(one_field("img", .Number(1.0)))
+
+    assert t.delta_at(mut doc, .Some(s1.clone()), .None, { _, _, _ => .Null }) == [piece(.Str("abcdef"), false, .None)]
+
+    // `ychange` reads the document.
+    let named = t.delta_at(mut doc, .Some(s2.clone()), .Some(s1.clone()), { view, change, id =>
+        assert t.to_str(view) == "XYdef"
+        let o = one_field("type", .Str(kind_of(change)))
+        o.set("user", .Number(id.client.to_f64()))
+        o.set("clock", .Number(id.clock.to_f64()))
+        .Object(o)
+    })
+    assert named == [
+        piece(.Str("a"), true, .None),
+        piece(.Str("b"), true, .Some(by("removed", 1.0))),
+        piece(.Embed(img.clone()), false, .Some(by("removed", 1.0))),
+        piece(.Str("c"), true, .None),
+        piece(.Str("XY"), false, .Some(by("added", 6.0))),
+        piece(.Str("def"), false, .None),
+    ]
+    let added = t.delta_at(mut doc, .None, .Some(s1.clone()), { _, change, _ => .Object(one_field("type", .Str(kind_of(change)))) })
+    assert added == [piece(.Str("abc"), false, .None), piece(.Str("XY"), false, .Some(one_field("type", .Str("added")))), piece(.Str("def"), false, .None)]
+    assert t.delta_at(mut doc, .None, .None, { _, _, _ => .Null }) == t.to_delta(doc)
+    assert doc.encode_state_as_update([0])?.view_of() == before.view_of()
+}
+
+test "a format called ychange is left off characters and kept on an embed before them, as in Yjs" {
+    let doc = Doc.new(7, 0)
+    let t = doc.text("t")?
+    doc.transact(.{}, { mut tx =>
+        t.insert(mut tx, 0, "ab") catch { y.LengthExceeded {} => assert false }
+        t.format(mut tx, 0, 2, one_field("ychange", .Number(1.0)))?
+        t.insert_embed(mut tx, 0, .Number(5.0), y.Object.new())?
+    }, { _, _ => {} })?
+    assert t.to_delta(doc) == [.Insert(.Embed(.Number(5.0)), y.Object.new()), .Insert(.Str("ab"), y.Object.new())]
+}
+
+test "no damage to a snapshot makes its decoders, or what is done with what they read, trap" {
+    let doc = Doc.new(7, 0)
+    let t = edited(mut doc)?
+    let s = doc.snapshot()
+    let v1 = s.encode()
+    let v2 = s.encode_v2()?
+    let values: [u8; 8] = [0, 1, 2, 5, 7, 9, 127, 255]
+    for i in 0..v1.len() {
+        for value in values {
+            for form in 0..2 {
+                let damaged = if form == 0 { v1.clone() } else { v2.clone() }
+                damaged[i] = value
+                let read = try {
+                    if form == 0 {
+                        y.Snapshot.decode(damaged.view_of(), .{})?
+                    } else {
+                        y.Snapshot.decode_v2(damaged.view_of(), .{})?
+                    }
+                }
+                if move read is .Ok(snapshot) {
+                    let _v1 = snapshot.encode()
+                    let _v2 = try snapshot.encode_v2()
+                    let _outcome = refusal(mut doc, snapshot)
+                    let _delta = t.delta_at(mut doc, .Some(snapshot.clone()), .Some(s.clone()), { _, _, _ => .Null })
+                    let _held = try snapshot_contains_update(snapshot, EDITED_V1[0..37], .{})
+                }
+            }
+        }
+    }
+    // Cutting an item and joining it again left what it holds as it was.
+    assert t.to_str(doc) == "adefXY"
+    for i in 0..37 {
+        for value in values {
+            let damaged: Vec<u8> = []
+            for byte in EDITED_V1[0..37] {
+                damaged.push(byte)
+            }
+            damaged[i] = value
+            let _held = try snapshot_contains_update(s, damaged.view_of(), .{})
+            let _held_v2 = try snapshot_contains_update_v2(s, damaged.view_of(), .{})
+        }
+    }
+}
+
+// Yjs runs a transaction for both, which a manager over the whole document records as an entry of
+// nothing, dropping what could be redone.
+test "restoring and reading a delta leave an undo manager over the document as it was" {
+    let doc = Doc.new(7, 0)
+    doc.gc = false
+    let t = doc.text("t")?
+    let um = doc.undo_manager(.Document, .{})
+    doc.transact(.{}, { mut tx => t.insert(mut tx, 0, "abc") catch { y.LengthExceeded {} => assert false } }, { _, _ => {} })
+    let s = doc.snapshot()
+    assert um.undo(mut doc, { _, _ => {} })
+    assert !um.can_undo(doc) && um.can_redo(doc)
+    let restored = doc.update_at(s) catch { _ => { assert false } }
+    assert restored.len() > 0
+    let _delta = t.delta_at(mut doc, .Some(s), .None, { _, _, _ => .Null })
+    assert !um.can_undo(doc) && um.can_redo(doc)
+}

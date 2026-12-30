@@ -217,24 +217,23 @@ priv fn is_safe_integer(n: f64) -> bool {
 /// collected. Undone deletions are followed. It creates no root: a root the document has not reads
 /// as empty.
 pub fn Doc.absolute_position(doc: y.Doc, p: y.RelativePosition) -> Option<y.AbsolutePosition> {
-    resolve_position(doc.store, p)
+    resolve_position(doc.store, p, true)
 }
 
 /// As `absolute_position`, but leaves a position at a deleted unit where the deletion was, even if
 /// it has been undone.
 pub fn Doc.absolute_position_ignoring_undo(doc: y.Doc, p: y.RelativePosition) -> Option<y.AbsolutePosition> {
-    // With no undo manager yet, nothing is ever undone.
-    resolve_position(doc.store, p)
+    resolve_position(doc.store, p, false)
 }
 
-priv fn resolve_position(store: Store, p: y.RelativePosition) -> Option<y.AbsolutePosition> {
+priv fn resolve_position(store: Store, p: y.RelativePosition, follow: bool) -> Option<y.AbsolutePosition> {
     // At most 2^53 - 1 either way, as both forms are read.
     let assoc = p.assoc.to_i64()
     if p.item is .Some(id) {
         if state(store, id.client) <= id.clock {
             return .None
         }
-        let key = struct_at(store, id)
+        let (key, into) = unit_at(store, id, follow)
         let it = item(store, key)
         if it.content is .Gc {
             return .None
@@ -244,7 +243,7 @@ priv fn resolve_position(store: Store, p: y.RelativePosition) -> Option<y.Absolu
             index = visible_before(store, key)
             // A format takes no position.
             if !it.deleted && countable(it) {
-                index += id.clock - it.id.clock
+                index += into
                 if assoc < 0 {
                     index += 1
                 }
@@ -264,11 +263,22 @@ priv fn resolve_position(store: Store, p: y.RelativePosition) -> Option<y.Absolu
         if state(store, id.client) <= id.clock {
             return .None
         }
-        let .Type(held) = item(store, struct_at(store, id)).content else { return .None }
+        let (key, _into) = unit_at(store, id, follow)
+        let .Type(held) = item(store, key).content else { return .None }
         parent = held
     }
     let index = if assoc >= 0 { visible_len(store, parent) } else { 0 }
     .Some(y.AbsolutePosition { target: position_type(store, parent), index, assoc })
+}
+
+/// The struct that holds the unit at `id`, or with `follow` what now stands for it after every
+/// redo, and how far into the struct the unit is.
+priv fn unit_at(store: Store, id: Id, follow: bool) -> (std.SlotMap.Key<Item>, u64) {
+    if follow {
+        return follow_redone(store, id)
+    }
+    let key = struct_at(store, id)
+    (key, id.clock - item(store, key).id.clock)
 }
 
 priv fn position_type(store: Store, index: u64) -> y.PositionType {

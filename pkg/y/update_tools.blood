@@ -93,11 +93,11 @@ struct Clocks {
     index: std.BTreeMap<u64, u64>
 }
 
-priv fn Clocks.new() -> Clocks {
+fn Clocks.new() -> Clocks {
     Clocks { entries: [], index: std.BTreeMap.new() }
 }
 
-priv fn Clocks.set(mut clocks: Clocks, client: u64, clock: u64) {
+fn Clocks.set(mut clocks: Clocks, client: u64, clock: u64) {
     if clocks.index.get_cloned(client) is .Some(at) {
         clocks.entries[at].clock = clock
     } else {

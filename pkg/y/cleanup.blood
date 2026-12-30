@@ -77,7 +77,7 @@ priv fn collect(mut store: Store, deleted: Vec<Range>, filter: (y.ItemInfo) -> b
             if it.id.clock >= range.clock + range.len {
                 break
             }
-            if it.deleted && !(it.content is .Gc) && filter(info(store, it)) {
+            if it.deleted && !it.keep && !(it.content is .Gc) && filter(info(store, it)) {
                 if it.content is .Type(index) {
                     collect_children(mut store, index)
                 }
@@ -127,6 +127,8 @@ priv fn bury(mut store: Store, mut pending: Vec<u64>, key: std.SlotMap.Key<Item>
     items[at].right = .None
     items[at].sub = .None
     items[at].content = .Gc
+    items[at].keep = false
+    items[at].redone = .None
     items[at].node = loose_node()
 }
 
@@ -224,6 +226,8 @@ priv fn mergeable(store: Store, left_key: std.SlotMap.Key<Item>, right_key: std.
     }
     same_kind
         && left.deleted == right.deleted
+        && left.redone.is_none()
+        && right.redone.is_none()
         && right.origin == Option.Some(last_id(left))
         && left.right == Option.Some(right_key)
         && left.right_origin == right.right_origin
@@ -247,11 +251,15 @@ priv fn merge(mut store: Store, left: std.SlotMap.Key<Item>, right: std.SlotMap.
         }
     }
     let after = gone.right
+    let keep = gone.keep
     let len = gone.len
     let more = std.mem.replace(mut gone.content, .Deleted)
     let at = slot(store, left)
     let items = store.items.values_mut()
     items[at].len += len
+    if keep && !(items[at].content is .Gc) {
+        items[at].keep = true
+    }
     items[at].right = after
     let content = std.mem.replace(mut items[at].content, .Deleted)
     match move content {

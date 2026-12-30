@@ -193,25 +193,27 @@ priv fn apply_text(mut tx: y.Txn, operation: TextOperation, target: Option<y.Sha
 }
 
 /// The delta as [tag, content, attributes] for each insert.
+priv fn inserts_wire(delta: Vec<y.Delta>) -> Wire {
+    let steps: Vec<Wire> = []
+    for step in delta {
+        let .Insert(content, attributes) = step else { assert false }
+        let attrs = value_wire(.Object(attributes.clone()))
+        steps.push(match content {
+            .Str(s) => .Array([.Number(0.0f64.to_bits()), string_wire(s), attrs]),
+            .Embed(value) => .Array([.Number(0.0f64.to_bits()), value_wire(value), attrs]),
+            .Shared(shared) => {
+                let kind = kind_of(shared).to_f64()
+                .Array([.Number(1.0f64.to_bits()), .Number(kind.to_bits()), attrs])
+            }
+        })
+    }
+    .Array(steps)
+}
+
 priv fn text_to_delta_step(mut r: std.bytes.Reader, mut doc: y.Doc, mut response: std.bytes.Bytes) fails { BadRequest } {
     let name = read_str(mut r)?
     match try doc.text(name) {
-        .Ok(text) => {
-            let steps: Vec<Wire> = []
-            for step in text.to_delta(doc) {
-                let .Insert(content, attributes) = step else { assert false }
-                let attrs = value_wire(.Object(attributes.clone()))
-                steps.push(match content {
-                    .Str(s) => .Array([.Number(0.0f64.to_bits()), string_wire(s), attrs]),
-                    .Embed(value) => .Array([.Number(0.0f64.to_bits()), value_wire(value), attrs]),
-                    .Shared(shared) => {
-                        let kind = kind_of(shared).to_f64()
-                        .Array([.Number(1.0f64.to_bits()), .Number(kind.to_bits()), attrs])
-                    }
-                })
-            }
-            push_value_result(mut response, .Array(steps))
-        }
+        .Ok(text) => push_value_result(mut response, inserts_wire(text.to_delta(doc))),
         .Err(_) => response.push_byte(ERROR),
     }
 }

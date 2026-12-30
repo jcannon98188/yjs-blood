@@ -1,7 +1,9 @@
 import { inspect, isDeepStrictEqual } from 'node:util'
-import type { Result, Script, Step } from './script.ts'
+import type { Result, Script, SnapshotArg, Step } from './script.ts'
 
 export type Report = { matches: boolean; lines: string[] }
+
+const shown = ({ form, bytes }: SnapshotArg) => `v${(form ?? 0) + 1}:${Buffer.from(bytes ?? []).toString('hex')}`
 
 function name(step: Step): string {
   switch (step.op) {
@@ -47,6 +49,19 @@ function name(step: Step): string {
       return `${step.v2 ? 'v2 ' : ''}sync from doc ${step.from} to doc ${step.to}`
     case 'transact':
       return `updates of a transaction on doc ${step.doc}`
+    case 'undoManager':
+      return `new undo manager of doc ${step.doc}`
+    case 'setTime':
+      return `time of doc ${step.doc}`
+    case 'undo':
+    case 'redo':
+    case 'clear':
+    case 'stopCapturing':
+    case 'destroy':
+    case 'canUndo':
+    case 'addToScope':
+    case 'track':
+      return `${step.op} of undo manager ${step.manager}`
     case 'mapGet':
     case 'mapHas':
       return `${step.op} ${inspect(step.map)} ${inspect(step.key)} of doc ${step.doc}`
@@ -74,6 +89,18 @@ function name(step: Step): string {
       return `relative position ${step.index} ${step.assoc} in ${inspect(step.at, { breakLength: Infinity })} of doc ${step.doc}`
     case 'readPosition':
       return `read of ${step.bytes === undefined ? inspect(step.text) : Buffer.from(step.bytes).toString('hex')} by doc ${step.doc}`
+    case 'snapshot':
+      return `snapshot of doc ${step.doc}`
+    case 'snapshotRead':
+      return `snapshots ${shown(step.first)} and ${shown(step.second)} read`
+    case 'snapshotContains':
+      return `whether snapshot ${shown(step.of)} contains ${step.v2 ? 'v2 ' : ''}${Buffer.from(step.update ?? []).toString('hex')}`
+    case 'restore':
+      return `doc ${step.doc} restored to snapshot ${shown(step.of)}`
+    case 'readAt':
+      return `read of ${inspect(step.at, { breakLength: Infinity })} of doc ${step.doc} at snapshot ${shown(step.of)}`
+    case 'deltaAt':
+      return `delta of ${inspect(step.at, { breakLength: Infinity })} of doc ${step.doc} at ${step.snapshot ? shown(step.snapshot) : 'now'}, since ${step.previous ? shown(step.previous) : 'nothing'}, ychange ${step.ychange}`
     case 'syncStep1':
       return `sync step 1 of doc ${step.doc}`
     case 'syncUpdate':

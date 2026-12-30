@@ -355,11 +355,19 @@ The one-hour deep run is not a condition for each milestone. It is run once, on 
 
 - Snapshot reads of arrays, maps and attributes check every part of a merged item (Yjs checks only the first). The oracle checks them against `createDocFromSnapshot`.
 - Restoring returns bytes; a snapshot ahead of the document is an ordinary error.
+- `update_at` and `delta_at` tell observers and undo managers nothing (Yjs runs a transaction for both).
+- `encode_v2` and `update_at` fail on a delete range of length zero, which only a v1 snapshot from a peer can hold.
+- Snapshot decoders reject numbers above 2^53-1.
 - Creating a relative position past the end fails. Resolving creates no root. The JSON form keeps a root name of `""`. An unknown tag is a decode error.
 
 ### Undo manager
 
-- No scope type from another document; no shared tracked-origin sets; no `undo` inside an open transaction; without `set_time` nothing merges.
+- A scope type from another document is not detected, as handles name no document: it stands for the type this document numbers the same, if any (Yjs warns, and it matches nothing).
+- A manager handle used on another document is not detected: it stands for that document's manager of the same number, and does nothing if there is none.
+- No shared tracked-origin sets.
+- A transaction body cannot call `undo` or `redo`, which the compiler refuses (Yjs joins the open transaction); an observer can, and while a transaction is opening the call joins it.
+- Without `set_time` nothing merges.
+- The first fetch of a root array, XML fragment or XML element outside any transaction or observer runs no transaction, so a whole-document manager records nothing and keeps its redo stack (Yjs records it and drops the redo stack).
 
 ### Subdocuments
 

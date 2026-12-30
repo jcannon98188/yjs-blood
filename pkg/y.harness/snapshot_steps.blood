@@ -1,0 +1,245 @@
+// The steps that take snapshots and read as of them. Their opcodes start at 106. A snapshot is
+// sent with every step that uses one, so the harness keeps none.
+//
+// snapshot          = form:u8, len:u32, u8*            form: 0 v1 | 1 v2
+// SNAPSHOT          = doc:u32
+// SNAPSHOT_READ     = snapshot, snapshot
+// SNAPSHOT_CONTAINS = snapshot, v2:u8, len:u32, u8*
+// RESTORE           = doc:u32, snapshot
+// READ_AT           = doc:u32, snapshot, place (see nested_steps.blood)
+// DELTA_AT          = doc:u32, place, has:u8, snapshot?, has:u8, snapshot?, ychange:u8
+// ychange           = what the call answers: 0 {type} | 1 {type, user, clock} | 2 undefined | 3 true
+//
+// A snapshot that is refused answers false, wherever it is used.
+// SNAPSHOT answers [v1, v2]. SNAPSHOT_READ answers each as false or [v1, v2 or null], then whether
+// they are equal, or null. SNAPSHOT_CONTAINS answers null if the update is refused. RESTORE answers
+// the update, or "gc", "missing" or "malformed". READ_AT answers an error with gc on, and else for
+// an array [values, shared] and for a map, or the attributes of an XML type, [[[key, value]], shared],
+// where `shared` holds for each value or entry the kind of the type it is, or null.
+namespace y.harness
+
+const SNAPSHOT: u8 = 106
+const SNAPSHOT_READ: u8 = 107
+const SNAPSHOT_CONTAINS: u8 = 108
+const RESTORE: u8 = 109
+const READ_AT: u8 = 110
+const DELTA_AT: u8 = 111
+
+priv fn snapshot_step(op: u8, mut r: std.bytes.Reader, mut docs: Vec<y.Doc>, mut response: std.bytes.Bytes) fails { BadRequest } {
+    if op == SNAPSHOT {
+        let doc = read_doc(mut r, docs)?
+        push_value_result(mut response, snapshot_wire(docs[doc].snapshot()))
+    } else if op == SNAPSHOT_READ {
+        let first = read_snapshot_arg(mut r)?
+        let second = read_snapshot_arg(mut r)?
+        let equal: Wire = match first {
+            .Some(a) => match second {
+                .Some(b) => .Bool(a == b),
+                .None => .Null,
+            },
+            .None => .Null,
+        }
+        push_value_result(mut response, .Array([read_wire(first), read_wire(second), equal]))
+    } else if op == SNAPSHOT_CONTAINS {
+        snapshot_contains_step(mut r, mut response)?
+    } else if op == RESTORE {
+        let doc = read_doc(mut r, docs)?
+        restore_step(mut r, mut docs[doc], mut response)?
+    } else if op == READ_AT {
+        let doc = read_doc(mut r, docs)?
+        read_at_step(mut r, mut docs[doc], mut response)?
+    } else {
+        let doc = read_doc(mut r, docs)?
+        delta_at_step(mut r, mut docs[doc], mut response)?
+    }
+}
+
+priv fn read_byte_string(mut r: std.bytes.Reader) -> Vec<u8> fails { BadRequest } {
+    let len = read_u32(mut r)?.to_u64()
+    let .Some(bytes) = r.take(len) else { fail BadRequest {} }
+    let out: Vec<u8> = []
+    for byte in bytes {
+        out.push(byte)
+    }
+    out
+}
+
+priv fn read_snapshot_arg(mut r: std.bytes.Reader) -> Option<y.Snapshot> fails { BadRequest } {
+    let form = read_u8(mut r)?
+    if form > 1 {
+        fail BadRequest {}
+    }
+    let bytes = read_byte_string(mut r)?
+    let read: Option<y.Snapshot> = if form == 0 {
+        try y.Snapshot.decode(bytes.view_of(), .{})
+    } else {
+        try y.Snapshot.decode_v2(bytes.view_of(), .{})
+    }
+    read
+}
+
+priv fn snapshot_wire(snapshot: y.Snapshot) -> Wire {
+    let v2: Wire = match try snapshot.encode_v2() {
+        .Ok(bytes) => .Binary(bytes.clone()),
+        .Err(_) => .Null,
+    }
+    .Array([.Binary(snapshot.encode()), v2])
+}
+
+priv fn read_wire(snapshot: Option<y.Snapshot>) -> Wire {
+    match snapshot {
+        .Some(found) => snapshot_wire(found),
+        .None => .Bool(false),
+    }
+}
+
+priv fn snapshot_contains_step(mut r: std.bytes.Reader, mut response: std.bytes.Bytes) fails { BadRequest } {
+    let snapshot = read_snapshot_arg(mut r)?
+    let v2 = read_u8(mut r)? != 0
+    let update = read_byte_string(mut r)?
+    let .Some(snapshot) = snapshot else {
+        push_value_result(mut response, .Bool(false))
+        return
+    }
+    let held: Option<bool> = if v2 {
+        try y.snapshot_contains_update_v2(snapshot, update.view_of(), .{})
+    } else {
+        try y.snapshot_contains_update(snapshot, update.view_of(), .{})
+    }
+    let answer: Wire = match held {
+        .Some(found) => .Bool(found),
+        .None => .Null,
+    }
+    push_value_result(mut response, answer)
+}
+
+priv fn restore_step(mut r: std.bytes.Reader, mut doc: y.Doc, mut response: std.bytes.Bytes) fails { BadRequest } {
+    let .Some(snapshot) = read_snapshot_arg(mut r)? else {
+        push_value_result(mut response, .Bool(false))
+        return
+    }
+    push_value_result(mut response, restored_wire(mut doc, snapshot))
+}
+
+priv fn restored_wire(mut doc: y.Doc, snapshot: y.Snapshot) -> Wire {
+    let update = doc.update_at(snapshot) catch {
+        y.GcEnabled {} => return string_wire("gc"),
+        y.MissingData {} => return string_wire("missing"),
+        y.Malformed {} => return string_wire("malformed"),
+    }
+    .Binary(update)
+}
+
+priv fn read_at_step(mut r: std.bytes.Reader, mut doc: y.Doc, mut response: std.bytes.Bytes) fails { BadRequest } {
+    let snapshot = read_snapshot_arg(mut r)?
+    let place = read_place(mut r)?
+    let .Some(snapshot) = snapshot else {
+        push_value_result(mut response, .Bool(false))
+        return
+    }
+    let found: Option<y.Shared> = try place_of(mut doc, place)
+    let .Some(shared) = found else {
+        response.push_byte(ERROR)
+        return
+    }
+    if doc.gc {
+        response.push_byte(ERROR)
+        return
+    }
+    match shared {
+        .Array(a) => push_value_result(mut response, array_at_wire(a, doc, snapshot)),
+        .Map(m) => push_value_result(mut response, map_at_wire(m, doc, snapshot)),
+        .XmlElement(e) => push_value_result(mut response, map_at_wire(e.attributes(), doc, snapshot)),
+        .XmlText(t) => push_value_result(mut response, map_at_wire(t.attributes(), doc, snapshot)),
+        .XmlHook(h) => push_value_result(mut response, map_at_wire(h.as_map(), doc, snapshot)),
+        .Text(_) => response.push_byte(ERROR),
+        .XmlFragment(_) => response.push_byte(ERROR),
+    }
+}
+
+priv fn kind_wire(shared: Option<y.Shared>) -> Wire {
+    match shared {
+        .Some(found) => number_wire(kind_of(found).to_u64()),
+        .None => .Null,
+    }
+}
+
+priv fn array_at_wire(a: y.Array, doc: y.Doc, snapshot: y.Snapshot) -> Wire {
+    let values: Vec<Wire> = []
+    let shared: Vec<Wire> = []
+    for value in a.to_vec_at(doc, snapshot) {
+        shared.push(kind_wire(a.get_shared_at(doc, snapshot, values.len())))
+        values.push(value_wire(value))
+    }
+    .Array([.Array(values), .Array(shared)])
+}
+
+priv fn map_at_wire(m: y.Map, doc: y.Doc, snapshot: y.Snapshot) -> Wire {
+    let entries: Vec<Wire> = []
+    let shared: Vec<Wire> = []
+    for entry in m.entries_at(doc, snapshot) {
+        entries.push(.Array([string_wire(entry.key), value_wire(entry.value)]))
+        shared.push(kind_wire(m.get_shared_at(doc, snapshot, entry.key)))
+    }
+    .Array([.Array(entries), .Array(shared)])
+}
+
+priv fn delta_at_step(mut r: std.bytes.Reader, mut doc: y.Doc, mut response: std.bytes.Bytes) fails { BadRequest } {
+    let place = read_place(mut r)?
+    let has_snapshot = read_u8(mut r)? != 0
+    let snapshot: Option<y.Snapshot> = .None
+    let refused = false
+    if has_snapshot {
+        snapshot = read_snapshot_arg(mut r)?
+        refused = snapshot.is_none()
+    }
+    let has_previous = read_u8(mut r)? != 0
+    let previous: Option<y.Snapshot> = .None
+    if has_previous {
+        previous = read_snapshot_arg(mut r)?
+        refused = refused || previous.is_none()
+    }
+    let answer = read_u8(mut r)?
+    if answer > 3 {
+        fail BadRequest {}
+    }
+    if refused {
+        push_value_result(mut response, .Bool(false))
+        return
+    }
+    let found: Option<y.Shared> = try place_of(mut doc, place)
+    let text: Option<y.Text> = match found {
+        .Some(shared) => match shared {
+            .Text(t) => .Some(t),
+            .XmlText(t) => .Some(t.as_text()),
+            _ => .None,
+        },
+        .None => .None,
+    }
+    let .Some(text) = text else {
+        response.push_byte(ERROR)
+        return
+    }
+    let delta = text.delta_at(mut doc, snapshot, previous, { _, change, id => ychange_answer(answer, change, id) })
+    push_value_result(mut response, inserts_wire(delta))
+}
+
+priv fn ychange_answer(answer: u8, change: y.YChange, id: y.ClientClock) -> y.Value {
+    if answer == 2 {
+        return .Undefined
+    }
+    if answer == 3 {
+        return .Bool(true)
+    }
+    let o = y.Object.new()
+    let name: str = match change {
+        .Added => "added",
+        .Removed => "removed",
+    }
+    o.set("type", .Str(name))
+    if answer == 1 {
+        o.set("user", .Number(id.client.to_f64()))
+        o.set("clock", .Number(id.clock.to_f64()))
+    }
+    .Object(o)
+}

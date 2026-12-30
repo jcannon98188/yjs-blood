@@ -1,0 +1,305 @@
+namespace y
+
+// Expected bytes come from Yjs 13.6.33 with `doc.clientID = 7` and `captureTimeout: 0`.
+
+priv fn type_in(mut doc: y.Doc, t: y.Text, index: u64, s: str) {
+    doc.transact(.{}, { mut tx => t.insert(mut tx, index, s) catch { y.LengthExceeded {} => assert false } }, { _, _ => {} })
+}
+
+test "undo takes back what a transaction inserted, and redo puts it back" {
+    let doc = Doc.new(7, 0)
+    let t = doc.text("t")?
+    let um = doc.undo_manager(.Types([y.Shared.Text(t)]), .{})
+    type_in(mut doc, t, 0, "abc")
+    type_in(mut doc, t, 3, "def")
+    assert um.can_undo(doc) && !um.can_redo(doc)
+    assert um.undo(mut doc, { _, _ => {} })
+    assert t.to_str(doc) == "abc"
+    assert um.undo(mut doc, { _, _ => {} })
+    assert t.to_str(doc) == ""
+    assert !um.can_undo(doc) && !um.undo(mut doc, { _, _ => {} })
+    assert um.redo(mut doc, { _, _ => {} })
+    assert t.to_str(doc) == "abc"
+    assert um.redo(mut doc, { _, _ => {} })
+    assert t.to_str(doc) == "abcdef"
+    assert !um.can_redo(doc) && um.can_undo(doc)
+}
+
+priv fn change(mut doc: y.Doc, origin: y.Origin, body: (mut y.Txn) -> () fails E) fails E {
+    doc.transact(origin, body, { _, _ => {} })?
+}
+
+priv fn undo_once(um: y.UndoManager, mut doc: y.Doc) -> bool {
+    um.undo(mut doc, { _, _ => {} })
+}
+
+priv fn redo_once(um: y.UndoManager, mut doc: y.Doc) -> bool {
+    um.redo(mut doc, { _, _ => {} })
+}
+
+test "undo and redo of an overwritten and then deleted map key write Yjs's bytes" {
+    let doc = Doc.new(7, 0)
+    let m = doc.map("m")?
+    let um = doc.undo_manager(.Types([y.Shared.Map(m)]), .{})
+    change(mut doc, .{}, { mut tx => m.set(mut tx, "a", .Number(1.0))? })?
+    change(mut doc, .{}, { mut tx => m.set(mut tx, "a", .Number(2.0))? })?
+    change(mut doc, .{}, { mut tx => m.delete(mut tx, "a") })
+    assert undo_once(um, mut doc) && m.get(doc, "a") == Option.Some(y.Value.Number(2.0))
+    assert full(doc)?.view_of() == [1, 3, 7, 0, 40, 1, 1, 109, 1, 97, 1, 125, 1, 168, 7, 0, 1, 125, 2, 168, 7, 1, 1, 125, 2, 1, 7, 1, 0, 2]
+    assert undo_once(um, mut doc) && m.get(doc, "a") == Option.Some(y.Value.Number(1.0))
+    assert full(doc)?.view_of() == [1, 4, 7, 0, 40, 1, 1, 109, 1, 97, 1, 125, 1, 168, 7, 0, 1, 125, 2, 168, 7, 1, 1, 125, 2, 168, 7, 2, 1, 125, 1, 1, 7, 1, 0, 3]
+    assert undo_once(um, mut doc) && !m.has(doc, "a")
+    assert full(doc)?.view_of() == [1, 3, 7, 0, 40, 1, 1, 109, 1, 97, 1, 125, 1, 168, 7, 0, 1, 125, 2, 168, 7, 1, 2, 125, 2, 125, 1, 1, 7, 1, 0, 4]
+    assert redo_once(um, mut doc) && m.get(doc, "a") == Option.Some(y.Value.Number(1.0))
+    assert full(doc)?.view_of() == [1, 5, 7, 0, 40, 1, 1, 109, 1, 97, 1, 125, 1, 168, 7, 0, 1, 125, 2, 168, 7, 1, 1, 125, 2, 168, 7, 2, 1, 125, 1, 168, 7, 3, 1, 125, 1, 1, 7, 1, 0, 4]
+    assert redo_once(um, mut doc) && m.get(doc, "a") == Option.Some(y.Value.Number(2.0))
+    assert full(doc)?.view_of() == [1, 6, 7, 0, 40, 1, 1, 109, 1, 97, 1, 125, 1, 168, 7, 0, 1, 125, 2, 168, 7, 1, 1, 125, 2, 168, 7, 2, 1, 125, 1, 168, 7, 3, 1, 125, 1, 168, 7, 4, 1, 125, 2, 1, 7, 1, 0, 5]
+    assert redo_once(um, mut doc) && !m.has(doc, "a")
+    assert full(doc)?.view_of() == [1, 5, 7, 0, 40, 1, 1, 109, 1, 97, 1, 125, 1, 168, 7, 0, 1, 125, 2, 168, 7, 1, 1, 125, 2, 168, 7, 2, 1, 125, 1, 168, 7, 3, 2, 125, 1, 125, 2, 1, 7, 1, 0, 6]
+    check_store(doc.store)
+}
+
+test "a restored entry brings back the deleted map and array that held it" {
+    let doc = Doc.new(7, 0)
+    let m = doc.map("m")?
+    let made: Option<y.Map> = .None
+    change(mut doc, .{}, { mut tx => made = .Some(m.set_map(mut tx, "n")) })
+    let .Some(inner) = made else { assert false }
+    let listed: Option<y.Array> = .None
+    change(mut doc, .{}, { mut tx => listed = .Some(inner.set_array(mut tx, "list")) })
+    let .Some(list) = listed else { assert false }
+    change(mut doc, .{}, { mut tx => list.push(mut tx, [.Str("a"), .Str("b")])? })?
+    let um = doc.undo_manager(.Types([y.Shared.Map(m)]), .{})
+    change(mut doc, .{}, { mut tx => list.delete(mut tx, 0, 1)? })?
+    change(mut doc, .{}, { mut tx => m.delete(mut tx, "n") })
+    assert undo_once(um, mut doc)
+    assert full(doc)?.view_of() == [1, 7, 7, 0, 39, 1, 1, 109, 1, 110, 1, 39, 0, 7, 0, 4, 108, 105, 115, 116, 0, 8, 0, 7, 1, 1, 119, 1, 97, 136, 7, 2, 1, 119, 1, 98, 167, 7, 0, 1, 39, 0, 7, 4, 4, 108, 105, 115, 116, 0, 8, 0, 7, 5, 1, 119, 1, 98, 1, 7, 1, 0, 4]
+    assert undo_once(um, mut doc)
+    assert full(doc)?.view_of() == [1, 8, 7, 0, 39, 1, 1, 109, 1, 110, 1, 39, 0, 7, 0, 4, 108, 105, 115, 116, 0, 8, 0, 7, 1, 1, 119, 1, 97, 136, 7, 2, 1, 119, 1, 98, 167, 7, 0, 1, 39, 0, 7, 4, 4, 108, 105, 115, 116, 0, 8, 0, 7, 5, 1, 119, 1, 98, 72, 7, 6, 1, 119, 1, 97, 1, 7, 1, 0, 4]
+    assert redo_once(um, mut doc) && redo_once(um, mut doc) && !m.has(doc, "n")
+    assert full(doc)?.view_of() == [1, 8, 7, 0, 39, 1, 1, 109, 1, 110, 1, 39, 0, 7, 0, 4, 108, 105, 115, 116, 0, 8, 0, 7, 1, 1, 119, 1, 97, 136, 7, 2, 1, 119, 1, 98, 167, 7, 0, 1, 39, 0, 7, 4, 4, 108, 105, 115, 116, 0, 8, 0, 7, 5, 1, 119, 1, 98, 72, 7, 6, 1, 119, 1, 97, 1, 7, 1, 0, 8]
+    check_store(doc.store)
+}
+
+test "undo leaves a key that another peer has written since" {
+    let doc = Doc.new(7, 0)
+    let peer = Doc.new(9, 0)
+    let m = doc.map("m")?
+    let theirs = peer.map("m")?
+    let um = doc.undo_manager(.Types([y.Shared.Map(m)]), .{ tracked_origins: [.Origin(.{ kind: "me" })] })
+    change(mut doc, .{ kind: "me" }, { mut tx => m.set(mut tx, "a", .Str("mine"))? })?
+    applied(mut peer, full(doc)?.view_of())?
+    change(mut peer, .{}, { mut tx => theirs.set(mut tx, "a", .Str("theirs"))? })?
+    applied(mut doc, full(peer)?.view_of())?
+    assert !undo_once(um, mut doc) && !um.can_undo(doc)
+    assert m.get(doc, "a") == Option.Some(y.Value.Str("theirs"))
+    assert full(doc)?.view_of() == [2, 1, 9, 0, 168, 7, 0, 1, 119, 6, 116, 104, 101, 105, 114, 115, 1, 7, 0, 33, 1, 1, 109, 1, 97, 1, 1, 7, 1, 0, 1]
+}
+
+/// How many times `um` can undo.
+priv fn undo_all(um: y.UndoManager, mut doc: y.Doc) -> u64 {
+    let count: u64 = 0
+    while undo_once(um, mut doc) {
+        count += 1
+    }
+    count
+}
+
+test "transactions less than the capture timeout apart are undone as one" {
+    let doc = Doc.new(7, 0)
+    let t = doc.text("t")?
+    let um = doc.undo_manager(.Types([y.Shared.Text(t)]), .{ capture_timeout: 100 })
+    doc.set_time(1000)
+    type_in(mut doc, t, 0, "a")
+    doc.set_time(1099)
+    type_in(mut doc, t, 1, "b")
+    doc.set_time(1199)
+    type_in(mut doc, t, 2, "c")
+    um.stop_capturing(mut doc)
+    type_in(mut doc, t, 3, "d")
+    assert undo_once(um, mut doc) && t.to_str(doc) == "abc"
+    assert undo_once(um, mut doc) && t.to_str(doc) == "ab"
+    assert undo_once(um, mut doc) && t.to_str(doc) == ""
+    assert redo_once(um, mut doc) && t.to_str(doc) == "ab"
+}
+
+test "without set_time nothing merges" {
+    let doc = Doc.new(7, 0)
+    let t = doc.text("t")?
+    let um = doc.undo_manager(.Document, .{})
+    type_in(mut doc, t, 0, "a")
+    type_in(mut doc, t, 1, "b")
+    assert undo_once(um, mut doc) && t.to_str(doc) == "a"
+}
+
+test "a tracked origin is one kind and ID, or a whole kind, and each manager has its own" {
+    let doc = Doc.new(7, 0)
+    let t = doc.text("t")?
+    let um = doc.undo_manager(.Document, .{})
+    let other = doc.undo_manager(.Document, .{})
+    um.add_tracked_origin(mut doc, .Origin(.{ kind: "me", id: 1 }))
+    um.add_tracked_origin(mut doc, .Kind("tool"))
+    change(mut doc, .{ kind: "me", id: 1 }, { mut tx => t.insert(mut tx, 0, "a")? })?
+    change(mut doc, .{ kind: "me", id: 2 }, { mut tx => t.insert(mut tx, 1, "b")? })?
+    change(mut doc, .{ kind: "tool", id: 9 }, { mut tx => t.insert(mut tx, 2, "c")? })?
+    assert !other.can_undo(doc)
+    assert undo_all(um, mut doc) == 2 && t.to_str(doc) == "b"
+    um.remove_tracked_origin(mut doc, .Kind("tool"))
+    um.remove_tracked_origin(mut doc, .Origin(.{}))
+    change(mut doc, .{ kind: "tool", id: 9 }, { mut tx => t.insert(mut tx, 0, "d")? })?
+    change(mut doc, .{}, { mut tx => t.insert(mut tx, 0, "e")? })?
+    assert !um.can_undo(doc)
+    assert other.can_undo(doc)
+}
+
+test "a manager records its scope, which add_to_scope extends" {
+    let doc = Doc.new(7, 0)
+    let t = doc.text("t")?
+    let a = doc.array("a")?
+    let um = doc.undo_manager(.Types([y.Shared.Text(t)]), .{})
+    let all = doc.undo_manager(.Document, .{})
+    change(mut doc, .{}, { mut tx => a.push(mut tx, [.Str("x")])? })?
+    assert !um.can_undo(doc) && all.can_undo(doc)
+    um.add_to_scope(mut doc, [y.Shared.Array(a)])
+    change(mut doc, .{}, { mut tx => a.push(mut tx, [.Str("y")])? })?
+    type_in(mut doc, t, 0, "z")
+    assert undo_all(um, mut doc) == 2
+    assert t.to_str(doc) == "" && a.to_vec(doc) == [.Str("x")]
+}
+
+test "clear empties both stacks and destroy stops the recording" {
+    let doc = Doc.new(7, 0)
+    let t = doc.text("t")?
+    let um = doc.undo_manager(.Types([y.Shared.Text(t)]), .{})
+    type_in(mut doc, t, 0, "a")
+    type_in(mut doc, t, 1, "b")
+    assert undo_once(um, mut doc) && um.can_undo(doc) && um.can_redo(doc)
+    um.clear(mut doc, { _, _ => {} })
+    assert !um.can_undo(doc) && !um.can_redo(doc)
+    type_in(mut doc, t, 0, "c")
+    um.destroy(mut doc)
+    type_in(mut doc, t, 0, "d")
+    assert undo_all(um, mut doc) == 1 && t.to_str(doc) == "da"
+}
+
+/// As in Yjs, where the transaction that empties the stacks is one of the default origin.
+test "clearing a whole-document manager records the clearing" {
+    let doc = Doc.new(7, 0)
+    let t = doc.text("t")?
+    let um = doc.undo_manager(.Document, .{})
+    type_in(mut doc, t, 0, "a")
+    um.clear(mut doc, { _, _ => {} })
+    assert um.can_undo(doc) && !undo_once(um, mut doc) && t.to_str(doc) == "a"
+}
+
+/// In Yjs, the first `getArray` of a name runs a transaction, which such a manager records as a stack
+/// item of nothing, dropping its redo stack.
+test "asking for a root is no change" {
+    let doc = Doc.new(7, 0)
+    let t = doc.text("t")?
+    let um = doc.undo_manager(.Document, .{})
+    let _ = doc.array("x")?
+    assert !um.can_undo(doc)
+    type_in(mut doc, t, 0, "a")
+    assert undo_once(um, mut doc)
+    let _ = doc.xml_fragment("f")?
+    assert um.can_redo(doc)
+}
+
+test "a new change empties the redo stack" {
+    let doc = Doc.new(7, 0)
+    let t = doc.text("t")?
+    let um = doc.undo_manager(.Document, .{})
+    type_in(mut doc, t, 0, "a")
+    assert undo_once(um, mut doc) && um.can_redo(doc)
+    type_in(mut doc, t, 0, "b")
+    assert !um.can_redo(doc) && !redo_once(um, mut doc)
+}
+
+test "an undo from an observer waits for the transaction it is told of" {
+    let doc = Doc.new(7, 0)
+    let t = doc.text("t")?
+    let um = doc.undo_manager(.Types([y.Shared.Text(t)]), .{})
+    type_in(mut doc, t, 0, "a")
+    let seen: Vec<str> = []
+    let done = false
+    doc.transact(.{}, { mut tx => t.insert(mut tx, 1, "b")? }, { mut d, event =>
+        if event == .AfterTransaction && !done {
+            done = true
+            um.undo(mut d, { _, _ => {} })
+            seen.push(t.to_str(d))
+        }
+    })?
+    assert seen == ["a"] && t.to_str(doc) == "a"
+    assert um.can_undo(doc) && !um.can_redo(doc)
+    assert full(doc)?.view_of() == [1, 2, 7, 0, 4, 1, 1, 116, 1, 97, 132, 7, 0, 1, 98, 1, 7, 1, 1, 1]
+    check_store(doc.store)
+}
+
+/// The inner undo finds the outer one still holding its stack item, so it takes nothing off the stack and
+/// answers for the outer one. It also leaves the outer one to be recorded as a change of its own.
+test "an undo from an observer of an undo pops nothing and answers for the outer one" {
+    let doc = Doc.new(7, 0)
+    let t = doc.text("t")?
+    let um = doc.undo_manager(.Types([y.Shared.Text(t)]), .{ capture_timeout: 0 })
+    type_in(mut doc, t, 0, "a")
+    type_in(mut doc, t, 1, "b")
+    type_in(mut doc, t, 2, "c")
+    let inner: Option<bool> = .None
+    let outer = um.undo(mut doc, { mut d, event =>
+        if event is .Changed(_) && inner.is_none() {
+            inner = .Some(um.undo(mut d, { _, _ => {} }))
+        }
+    })
+    assert !outer && inner == Option.Some(true)
+    assert t.to_str(doc) == "ab" && !um.can_redo(doc)
+    assert full(doc)?.view_of() == [1, 2, 7, 0, 4, 1, 1, 116, 2, 97, 98, 132, 7, 1, 1, 99, 1, 7, 1, 2, 1]
+}
+
+/// `undoing` is set before the transaction opens, so the inner undo resets it and both are recorded, in
+/// one transaction, as a change of their own.
+test "an undo from an observer of an undo's transaction opening takes an item of its own" {
+    let doc = Doc.new(7, 0)
+    let t = doc.text("t")?
+    let um = doc.undo_manager(.Types([y.Shared.Text(t)]), .{ capture_timeout: 0 })
+    type_in(mut doc, t, 0, "a")
+    type_in(mut doc, t, 1, "b")
+    type_in(mut doc, t, 2, "c")
+    let inner: Option<bool> = .None
+    let outer = um.undo(mut doc, { mut d, event =>
+        if event == .BeforeTransaction && inner.is_none() {
+            inner = .Some(um.undo(mut d, { _, _ => {} }))
+        }
+    })
+    assert outer && inner == Option.Some(true)
+    assert t.to_str(doc) == "a" && !um.can_redo(doc)
+    assert full(doc)?.view_of() == [1, 2, 7, 0, 4, 1, 1, 116, 1, 97, 132, 7, 0, 2, 98, 99, 1, 7, 1, 1, 2]
+}
+
+test "an absolute position follows an undone deletion, unless it is to be ignored" {
+    let doc = Doc.new(7, 0)
+    let t = doc.text("t")?
+    let a = doc.array("a")?
+    type_in(mut doc, t, 0, "abc")
+    let made: Option<y.Array> = .None
+    change(mut doc, .{}, { mut tx => made = .Some(a.insert_array(mut tx, 0)?) })?
+    let .Some(inner) = made else { assert false }
+    change(mut doc, .{}, { mut tx => inner.push(mut tx, [.Number(1.0)])? })?
+    let um = doc.undo_manager(.Types([y.Shared.Text(t), y.Shared.Array(a)]), .{})
+    let c = t.relative_position(doc, 2, 0)?
+    let end = inner.relative_position(doc, 1, 0)?
+    change(mut doc, .{}, { mut tx =>
+        t.delete(mut tx, 0, 3)?
+        a.delete(mut tx, 0, 1)?
+    })?
+    assert undo_once(um, mut doc)
+    let .Some(followed) = doc.absolute_position(c) else { assert false }
+    let .Some(left) = doc.absolute_position_ignoring_undo(c) else { assert false }
+    assert followed.index == 2 && left.index == 3
+    let .Some(held) = a.get_shared(doc, 0) else { assert false }
+    let .Array(back) = held else { assert false }
+    let .Some(to_new) = doc.absolute_position(end) else { assert false }
+    assert to_new.target == y.PositionType.Nested(y.Shared.Array(back)) && to_new.index == 1
+    let .Some(to_old) = doc.absolute_position_ignoring_undo(end) else { assert false }
+    assert to_old.target == y.PositionType.Nested(y.Shared.Array(inner)) && to_old.index == 0
+}

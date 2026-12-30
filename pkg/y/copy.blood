@@ -22,7 +22,7 @@ pub fn Array.insert_copy(
     index: u64,
     source: y.Shared,
 ) -> y.Shared fails { y.LengthExceeded, y.ValueError } {
-    let shots = snapshot(tx.doc.store, source.index(), true)
+    let shots = type_shots(tx.doc.store, source.index(), true)
     let left = left_of(mut tx.doc, a.index, index)?
     write_copy(mut tx.doc, a.index, left, shots)?
 }
@@ -35,7 +35,7 @@ pub fn Array.insert_copy_from(
     from: y.Doc,
     source: y.Shared,
 ) -> y.Shared fails { y.LengthExceeded, y.ValueError } {
-    let shots = snapshot(from.store, source.index(), true)
+    let shots = type_shots(from.store, source.index(), true)
     renew_objects(mut tx.doc.store, mut shots)
     let left = left_of(mut tx.doc, a.index, index)?
     write_copy(mut tx.doc, a.index, left, shots)?
@@ -43,7 +43,7 @@ pub fn Array.insert_copy_from(
 
 /// Puts a copy of `source` at the very end.
 pub fn Array.push_copy(a: y.Array, mut tx: y.Txn, source: y.Shared) -> y.Shared fails { y.ValueError } {
-    let shots = snapshot(tx.doc.store, source.index(), true)
+    let shots = type_shots(tx.doc.store, source.index(), true)
     let left = last_item(tx.doc.store, a.index)
     write_copy(mut tx.doc, a.index, left, shots)?
 }
@@ -55,7 +55,7 @@ pub fn Array.push_copy_from(
     from: y.Doc,
     source: y.Shared,
 ) -> y.Shared fails { y.ValueError } {
-    let shots = snapshot(from.store, source.index(), true)
+    let shots = type_shots(from.store, source.index(), true)
     renew_objects(mut tx.doc.store, mut shots)
     let left = last_item(tx.doc.store, a.index)
     write_copy(mut tx.doc, a.index, left, shots)?
@@ -63,7 +63,7 @@ pub fn Array.push_copy_from(
 
 /// Sets `key` to a copy of `source`, a type of this document, and answers it.
 pub fn Map.set_copy(m: y.Map, mut tx: y.Txn, key: str, source: y.Shared) -> y.Shared fails { y.ValueError } {
-    let shots = snapshot(tx.doc.store, source.index(), true)
+    let shots = type_shots(tx.doc.store, source.index(), true)
     write_entry_copy(mut tx.doc, m.index, key, shots)?
 }
 
@@ -75,7 +75,7 @@ pub fn Map.set_copy_from(
     from: y.Doc,
     source: y.Shared,
 ) -> y.Shared fails { y.ValueError } {
-    let shots = snapshot(from.store, source.index(), true)
+    let shots = type_shots(from.store, source.index(), true)
     renew_objects(mut tx.doc.store, mut shots)
     write_entry_copy(mut tx.doc, m.index, key, shots)?
 }
@@ -87,7 +87,7 @@ pub fn XmlFragment.insert_copy(
     index: u64,
     source: y.XmlNode,
 ) -> y.XmlNode fails { y.LengthExceeded, y.ValueError } {
-    let shots = snapshot(tx.doc.store, index_of_shared(source.shared()), true)
+    let shots = type_shots(tx.doc.store, index_of_shared(source.shared()), true)
     let left = left_of(mut tx.doc, f.index, index)?
     write_node_copy(mut tx.doc, f.index, left, shots)?
 }
@@ -100,7 +100,7 @@ pub fn XmlFragment.insert_copy_from(
     from: y.Doc,
     source: y.XmlNode,
 ) -> y.XmlNode fails { y.LengthExceeded, y.ValueError } {
-    let shots = snapshot(from.store, index_of_shared(source.shared()), true)
+    let shots = type_shots(from.store, index_of_shared(source.shared()), true)
     renew_objects(mut tx.doc.store, mut shots)
     let left = left_of(mut tx.doc, f.index, index)?
     write_node_copy(mut tx.doc, f.index, left, shots)?
@@ -112,7 +112,7 @@ pub fn XmlFragment.push_copy(
     mut tx: y.Txn,
     source: y.XmlNode,
 ) -> y.XmlNode fails { y.ValueError } {
-    let shots = snapshot(tx.doc.store, index_of_shared(source.shared()), true)
+    let shots = type_shots(tx.doc.store, index_of_shared(source.shared()), true)
     let left = last_child_item(mut tx.doc, f.index)
     write_node_copy(mut tx.doc, f.index, left, shots)?
 }
@@ -124,7 +124,7 @@ pub fn XmlFragment.push_copy_from(
     from: y.Doc,
     source: y.XmlNode,
 ) -> y.XmlNode fails { y.ValueError } {
-    let shots = snapshot(from.store, index_of_shared(source.shared()), true)
+    let shots = type_shots(from.store, index_of_shared(source.shared()), true)
     renew_objects(mut tx.doc.store, mut shots)
     let left = last_child_item(mut tx.doc, f.index)
     write_node_copy(mut tx.doc, f.index, left, shots)?
@@ -182,7 +182,7 @@ priv fn write_node_copy(
     mut doc: y.Doc,
     parent: u64,
     left: Option<std.SlotMap.Key<Item>>,
-    shots: Vec<Snapshot>,
+    shots: Vec<TypeShot>,
 ) -> y.XmlNode fails { y.ValueError } {
     match write_copy(mut doc, parent, left, shots)? {
         .XmlFragment(f) => .Fragment(f),
@@ -197,7 +197,7 @@ priv fn write_node_copy(
 }
 
 /// Gives the format values of another document numbers of this one, one for each it had.
-priv fn renew_objects(mut store: Store, mut shots: Vec<Snapshot>) {
+priv fn renew_objects(mut store: Store, mut shots: Vec<TypeShot>) {
     let renewed: std.BTreeMap<u64, u64> = std.BTreeMap.new()
     for i in 0..shots.len() {
         for j in 0..shots[i].parts.len() {
@@ -239,7 +239,7 @@ priv fn write_copy(
     mut doc: y.Doc,
     parent: u64,
     left: Option<std.SlotMap.Key<Item>>,
-    shots: Vec<Snapshot>,
+    shots: Vec<TypeShot>,
 ) -> y.Shared fails { y.ValueError } {
     let held = type_after(mut doc, parent, left, shots[0].kind)
     doc.store.types[held].tag = shots[0].tag.clone()
@@ -247,7 +247,7 @@ priv fn write_copy(
     shared_at(doc.store, held)
 }
 
-priv fn write_entry_copy(mut doc: y.Doc, parent: u64, key: str, shots: Vec<Snapshot>) -> y.Shared fails { y.ValueError } {
+priv fn write_entry_copy(mut doc: y.Doc, parent: u64, key: str, shots: Vec<TypeShot>) -> y.Shared fails { y.ValueError } {
     let held = set_type(mut doc, parent, key, shots[0].kind)
     doc.store.types[held].tag = shots[0].tag.clone()
     fill(mut doc, held, shots)?
@@ -259,7 +259,7 @@ priv fn write_entry_copy(mut doc: y.Doc, parent: u64, key: str, shots: Vec<Snaps
 struct Filling {
     /// The new type.
     index: u64
-    /// What it is given, by its place in the snapshots.
+    /// What it is given, by its place in the reads.
     shot: u64
     /// The next part to write.
     next: u64
@@ -270,9 +270,9 @@ struct Suspended {
     negated: Attrs
 }
 
-/// Writes the snapshots into the new, empty type `held`, each type in full as soon as the item that
+/// Writes the reads into the new, empty type `held`, each type in full as soon as the item that
 /// holds it is in, which is the order Yjs's `_integrate` gives.
-priv fn fill(mut doc: y.Doc, held: u64, shots: Vec<Snapshot>) fails { y.ValueError } {
+priv fn fill(mut doc: y.Doc, held: u64, shots: Vec<TypeShot>) fails { y.ValueError } {
     let open: Vec<Filling> = [Filling { index: held, shot: 0, next: 0 }]
     // The texts waiting for a type in them to be filled, the innermost last.
     let suspended: Vec<Suspended> = []

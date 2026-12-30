@@ -131,6 +131,40 @@ export type PositionPick = {
   byte: number
 }
 
+/**
+ * A snapshot the generator leaves open: one an earlier step took, perhaps damaged. Running the
+ * script on Yjs turns it into the bytes and the form, 0 for v1 and 1 for v2.
+ */
+export type SnapshotPick = {
+  from: number
+  form: 0 | 1
+  damage: 'none' | 'cut' | 'flip' | 'append'
+  at: number
+  byte: number
+}
+
+export type SnapshotArg = { pick?: SnapshotPick; form?: 0 | 1; bytes?: Uint8Array }
+
+export type SnapshotStep =
+  /** Takes a snapshot and answers its v1 and v2 forms. */
+  | { op: 'snapshot'; doc: number }
+  /** Answers both forms of each snapshot read, or false, and whether the two are equal, or null. */
+  | { op: 'snapshotRead'; first: SnapshotArg; second: SnapshotArg }
+  /**
+   * Whether the snapshot contains an update: the one the `at`th logged, or with `whole` what the
+   * `at`th document holds.
+   */
+  | { op: 'snapshotContains'; of: SnapshotArg; v2: boolean; at?: number; whole?: boolean; update?: Uint8Array }
+  /** Answers the update that restores the snapshot, or why there is none. */
+  | { op: 'restore'; doc: number; of: SnapshotArg }
+  /** The array, map or attributes at a place as of the snapshot. */
+  | { op: 'readAt'; doc: number; of: SnapshotArg; at: Place }
+  /**
+   * The delta of the text at a place as of `snapshot`, marking what changed since `previous`.
+   * `ychange` is what the call for each mark answers.
+   */
+  | { op: 'deltaAt'; doc: number; at: Place; snapshot?: SnapshotArg; previous?: SnapshotArg; ychange: number }
+
 export type PositionStep =
   /** Answers the binary and JSON forms of a place in an array or text, or false past its end. */
   | { op: 'relativePosition'; doc: number; at: Place; index?: number; assoc: number; pick?: Pick }
@@ -199,6 +233,29 @@ export type ToolStep = {
   updates?: Uint8Array[]
   state?: Uint8Array
 }
+/** Who made a transaction: the port's `Origin`. The default has an empty kind and ID 0. */
+export type Origin = { kind: string; id: number }
+
+/** A tracked origin: one kind and ID, or a whole kind. */
+export type Tracked = Origin | { kind: string }
+
+/**
+ * The undo manager steps. `manager` is a manager in creation order; running the script on Yjs takes
+ * one that has been made, and a step before any was made answers nothing.
+ */
+export type UndoStep =
+  /** A null `scope` is the whole document; no `tracked` is the default origin. */
+  | { op: 'undoManager'; doc: number; scope: Place[] | null; tracked?: Tracked[]; captureTimeout: number }
+  /** The time the managers of `doc` read from now on. Before it, nothing merges. */
+  | { op: 'setTime'; doc: number; ms: number }
+  /**
+   * `undo` and `redo` answer whether there was something to reverse, whether each can now be
+   * called, then the updates reported; `clear` all but the first, and `canUndo` only the middle two.
+   */
+  | { op: 'undo' | 'redo' | 'clear' | 'stopCapturing' | 'destroy' | 'canUndo'; manager: number }
+  | { op: 'addToScope'; manager: number; types: Place[] }
+  | { op: 'track'; manager: number; remove: boolean; tracked: Tracked }
+
 /** What an observer is told, in the order of the port's `Event`. */
 export const EVENTS = [
   'beforeAllTransactions',
@@ -222,6 +279,9 @@ export type Reaction = { on: (typeof EVENTS)[number] } & (
   | { fragment: string }
   | { element: string }
   | { at: number; update?: Uint8Array }
+  /** Calls of a manager of the observer's own document. */
+  | { undo: number }
+  | { redo: number }
 )
 
 /** `doc` is the index of a document in creation order. */
@@ -244,7 +304,8 @@ export type Step =
   /** Answers `JSON.parse` of the text and its `JSON.stringify`, or false if it was refused. */
   | { op: 'parseJson'; text: string }
   /** Answers the updates the document reported, then null if the body failed. */
-  | { op: 'transact'; doc: number; ops: Operation[] }
+  | { op: 'transact'; doc: number; ops: Operation[]; origin?: Origin }
+  | UndoStep
   | { op: 'mapGet'; doc: number; map: string; key: string }
   | { op: 'mapHas'; doc: number; map: string; key: string }
   | { op: 'mapSize'; doc: number; map: string }
@@ -303,6 +364,7 @@ export type Step =
    */
   | { op: 'react'; doc: number; reactions: Reaction[] }
   | PositionStep
+  | SnapshotStep
   | AwarenessStep
   | SyncStep
   /** Only the port: it traps, which tests the driver. */

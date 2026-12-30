@@ -8,6 +8,8 @@
 //        | 2, len:u32, u8*            applies an update
 //        | 3, fragment:string         fetches a root XML fragment
 //        | 4, element:string          fetches a root XML element
+//        | 5, manager:u32             undoes (see undo_steps.blood)
+//        | 6, manager:u32             redoes
 //
 // `event` counts `y.Event` in the order it is declared.
 namespace y.harness
@@ -19,6 +21,8 @@ const REACT_ARRAY: u8 = 1
 const REACT_APPLY: u8 = 2
 const REACT_FRAGMENT: u8 = 3
 const REACT_ELEMENT: u8 = 4
+const REACT_UNDO: u8 = 5
+const REACT_REDO: u8 = 6
 
 enum Action {
     Transact(Vec<Operation>)
@@ -26,6 +30,8 @@ enum Action {
     Fragment(str)
     Element(str)
     Apply(Vec<u8>)
+    Undo(y.UndoManager)
+    Redo(y.UndoManager)
     /// Made already.
     Done
 }
@@ -37,7 +43,12 @@ struct Reaction {
     action: Action
 }
 
-priv fn react_step(mut r: std.bytes.Reader, docs: Vec<y.Doc>, mut watches: Vec<Watch>) fails { BadRequest } {
+priv fn react_step(
+    mut r: std.bytes.Reader,
+    docs: Vec<y.Doc>,
+    mut watches: Vec<Watch>,
+    managers: Vec<Managed>,
+) fails { BadRequest } {
     let doc = read_doc(mut r, docs)?
     let count = read_u32(mut r)?
     for _ in 0..count {
@@ -53,6 +64,16 @@ priv fn react_step(mut r: std.bytes.Reader, docs: Vec<y.Doc>, mut watches: Vec<W
             .Element(read_str(mut r)?)
         } else if kind == REACT_APPLY {
             .Apply(read_update_bytes(mut r)?)
+        } else if kind == REACT_UNDO || kind == REACT_REDO {
+            // Of this document, or the call is never made.
+            let index = read_u32(mut r)?.to_u64()
+            if index >= managers.len() || managers[index].doc != doc {
+                .Done
+            } else if kind == REACT_UNDO {
+                .Undo(managers[index].um)
+            } else {
+                .Redo(managers[index].um)
+            }
         } else {
             fail BadRequest {}
         }
@@ -108,6 +129,16 @@ priv fn react(
             }
             .Apply(update) => {
                 let _applied = try doc.apply_update_filtered(update.view_of(), .{}, { item => collects(filter, item) }, { mut d, e =>
+                    hear(mut watch, mut d, e, filter, report_v2, mut results)
+                })
+            }
+            .Undo(um) => {
+                let _performed = um.undo_filtered(mut doc, { item => collects(filter, item) }, { mut d, e =>
+                    hear(mut watch, mut d, e, filter, report_v2, mut results)
+                })
+            }
+            .Redo(um) => {
+                let _performed = um.redo_filtered(mut doc, { item => collects(filter, item) }, { mut d, e =>
                     hear(mut watch, mut d, e, filter, report_v2, mut results)
                 })
             }

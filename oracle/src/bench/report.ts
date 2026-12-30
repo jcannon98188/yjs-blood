@@ -76,7 +76,7 @@ export function report(results: Result[], reps: number): string {
     '- **apply**: the script’s transactions. The port’s time is the run less its replay on an empty document.',
     `- **encode**: one encoding of the whole document, loaded from one update, averaged over ${ENCODES}.`,
     '- **load**: applying the whole document as one update to a new one. The port’s time is a run that loads up to 50 new documents, less one that only echoes the update to them, divided by their number.',
-    '- **memory**: the port’s peak resident memory less that of an empty-document run; for wasm, the final size of linear memory. Yjs’s is what the script adds to the peak over what the process holds with the script read, with V8’s young generation held at 1 MiB.',
+    '- **memory**: the port’s peak resident memory less that of an empty-document run; for wasm, the final size of linear memory. Yjs’s is what the script adds to the peak over what the process holds with the script read, with V8’s young generation held at 1 MiB and no JIT compiling on other threads.',
     '- **replay**: the whole run when every transaction fails before it writes: starting the port and reading the script.',
     '',
     '## Workloads',

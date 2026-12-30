@@ -43,6 +43,12 @@ priv fn runs(store: Store, parent: u64) -> Vec<Run> {
         }
         match it.content {
             .String(run) => {
+                // Yjs marks what changed between snapshots with this attribute, and takes one that
+                // a peer set off the characters it reads.
+                if current.get("ychange") is .Some(mark) && mark.value != .Undefined {
+                    push_string(mut out, mut units, current)
+                    current.delete("ychange")
+                }
                 for unit in run.view_of() {
                     units.push(unit)
                 }
@@ -84,12 +90,17 @@ priv fn push_string(mut out: Vec<Run>, mut units: Vec<u16>, current: Attrs) {
 
 /// The content of the text as the inserts that would make it.
 pub fn Text.to_delta(t: y.Text, doc: y.Doc) -> Vec<y.Delta> {
+    inserts(doc.store, runs(doc.store, t.index))
+}
+
+/// The inserts that would make `runs`.
+priv fn inserts(store: Store, runs: Vec<Run>) -> Vec<y.Delta> {
     let out: Vec<y.Delta> = []
-    for run in runs(doc.store, t.index) {
+    for run in runs {
         let content: y.Inserted = match run.what {
             .String(units) => .Str(str_of(units.view_of())),
             .Embed(value) => .Embed(value.clone()),
-            .Type(_) => .Shared(shared_at(doc.store, run.held)),
+            .Type(_) => .Shared(shared_at(store, run.held)),
         }
         out.push(.Insert(content, attrs_object(run.attributes)))
     }
