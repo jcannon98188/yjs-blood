@@ -1,0 +1,33 @@
+[
+  { "op": "newDoc", "clientID": 5795159371108350 },
+  { "op": "newDoc", "clientID": 3393846974749995 },
+  { "op": "newDoc", "clientID": 4230429371369986 },
+  {
+    "op": "transact",
+    "doc": 2,
+    "ops": [{ "op": "textInsertWith", "text": "t", "string": "a", "attributes": {}, "index": 0 }]
+  },
+  {
+    "op": "react",
+    "doc": 2,
+    "reactions": [
+      {
+        "on": "beforeObserverCalls",
+        "ops": [
+          {
+            "op": "textApplyDelta",
+            "text": "t",
+            "dropFinalNewline": false,
+            "delta": [{ "retain": 0, "attributes": { "b": true } }]
+          }
+        ]
+      },
+      {
+        "on": "beforeTransaction",
+        "ops": [{ "op": "textSetAttribute", "text": "t", "name": "a", "value": { "$": "undefined" } }]
+      },
+      { "on": "beforeAllTransactions", "array": "p" }
+    ]
+  },
+  { "op": "deliver", "to": 2, "count": 1000, "v2": false }
+]

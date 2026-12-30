@@ -1,0 +1,236 @@
+namespace y
+
+// Format cleanup and what a text event's delta writes. Expected bytes and orders come from Yjs
+// 13.6.33, with client IDs 1 to 3 on the text `doc.getText('t')`.
+
+priv fn bold() -> y.Object {
+    let object = y.Object.new()
+    object.set("b", .Bool(true))
+    object
+}
+
+/// Gives `to` what it lacks of `from`, and collects the updates `to` reports.
+priv fn pull(mut to: y.Doc, from: y.Doc, mut updates: Vec<Vec<u8>>) {
+    let .Ok(update) = try from.encode_state_as_update(to.encode_state_vector()) else { assert false }
+    let applied = try to.apply_update(update.view_of(), .{}, { mut d, event =>
+        if event == .Update {
+            updates.push(d.update_v1())
+        }
+    })
+    assert applied.is_ok()
+}
+
+priv fn full_update(doc: y.Doc) -> Vec<u8> {
+    let .Ok(update) = try doc.encode_state_as_update([0]) else { assert false }
+    update
+}
+
+test "a peer's formats that repeat ours are removed in a transaction of their own" {
+    let a = Doc.new(1, 0)
+    let b = Doc.new(2, 0)
+    let ta = a.text("t")?
+    let tb = b.text("t")?
+    let ignored: Vec<Vec<u8>> = []
+    a.transact(.{}, { mut tx => ta.insert(mut tx, 0, "abcdefgh")? }, { _, _ => })?
+    pull(mut b, a, mut ignored)
+    a.transact(.{}, { mut tx => ta.format(mut tx, 0, 5, bold())? }, { _, _ => })?
+    b.transact(.{}, { mut tx => tb.format(mut tx, 0, 5, bold())? }, { _, _ => })?
+
+    let updates: Vec<Vec<u8>> = []
+    pull(mut b, a, mut updates)
+    assert updates.len() == 2
+    assert updates[0].view_of() == [1, 2, 1, 8, 70, 1, 0, 1, 98, 4, 116, 114, 117, 101, 198, 1, 4, 1, 5, 1, 98, 4, 110, 117, 108, 108, 0]
+    assert updates[1].view_of() == [0, 1, 1, 1, 8, 1]
+    let full = full_update(b)
+    assert full.view_of() == [2, 2, 2, 0, 70, 1, 0, 1, 98, 4, 116, 114, 117, 101, 198, 1, 4, 1, 5, 1, 98, 4, 110, 117, 108, 108, 4, 1, 0, 4, 1, 1, 116, 5, 97, 98, 99, 100, 101, 132, 1, 4, 3, 102, 103, 104, 65, 1, 0, 1, 198, 1, 4, 1, 5, 1, 98, 4, 110, 117, 108, 108, 1, 1, 1, 8, 1]
+    check_store(b.store)
+}
+
+test "formats a peer's delete leaves around nothing are removed" {
+    let a = Doc.new(1, 0)
+    let c = Doc.new(3, 0)
+    let ta = a.text("t")?
+    let tc = c.text("t")?
+    let ignored: Vec<Vec<u8>> = []
+    a.transact(.{}, { mut tx => ta.insert(mut tx, 0, "abc")? }, { _, _ => })?
+    pull(mut c, a, mut ignored)
+    a.transact(.{}, { mut tx => ta.format(mut tx, 1, 1, bold())? }, { _, _ => })?
+    c.transact(.{}, { mut tx => tc.delete(mut tx, 1, 1)? }, { _, _ => })?
+
+    let updates: Vec<Vec<u8>> = []
+    pull(mut a, c, mut updates)
+    assert updates.len() == 2
+    assert updates[0].view_of() == [0, 1, 1, 1, 1, 1]
+    assert updates[1].view_of() == [0, 1, 1, 1, 3, 1]
+    let full = full_update(a)
+    assert full.view_of() == [1, 5, 1, 0, 4, 1, 1, 116, 1, 97, 129, 1, 0, 1, 132, 1, 1, 1, 99, 193, 1, 0, 1, 1, 1, 198, 1, 1, 1, 2, 1, 98, 4, 110, 117, 108, 108, 1, 1, 2, 1, 1, 3, 1]
+    check_store(a.store)
+}
+
+priv fn retain(count: u64, key: str, move value: y.Value) -> y.Delta {
+    let attributes = y.Object.new()
+    attributes.set(key, move value)
+    .Retain(count, attributes)
+}
+
+priv fn event_label(event: y.Event) -> str {
+    match event {
+        .BeforeAllTransactions => "beforeAll",
+        .BeforeTransaction => "before",
+        .BeforeObserverCalls => "beforeCalls",
+        .Changed(_) => "changed",
+        .AfterTransaction => "after",
+        .AfterTransactionCleanup => "cleanup",
+        .Update => "update",
+        .UpdateV2 => "updateV2",
+        .AfterAllTransactions => "afterAll",
+    }
+}
+
+/// What an observer that reads each delta of a text was told.
+struct Reads {
+    events: Vec<str>
+    deltas: Vec<Vec<y.Delta>>
+    updates: Vec<Vec<u8>>
+}
+
+priv fn read_deltas(mut reads: Reads, t: y.Text, mut doc: y.Doc, event: y.Event) {
+    reads.events.push(event_label(event))
+    if event == .Update {
+        reads.updates.push(doc.update_v1())
+    }
+    if event is .Changed(_) {
+        read_one(mut reads, t, mut doc)
+    }
+}
+
+priv fn read_one(mut reads: Reads, t: y.Text, mut doc: y.Doc) {
+    let delta = try t.delta(mut doc, { mut d, e => read_deltas(mut reads, t, mut d, e) })
+    let .Ok(first) = move delta else { assert false }
+    // Cached: the second read runs no transaction.
+    let again = try t.delta(mut doc, { mut d, e => read_deltas(mut reads, t, mut d, e) })
+    let .Ok(second) = move again else { assert false }
+    assert first == second
+    reads.deltas.push(move first)
+}
+
+test "reading a text's delta deletes a repeated format, in a transaction of its own" {
+    let a = Doc.new(1, 0)
+    let b = Doc.new(2, 0)
+    let ta = a.text("t")?
+    let tb = b.text("t")?
+    let ignored: Vec<Vec<u8>> = []
+    a.transact(.{}, { mut tx => ta.insert(mut tx, 0, "abcdefgh")? }, { _, _ => })?
+    pull(mut b, a, mut ignored)
+    a.transact(.{}, { mut tx => ta.format(mut tx, 0, 5, bold())? }, { _, _ => })?
+    b.transact(.{}, { mut tx => tb.format(mut tx, 3, 5, bold())? }, { _, _ => })?
+
+    let reads = Reads { events: [], deltas: [], updates: [] }
+    let update = a.encode_state_as_update(b.encode_state_vector())?
+    b.apply_update(update.view_of(), .{}, { mut d, e => read_deltas(mut reads, tb, mut d, e) })?
+    let told = std.text.join(reads.events, " ")
+    assert told == "beforeAll before beforeCalls changed before after before cleanup update updateV2 beforeCalls changed before after cleanup update updateV2 beforeCalls after cleanup beforeCalls after cleanup afterAll"
+    assert reads.deltas.len() == 2
+    assert reads.deltas[0] == [retain(5, "b", .Bool(true)), retain(3, "b", .Null)]
+    assert reads.deltas[1].is_empty()
+    assert reads.updates.len() == 2
+    assert reads.updates[0].view_of() == [1, 2, 1, 8, 70, 1, 0, 1, 98, 4, 116, 114, 117, 101, 198, 1, 4, 1, 5, 1, 98, 4, 110, 117, 108, 108, 0]
+    assert reads.updates[1].view_of() == [0, 1, 2, 1, 0, 1]
+    let full = full_update(b)
+    assert full.view_of() == [2, 2, 2, 0, 193, 1, 2, 1, 3, 1, 134, 1, 7, 1, 98, 4, 110, 117, 108, 108, 5, 1, 0, 4, 1, 1, 116, 3, 97, 98, 99, 132, 1, 2, 2, 100, 101, 132, 1, 4, 3, 102, 103, 104, 70, 1, 0, 1, 98, 4, 116, 114, 117, 101, 198, 1, 4, 1, 5, 1, 98, 4, 110, 117, 108, 108, 1, 2, 1, 0, 1]
+
+    // Outside an observer there is no event to read.
+    let outside = try tb.delta(mut b, { _, _ => })
+    assert outside.is_err()
+}
+
+test "cleanup_formatting removes a repeated format that no cleanup after a peer saw" {
+    let a = Doc.new(1, 0)
+    let b = Doc.new(2, 0)
+    let ta = a.text("t")?
+    let tb = b.text("t")?
+    let ignored: Vec<Vec<u8>> = []
+    a.transact(.{}, { mut tx => ta.insert(mut tx, 0, "abcdefgh")? }, { _, _ => })?
+    pull(mut b, a, mut ignored)
+    a.transact(.{}, { mut tx => ta.format(mut tx, 0, 5, bold())? }, { _, _ => })?
+    b.transact(.{}, { mut tx => tb.format(mut tx, 0, 5, bold())? }, { _, _ => })?
+    // `c` has not fetched the root when the formats arrive, so nothing is cleaned.
+    let c = Doc.new(3, 0)
+    pull(mut c, a, mut ignored)
+    pull(mut c, b, mut ignored)
+    let tc = c.text("t")?
+
+    let updates: Vec<Vec<u8>> = []
+    let removed: Vec<u64> = []
+    c.transact(.{}, { mut tx =>
+        removed.push(tc.cleanup_formatting(mut tx))
+        removed.push(tc.cleanup_formatting(mut tx))
+    }, { mut d, event =>
+        if event == .Update {
+            updates.push(d.update_v1())
+        }
+    })
+    assert removed.view_of() == [1, 0]
+    assert updates.len() == 1
+    assert updates[0].view_of() == [0, 1, 1, 1, 8, 1]
+    let full = full_update(c)
+    assert full.view_of() == [2, 2, 2, 0, 70, 1, 0, 1, 98, 4, 116, 114, 117, 101, 198, 1, 4, 1, 5, 1, 98, 4, 110, 117, 108, 108, 4, 1, 0, 4, 1, 1, 116, 5, 97, 98, 99, 100, 101, 132, 1, 4, 3, 102, 103, 104, 65, 1, 0, 1, 198, 1, 4, 1, 5, 1, 98, 4, 110, 117, 108, 108, 1, 1, 1, 8, 1]
+    check_store(c.store)
+}
+
+// Yjs throws reading this delta: an embed of undefined has no length. Only a v2 update can hold
+// one, and this one was made by changing the content of an embed before encoding it.
+test "an embed of undefined is left out of an event delta" {
+    let b = Doc.new(2, 0)
+    let tb = b.text("t")?
+    let deltas: Vec<Vec<y.Delta>> = []
+    let update: [u8; 32] = [0, 0, 2, 65, 2, 2, 1, 0, 1, 2, 5, 4, 0, 132, 0, 197, 6, 3, 116, 97, 98, 65, 1, 1, 1, 0, 0, 1, 3, 0, 127, 0]
+    b.apply_update_v2(update[..], .{}, { mut d, event =>
+        if event is .Changed(_) {
+            let .Ok(delta) = try tb.delta(mut d, { _, _ => }) else { assert false }
+            deltas.push(move delta)
+        }
+    })?
+    assert deltas.len() == 1
+    let none = y.Object.new()
+    assert deltas[0] == [.Insert(.Str("a"), none.clone()), .Insert(.Str("b"), none)]
+}
+
+// Yjs gives `iterateStructs` the state after the transaction as a length, so the search for new
+// formats runs past it, into what its observers have written since.
+test "formats an observer writes while a peer's change is reported can be cleaned up with it" {
+    let a = Doc.new(1, 0)
+    let b = Doc.new(2, 0)
+    let ta = a.text("t")?
+    let tb = b.text("t")?
+    let ignored: Vec<Vec<u8>> = []
+    a.transact(.{}, { mut tx => ta.insert(mut tx, 0, "a")? }, { _, _ => })?
+    pull(mut b, a, mut ignored)
+    a.transact(.{}, { mut tx => ta.set_attribute(mut tx, "k", .Number(1.0))? }, { _, _ => })?
+    let italic = y.Object.new()
+    italic.set("i", .Bool(true))
+    b.transact(.{}, { mut tx => tb.format(mut tx, 0, 1, italic)? }, { _, _ => })?
+
+    let .Ok(update) = try a.encode_state_as_update(b.encode_state_vector()) else { assert false }
+    let updates: Vec<Vec<u8>> = []
+    let started = false
+    let formatted = false
+    b.apply_update(update.view_of(), .{}, { mut d, event =>
+        if event == .Update {
+            updates.push(d.update_v1())
+        } else if event == .BeforeTransaction && !started {
+            started = true
+            let written = try d.transact(.{}, { mut tx => tb.set_attribute(mut tx, "m", .Number(2.0))? }, { _, _ => })
+            assert written.is_ok()
+        } else if event == .BeforeObserverCalls && !formatted {
+            formatted = true
+            let written: Option<()> = try d.transact(.{}, { mut tx => tb.apply_delta(mut tx, [.Retain(0, bold())])? }, { _, _ => })
+            assert written.is_some()
+        }
+    })?
+    assert updates.len() == 3
+    assert updates[2].view_of() == [0, 1, 2, 1, 3, 2]
+    let full = full_update(b)
+    assert full.view_of() == [2, 5, 2, 0, 70, 1, 0, 1, 105, 4, 116, 114, 117, 101, 134, 1, 0, 1, 105, 4, 110, 117, 108, 108, 40, 1, 1, 116, 1, 109, 1, 125, 2, 65, 2, 0, 1, 193, 2, 0, 1, 0, 1, 2, 1, 0, 4, 1, 1, 116, 1, 97, 40, 1, 1, 116, 1, 107, 1, 125, 1, 1, 2, 1, 3, 2]
+    check_store(b.store)
+}

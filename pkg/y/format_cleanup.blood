@@ -1,0 +1,198 @@
+// Removing formats that no longer have an effect. Ported from yjs 13.6.33, `types/YText.js`:
+// `cleanupYTextAfterTransaction`, `cleanupContextlessFormattingGap` and `cleanupYTextFormatting`
+// (MIT, (c) Kevin Jahns and contributors).
+namespace y
+
+/// Removes the formats of the text that have no effect, and answers how many. A format already in a
+/// text changes nothing but its size, so this is never needed to read it. As in Yjs, only the
+/// formats before the first character or embed are looked at.
+pub fn Text.cleanup_formatting(t: y.Text, mut tx: y.Txn) -> u64 {
+    cleanup_formatting(mut tx.doc, t.index)
+}
+
+priv fn cleanup_formatting(mut doc: y.Doc, parent: u64) -> u64 {
+    let .Some(start) = doc.store.types[parent].start else { return 0 }
+    // Yjs cleans the gap before each character and embed, but past the first one each gap starts
+    // at the one before it, and so is empty.
+    let next: Option<std.SlotMap.Key<Item>> = .Some(start)
+    while next is .Some(key) {
+        let it = item(doc.store, key)
+        if !it.deleted && !(it.content is .Format { key: _, value: _, object: _ }) {
+            let current = new_attrs()
+            return clean_gap(mut doc, start, .Some(key), new_attrs(), mut current)
+        }
+        next = it.right
+    }
+    0
+}
+
+/// The clients of `ranges`, each once, in the order they first come. Yjs walks a delete set in this
+/// order, which sorting loses.
+priv fn client_order(ranges: Vec<Range>) -> Vec<u64> {
+    let order: Vec<u64> = []
+    let seen: std.BTreeMap<u64, bool> = std.BTreeMap.new()
+    for range in ranges {
+        if !seen.contains(range.client) {
+            seen.insert(range.client, true)
+            order.push(range.client)
+        }
+    }
+    order
+}
+
+/// The types to clean whole, each once, in the order they were found.
+struct Unclean {
+    types: Vec<u64>
+    seen: std.BTreeMap<u64, bool>
+}
+
+priv fn mark_unclean(mut unclean: Unclean, parent: u64) {
+    if !unclean.seen.contains(parent) {
+        unclean.seen.insert(parent, true)
+        unclean.types.push(parent)
+    }
+}
+
+/// Cleans up after a peer's changes, in a transaction of its own, which is queued. `after` is the
+/// state of each client when cleanup of the reported transaction began, and `order` the clients of
+/// its deletes.
+priv fn cleanup_after_transaction(
+    mut doc: y.Doc,
+    after: Vec<u64>,
+    order: Vec<u64>,
+    observe: (mut y.Doc, y.Event) -> (),
+) {
+    // A type that was given a format is cleaned whole.
+    let unclean = Unclean { types: [], seen: std.BTreeMap.new() }
+    for client in 0..after.len() {
+        let before = if client < doc.reporting.before.len() { doc.reporting.before[client] } else { 0 }
+        if after[client] == before {
+            continue
+        }
+        // Yjs gives `iterateStructs` the state after as a length, so this runs on into what was
+        // written since, by the reported transaction's observers.
+        let first = find_index(doc.store, client, before)
+        for i in first..doc.store.clients[client].structs.len() {
+            let it = item(doc.store, doc.store.clients[client].structs[i])
+            if it.id.clock >= before + after[client] {
+                break
+            }
+            if !it.deleted && it.content is .Format { key: _, value: _, object: _ } {
+                mark_unclean(mut unclean, it.parent)
+            }
+        }
+    }
+
+    begin(mut doc, y.Origin {}, true, observe)
+    clean_deleted(mut doc, order, mut unclean)
+    for parent in unclean.types {
+        let _removed = cleanup_formatting(mut doc, parent)
+    }
+    let done = close_transaction(mut doc)
+    doc.queue.push(move done)
+}
+
+/// Looks at everything the reported transaction deleted: a format marks its type, and anything else
+/// has the formats around it cleaned without looking at the rest of the type.
+priv fn clean_deleted(mut doc: y.Doc, order: Vec<u64>, mut unclean: Unclean) {
+    // Where each client's ranges start: they are sorted, so those of one client are together.
+    let starts: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    for i in 0..doc.reporting.deleted.len() {
+        let client = doc.reporting.deleted[i].client
+        if !starts.contains(client) {
+            starts.insert(client, i)
+        }
+    }
+    for client in order {
+        let .Some(slot) = doc.store.client_index.get_cloned(client) else { continue }
+        let .Some(first) = starts.get_cloned(client) else { continue }
+        let state = client_state(doc.store, slot)
+        for i in first..doc.reporting.deleted.len() {
+            let range = doc.reporting.deleted[i]
+            if range.client != client || range.clock >= state {
+                break
+            }
+            clean_range(mut doc, slot, range, mut unclean)
+        }
+    }
+}
+
+/// Yjs's `iterateStructs`: cuts structs at the range's ends, which cleanup joins again.
+priv fn clean_range(mut doc: y.Doc, client: u64, range: Range, mut unclean: Unclean) {
+    let end = range.clock + range.len
+    let index = find_index(doc.store, client, range.clock)
+    let found = doc.store.clients[client].structs[index]
+    let it = item(doc.store, found)
+    if it.id.clock < range.clock && !(it.content is .Gc) {
+        cut_reported(mut doc, found, range.clock - it.id.clock)
+        index += 1
+    }
+    loop (i: u64 = index) {
+        if i >= doc.store.clients[client].structs.len() {
+            break
+        }
+        let key = doc.store.clients[client].structs[i]
+        let it = item(doc.store, key)
+        if it.id.clock >= end {
+            break
+        }
+        if it.content is .Gc {
+            continue(i + 1)
+        }
+        if end < it.id.clock + it.len {
+            cut_reported(mut doc, key, end - it.id.clock)
+        }
+        clean_around(mut doc, key, mut unclean)
+        continue(i + 1)
+    }
+}
+
+/// Splits an item as part of the transaction being reported, whose cleanup is still to merge.
+priv fn cut_reported(mut doc: y.Doc, key: std.SlotMap.Key<Item>, at: u64) {
+    let (_right, id) = split_item(mut doc.store, key, at)
+    doc.reporting.split.push(id)
+}
+
+priv fn clean_around(mut doc: y.Doc, key: std.SlotMap.Key<Item>, mut unclean: Unclean) {
+    let it = item(doc.store, key)
+    let parent = it.parent
+    if !doc.store.types[parent].has_formatting || unclean.seen.contains(parent) {
+        return
+    }
+    if it.content is .Format { key: _, value: _, object: _ } {
+        mark_unclean(mut unclean, parent)
+    } else {
+        clean_contextless(mut doc, key)
+    }
+}
+
+/// Among the formats around the item, with no character between them, keeps the last of each key.
+priv fn clean_contextless(mut doc: y.Doc, from: std.SlotMap.Key<Item>) {
+    let at = from
+    loop () {
+        let .Some(right) = item(doc.store, at).right else { break }
+        if countable(item(doc.store, right)) && !item(doc.store, right).deleted {
+            break
+        }
+        at = right
+    }
+    let keys: std.BTreeMap<str, bool> = std.BTreeMap.new()
+    let next: Option<std.SlotMap.Key<Item>> = .Some(at)
+    while next is .Some(key) {
+        let it = item(doc.store, key)
+        if !it.deleted && countable(it) {
+            break
+        }
+        next = it.left
+        if it.deleted {
+            continue
+        }
+        let .Format { key: borrowed, value: _, object: _ } = it.content else { continue }
+        let name = borrowed.clone()
+        if keys.contains(name) {
+            delete_item(mut doc.store, mut doc.current.deleted, key)
+        } else {
+            keys.insert(name, true)
+        }
+    }
+}

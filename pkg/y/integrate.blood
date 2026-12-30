@@ -41,6 +41,7 @@ priv fn integrate(mut store: Store, mut deleted: Vec<Range>, move new: NewItem) 
     let content = std.mem.replace(mut new.content, .Deleted)
     if content is .Format { key: _, value: _, object: _ } {
         store.types[parent].has_formats = true
+        store.types[parent].has_formatting = true
         store.types[parent].markers = .None
     }
     let content: Content = match move content {

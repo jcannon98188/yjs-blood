@@ -1,12 +1,15 @@
 // The steps that watch a document. `observe` says what the observer of a document reads from then on,
 // and `events` answers what it read, so every read is one the script asked for.
 //
-// observe = doc:u32, count:u32, place*   the types to ask `is_within` of
+// observe = doc:u32, count:u32, place*, deltas:u8
+//                                         the types to ask `is_within` of, and whether to read
+//                                         the delta of each changed text, which writes
 // events  = doc:u32                      answers the records since the last one, and drops them
 //
 // The observer records every event, with whether the transaction is local, the update bytes, and for
 // each changed type its root, its path, the watched places it is within with the path from each, and
-// the changed keys of a map or the delta, added and deleted content of an array.
+// the changed keys of a map or the delta, added and deleted content of an array, and, if asked, the
+// delta of a text.
 namespace y.harness
 
 const OBSERVE: u8 = 90
@@ -16,6 +19,8 @@ const EVENTS: u8 = 91
 struct Watch {
     on: bool
     within: Vec<Place>
+    /// Whether it reads the delta of each changed text.
+    deltas: bool
     /// The type at each of `within` for the transaction being reported.
     found: Vec<Option<y.Shared>>
     log: Vec<Wire>
@@ -24,7 +29,7 @@ struct Watch {
 }
 
 priv fn new_watch() -> Watch {
-    Watch { on: false, within: [], found: [], log: [], reactions: [] }
+    Watch { on: false, within: [], deltas: false, found: [], log: [], reactions: [] }
 }
 
 priv fn observe_step(
@@ -41,6 +46,7 @@ priv fn observe_step(
         let _root: Option<y.Shared> = try place_of(mut docs[doc], root_only(place))
         within.push(move place)
     }
+    watches[doc].deltas = read_u8(mut r)? != 0
     watches[doc].on = true
     watches[doc].within = move within
 }
@@ -59,7 +65,14 @@ priv fn events_step(
 }
 
 /// Reads what the script asked for of one event.
-priv fn note_event(mut watch: Watch, mut doc: y.Doc, event: y.Event) {
+priv fn note_event(
+    mut watch: Watch,
+    mut doc: y.Doc,
+    event: y.Event,
+    filter: u8,
+    report_v2: bool,
+    mut results: Vec<Wire>,
+) {
     if !watch.on {
         return
     }
@@ -86,6 +99,13 @@ priv fn note_event(mut watch: Watch, mut doc: y.Doc, event: y.Event) {
             record.push(number_wire(kind_of(shared).to_u64()))
             record.push(within_wire(doc, shared, watch.found))
             record.push(changes_wire(doc, shared))
+            // Last, as it writes, and the observer is told of that at once.
+            if shared is .Text(t) && watch.deltas {
+                record.push(text_delta_wire(mut watch, mut doc, t, filter, report_v2, mut results))
+            }
+            if shared is .XmlText(t) && watch.deltas {
+                record.push(text_delta_wire(mut watch, mut doc, t.as_text(), filter, report_v2, mut results))
+            }
         }
         .AfterTransaction => record.push(string_wire("afterTransaction")),
         .AfterTransactionCleanup => record.push(string_wire("afterTransactionCleanup")),
@@ -141,7 +161,7 @@ priv fn changes_wire(doc: y.Doc, shared: y.Shared) -> Wire {
     match shared {
         .Map(map) => keys_wire(doc, map),
         .XmlHook(h) => keys_wire(doc, h.as_map()),
-        // A text's attributes; its delta comes with formatting.
+        // A text's attributes; its delta writes, so `note_event` adds it.
         .XmlText(t) => keys_wire(doc, t.attributes()),
         .Array(array) => {
             let delta = delta_wire(array.delta(doc))
@@ -160,9 +180,41 @@ priv fn changes_wire(doc: y.Doc, shared: y.Shared) -> Wire {
                 keys_wire(doc, e.attributes()),
             ])
         }
-        // A text's delta comes with formatting.
         .Text(_) => .Null,
     }
+}
+
+/// The delta of a text, which the observer's own call reads.
+priv fn text_delta_wire(
+    mut watch: Watch,
+    mut doc: y.Doc,
+    text: y.Text,
+    filter: u8,
+    report_v2: bool,
+    mut results: Vec<Wire>,
+) -> Wire {
+    let read = try text.delta(mut doc, { mut d, e => hear(mut watch, mut d, e, filter, report_v2, mut results) })
+    let .Ok(delta) = move read else { assert false }
+    let steps: Vec<Wire> = []
+    for step in delta {
+        match step {
+            .Insert(content, attributes) => {
+                let inserted: Wire = match content {
+                    .Str(s) => .Array([string_wire("value"), string_wire(s)]),
+                    .Embed(value) => .Array([string_wire("value"), value_wire(value)]),
+                    .Shared(shared) => element_wire(.Shared(shared)),
+                }
+                steps.push(.Array([string_wire("insert"), move inserted, value_wire(.Object(attributes.clone()))]))
+            }
+            .Retain(n, attributes) => steps.push(.Array([
+                string_wire("retain"),
+                number_wire(n),
+                value_wire(.Object(attributes.clone())),
+            ])),
+            .Delete(n) => steps.push(.Array([string_wire("delete"), number_wire(n)])),
+        }
+    }
+    .Array(steps)
 }
 
 priv fn keys_wire(doc: y.Doc, map: y.Map) -> Wire {
