@@ -392,3 +392,154 @@ pub fn Map.entries_at(m: y.Map, doc: y.Doc, snapshot: y.Snapshot) -> Vec<y.MapEn
     }
     entries
 }
+
+/// Which side of a comparison of two snapshots a piece of text is missing from.
+@derive(Copy, Eq)
+pub enum YChange {
+    /// The previous snapshot does not have it.
+    Added
+    /// The snapshot does not have it.
+    Removed
+}
+
+/// The text as `toDelta` of Yjs reads it with snapshots: as of `snapshot`, or as it is now, and with
+/// `previous` given also what that had and `snapshot` does not. Both kinds of difference carry a
+/// `ychange` attribute holding what `ychange` answers, which it is asked once for each run it
+/// marks: a run ends where the answer's `user` or `type` is not that of the next unit. Items are
+/// cut at the snapshots' edges and joined again.
+pub fn Text.delta_at(
+    t: y.Text,
+    mut doc: y.Doc,
+    snapshot: Option<y.Snapshot>,
+    previous: Option<y.Snapshot>,
+    ychange: (y.Doc, y.YChange, y.ClientClock) -> y.Value,
+) -> Vec<y.Delta> {
+    let held = doc.current.split.len()
+    if snapshot is .Some(s) {
+        cut_at(mut doc, s)
+    }
+    if previous is .Some(p) {
+        cut_at(mut doc, p)
+    }
+    let out = inserts(doc.store, runs_at(doc, t.index, snapshot, previous, ychange))
+    join_again(mut doc, held)
+    out
+}
+
+/// Cuts items where the snapshot's state and delete ranges begin and end, as Yjs's
+/// `splitSnapshotAffectedStructs` does.
+priv fn cut_at(mut doc: y.Doc, snapshot: y.Snapshot) {
+    for entry in snapshot.state.entries {
+        if doc.store.client_index.get_cloned(entry.client) is .Some(index) {
+            if entry.clock < client_state(doc.store, index) {
+                let _right = clean_start(mut doc, Id { client: entry.client, clock: entry.clock })
+            }
+        }
+    }
+    // Yjs leaves a client's ranges at the first that starts past what it has.
+    let left: Option<u64> = .None
+    for range in snapshot.deletes {
+        if left == .Some(range.client) {
+            continue
+        }
+        let .Some(index) = doc.store.client_index.get_cloned(range.client) else { continue }
+        let state = client_state(doc.store, index)
+        if range.clock >= state {
+            left = .Some(range.client)
+        } else if range.len > 0 {
+            let _first = clean_start(mut doc, Id { client: range.client, clock: range.clock })
+            if range.clock + range.len < state {
+                let _past = clean_start(mut doc, Id { client: range.client, clock: range.clock + range.len })
+            }
+        }
+    }
+}
+
+/// Whether `it`, which the cuts have made wholly one or the other, is in the snapshot, or with none
+/// given is in the document now.
+priv fn visible(it: Item, snapshot: Option<y.Snapshot>) -> bool {
+    if snapshot is .Some(s) {
+        s.shows(it.id)
+    } else {
+        !it.deleted
+    }
+}
+
+priv fn runs_at(
+    doc: y.Doc,
+    parent: u64,
+    snapshot: Option<y.Snapshot>,
+    previous: Option<y.Snapshot>,
+    ychange: (y.Doc, y.YChange, y.ClientClock) -> y.Value,
+) -> Vec<Run> {
+    let out: Vec<Run> = []
+    let current = new_attrs()
+    let units: Vec<u16> = []
+    let next = doc.store.types[parent].start
+    while next is .Some(key) {
+        let it = item(doc.store, key)
+        next = it.right
+        let now = visible(it, snapshot)
+        if !now && !(previous.is_some() && visible(it, previous)) {
+            continue
+        }
+        match it.content {
+            .String(run) => {
+                let change: Option<y.YChange> = if snapshot.is_some() && !now {
+                    .Some(.Removed)
+                } else if previous.is_some() && !visible(it, previous) {
+                    .Some(.Added)
+                } else {
+                    .None
+                }
+                let mark = current.get("ychange")
+                if change is .Some(kind) {
+                    if !marks(mark, it.id.client, kind) {
+                        push_string(mut out, mut units, current)
+                        let id: y.ClientClock = .{ client: it.id.client, clock: it.id.clock }
+                        current.set("ychange", Attr { value: ychange(doc, kind, id), object: 0 })
+                    }
+                } else if mark is .Some(set) && set.value != .Undefined {
+                    push_string(mut out, mut units, current)
+                    current.delete("ychange")
+                }
+                for unit in run.view_of() {
+                    units.push(unit)
+                }
+            }
+            .Embed(value) => {
+                push_string(mut out, mut units, current)
+                out.push(Run { what: .Embed(value.clone()), held: 0, attributes: copy_attrs(current) })
+            }
+            .Type(index) => {
+                push_string(mut out, mut units, current)
+                out.push(Run {
+                    what: .Type(doc.store.types[index].kind),
+                    held: index,
+                    attributes: copy_attrs(current),
+                })
+            }
+            .Format { key: borrowed, value, object } => {
+                if now {
+                    let name = borrowed.clone()
+                    push_string(mut out, mut units, current)
+                    follow_format(mut current, name, value, object)
+                }
+            }
+            _ => {}
+        }
+    }
+    push_string(mut out, mut units, current)
+    out
+}
+
+/// Whether the `ychange` in force already says that this client's units were changed this way.
+priv fn marks(mark: Option<Attr>, client: u64, kind: y.YChange) -> bool {
+    let .Some(set) = mark else { return false }
+    let .Object(o) = set.value else { return false }
+    let name: str = match kind {
+        .Added => "added",
+        .Removed => "removed",
+    }
+    o.get("user") == .Some(y.Value.Number(client.to_f64())) && o.get("type") == .Some(y.Value.Str(name))
+}
