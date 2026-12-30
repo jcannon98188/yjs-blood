@@ -91,6 +91,7 @@ priv fn hear(
     mut results: Vec<Wire>,
 ) {
     report(mut doc, event, report_v2, mut results)
+    hear_stacks(mut watch, mut doc, event)
     note_event(mut watch, mut doc, event, filter, report_v2, mut results)
     react(mut watch, mut doc, event, filter, report_v2, mut results)
 }
@@ -133,12 +134,14 @@ priv fn react(
                 })
             }
             .Undo(um) => {
-                let _performed = um.undo_filtered(mut doc, { item => collects(filter, item) }, { mut d, e =>
+                let deletes = delete_filter_of(watch.managers, um)
+                let _performed = um.undo_filtered(mut doc, { item => collects(filter, item) }, { _, c => lets_delete(deletes, c) }, { mut d, e =>
                     hear(mut watch, mut d, e, filter, report_v2, mut results)
                 })
             }
             .Redo(um) => {
-                let _performed = um.redo_filtered(mut doc, { item => collects(filter, item) }, { mut d, e =>
+                let deletes = delete_filter_of(watch.managers, um)
+                let _performed = um.redo_filtered(mut doc, { item => collects(filter, item) }, { _, c => lets_delete(deletes, c) }, { mut d, e =>
                     hear(mut watch, mut d, e, filter, report_v2, mut results)
                 })
             }
@@ -160,5 +163,10 @@ priv fn event_code(event: y.Event) -> u8 {
         .UpdateV2 => 7,
         .Subdocs => 8,
         .AfterAllTransactions => 9,
+        .CaptureTransaction(_) => 10,
+        .StackItemAdded(_) => 11,
+        .StackItemUpdated(_) => 12,
+        .StackItemPopped(_) => 13,
+        .StackCleared(_) => 14,
     }
 }

@@ -20,6 +20,7 @@ priv fn hear(mut heard: Calls, mut doc: y.Doc, event: y.Event) {
         .UpdateV2 => "updateV2",
         .Subdocs => "subdocs",
         .AfterAllTransactions => "afterAll",
+        _ => "undo",
     })
     if event == .Update {
         heard.updates.push(doc.update_v1())

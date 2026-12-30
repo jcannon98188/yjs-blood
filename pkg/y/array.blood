@@ -186,11 +186,11 @@ priv fn value_at(it: Item, offset: u64) -> y.Value {
         .String(units) => .Str(str_of(units.view_of()[offset..(offset + 1)])),
         // `get_shared` answers the type itself.
         .Type(_) => .Undefined,
-        .Embed(value) => value.clone(),
+        .Embed(value) => value.get(),
         // `get_subdoc` answers the entry.
         .Doc(_) => .Undefined,
         // Only as a map entry, which reads as Yjs's empty content does.
-        .Format { key: _, value: _, object: _ } => .Undefined,
+        .Format(_) => .Undefined,
         .Deleted => assert false,
         .Gc => assert false,
     }

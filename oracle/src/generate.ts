@@ -466,6 +466,10 @@ const undoManager = fc.record(
     // Left out for the default.
     tracked: fc.array(tracked, { maxLength: 3 }),
     captureTimeout: fc.constantFrom(0, 500),
+    // Left out to record every transaction, delete whatever is taken back and overwrite others' map entries.
+    capture: fc.constantFrom('notA' as const, 'local' as const),
+    deletes: fc.constantFrom('nothing' as const, 'notEntries' as const, 'notTypes' as const, 'inArrays' as const),
+    ignoreRemoteMapChanges: fc.boolean(),
   },
   { requiredKeys: ['op', 'doc', 'scope', 'captureTimeout'] },
 )
@@ -481,14 +485,28 @@ const undo: Family = {
     { weight: 2, arbitrary: fc.record({ op: fc.constant('setTime' as const), doc, ms: fc.nat(3000) }) },
     { weight: 6, arbitrary: call('undo' as const) },
     { weight: 4, arbitrary: call('redo' as const) },
-    { weight: 1, arbitrary: call('clear' as const) },
+    {
+      weight: 1,
+      arbitrary: fc.record(
+        { op: fc.constant('clear' as const), manager, stack: fc.constantFrom('undo' as const, 'redo' as const) },
+        { requiredKeys: ['op', 'manager'] },
+      ),
+    },
+    { weight: 1, arbitrary: fc.record({ op: fc.constant('stackEvents' as const), doc }) },
     { weight: 1, arbitrary: call('stopCapturing' as const) },
     { weight: 1, arbitrary: call('destroy' as const) },
     { weight: 1, arbitrary: call('canUndo' as const) },
-    { weight: 1, arbitrary: fc.record({ op: fc.constant('addToScope' as const), manager, types: scopePlaces }) },
+    {
+      weight: 1,
+      arbitrary: fc.record({
+        op: fc.constant('addToScope' as const),
+        manager,
+        types: fc.oneof({ weight: 3, arbitrary: scopePlaces }, { weight: 1, arbitrary: fc.constant(null) }),
+      }),
+    },
     { weight: 1, arbitrary: fc.record({ op: fc.constant('track' as const), manager, remove: fc.boolean(), tracked }) },
   ],
-  finalReads: [],
+  finalReads: [{ op: 'stackEvents', doc: 0 }],
 }
 
 // Few, and some alike, as two entries may name one document.

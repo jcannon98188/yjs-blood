@@ -85,6 +85,7 @@ priv fn event_label(event: y.Event) -> str {
         .UpdateV2 => "updateV2",
         .Subdocs => "subdocs",
         .AfterAllTransactions => "afterAll",
+        _ => "undo",
     }
 }
 

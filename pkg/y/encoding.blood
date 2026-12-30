@@ -159,9 +159,9 @@ priv fn write_ref(mut e: UpdateEncoder, ref: StructRef) {
         }
     }
     if ref.subdoc is .Some(entry) {
-        write_doc(mut e, entry)
+        write_doc(mut e, entry.view())
     } else {
-        write_content(mut e, ref.content, ref.holds, ref.tag, ref.len, 0)
+        write_content(mut e, ref.content, ref.holds, tag_name(ref), ref.len, 0)
     }
 }
 
@@ -180,7 +180,7 @@ priv fn write_head(
         .String(_) => STRING_REF,
         .Deleted => DELETED_REF,
         .Type(_) => TYPE_REF,
-        .Format { key: _, value: _, object: _ } => FORMAT_REF,
+        .Format(_) => FORMAT_REF,
         .Embed(_) => EMBED_REF,
         .Doc(_) => DOC_REF,
         .Gc => assert false,
@@ -234,11 +234,12 @@ priv fn write_content(
         // An offset inside a surrogate pair writes U+FFFD and leaves the document as it is.
         .String(units) => e.write_units(units.view_of()[offset..units.len()]),
         .Deleted => e.write_len(len - offset),
-        .Format { key, value, object: _ } => {
-            e.write_key(key)
-            e.write_json(value)
+        .Format(boxed) => {
+            let format = boxed.view()
+            e.write_key(format.key)
+            e.write_json(format.value)
         }
-        .Embed(value) => e.write_json(value),
+        .Embed(value) => e.write_json(value.view()),
         // Written by `write_doc`, which needs the entry.
         .Doc(_) => assert false,
         .Type(_) => {

@@ -247,21 +247,32 @@ export type Origin = { kind: string; id: number }
 /** A tracked origin: one kind and ID, or a whole kind. */
 export type Tracked = Origin | { kind: string }
 
+/** A named `captureTransaction`, the same on both sides: not of an origin of kind "a", or only local. */
+export type CaptureFilter = 'notA' | 'local'
+
+/** A named `deleteFilter`: nothing, no map entry, no shared type, or only what an array holds. */
+export type DeleteFilter = 'nothing' | 'notEntries' | 'notTypes' | 'inArrays'
+
 /**
  * The undo manager steps. `manager` is a manager in creation order; running the script on Yjs takes
  * one that has been made, and a step before any was made answers nothing.
  */
 export type UndoStep =
   /** A null `scope` is the whole document; no `tracked` is the default origin. */
-  | { op: 'undoManager'; doc: number; scope: Place[] | null; tracked?: Tracked[]; captureTimeout: number }
+  | { op: 'undoManager'; doc: number; scope: Place[] | null; tracked?: Tracked[]; captureTimeout: number; capture?: CaptureFilter; deletes?: DeleteFilter; ignoreRemoteMapChanges?: boolean }
   /** The time the managers of `doc` read from now on. Before it, nothing merges. */
   | { op: 'setTime'; doc: number; ms: number }
   /**
    * `undo` and `redo` answer whether there was something to reverse, whether each can now be
    * called, then the updates reported; `clear` all but the first, and `canUndo` only the middle two.
    */
-  | { op: 'undo' | 'redo' | 'clear' | 'stopCapturing' | 'destroy' | 'canUndo'; manager: number }
-  | { op: 'addToScope'; manager: number; types: Place[] }
+  | { op: 'undo' | 'redo' | 'stopCapturing' | 'destroy' | 'canUndo'; manager: number }
+  /** Without `stack`, both. */
+  | { op: 'clear'; manager: number; stack?: 'undo' | 'redo' }
+  /** Null `types` is the whole document. */
+  | { op: 'addToScope'; manager: number; types: Place[] | null }
+  /** What the observer of `doc` was told of its managers' stacks since the last one. */
+  | { op: 'stackEvents'; doc: number }
   | { op: 'track'; manager: number; remove: boolean; tracked: Tracked }
 
 /** What an observer is told, in the order of the port's `Event`. */

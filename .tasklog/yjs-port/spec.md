@@ -229,7 +229,7 @@ Any connected peer may send any bytes, including well-formed updates built to be
 - Bad input returns an error and never traps. No peer data may reach a contract.
 - **Fix**, each shown to leave bytes and behaviour identical, else it moves to the accepted list: quadratic memory when merging runs of array or JSON items; overlapping delete ranges; sets on a map key that walk its whole history.
 - **Decode cap.** One update may decode to at most 10,000,000 structs and elements. The app sets it on the document. Functions without a document take it as a limits argument with the same default; so do snapshot, delete set and relative position decoders. Exceeding it is an ordinary error that leaves the document unchanged.
-- **Measured (milestone 3, freestanding wasm).** The default cap of 10,000,000 does not prevent a wasm memory trap: 1 million collected structs take about 2 GiB, 2 million about 3.8 GiB, and 3 million trap. B4x100 (25 MB) is admitted and loads in about 3.3 GiB.
+- **Measured (milestone 3, freestanding wasm).** The default cap of 10,000,000 does not prevent a wasm memory trap: 1 million collected structs take about 0.7 GiB, 2 million about 1.7 GiB, 4 million about 3 GiB, and 5 million trap. B4x100 (25 MB) is admitted and loads in about 1.5 GiB.
 
 ### Accepted costs
 
@@ -368,6 +368,10 @@ The one-hour deep run is not a condition for each milestone. It is run once, on 
 - A transaction body cannot call `undo` or `redo`, which the compiler refuses (Yjs joins the open transaction); an observer can, and while a transaction is opening the call joins it.
 - Without `set_time` nothing merges.
 - The first fetch of a root array, XML fragment or XML element outside any transaction or observer runs no transaction, so a whole-document manager records nothing and keeps its redo stack (Yjs records it and drops the redo stack).
+- `captureTransaction` is not an option: a `Doc` can hold no function, as with `gcFilter`. The observer hears `CaptureTransaction` for each manager and calls `ignore_transaction` to keep the transaction out, so a call whose observer does not answer records it.
+- `deleteFilter` is not an option either: `undo_filtered` and `redo_filtered` take it for one call, so it may capture. `undo` and `redo` delete everything they take back.
+- Stack events name no changed types: an observer has them from the `Changed` events that come first.
+- A stack item's `meta` is gone once the item has left the stacks and the observer has heard (Yjs keeps it for whoever holds the item).
 
 ### Subdocuments
 

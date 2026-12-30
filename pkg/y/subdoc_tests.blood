@@ -234,8 +234,9 @@ test "a document has no GUID unless it is given one, where Yjs draws one" {
 }
 
 priv fn note_told(mut seen: Vec<str>, doc: y.Doc, event: y.Event) {
-    if !(event is .Changed(_)) {
-        seen.push(told(doc, event))
+    let word = told(doc, event)
+    if !(event is .Changed(_)) && word != "" {
+        seen.push(move word)
     }
 }
 
@@ -266,6 +267,8 @@ priv fn told(doc: y.Doc, event: y.Event) -> str {
             "subdocs(+${added} L${loaded} -${removed} =${held})"
         }
         .AfterAllTransactions => "afterAll",
+        // What only an undo manager is told.
+        _ => "",
     }
 }
 

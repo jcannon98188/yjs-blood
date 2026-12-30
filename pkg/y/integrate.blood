@@ -39,16 +39,20 @@ priv fn integrate(mut store: Store, mut deleted: Vec<Range>, move new: NewItem) 
         .None => first_of(store, parent, new.sub),
     }
     let content = std.mem.replace(mut new.content, .Deleted)
-    if content is .Format { key: _, value: _, object: _ } {
+    if content is .Format(_) {
         store.types[parent].has_formats = true
         store.types[parent].has_formatting = true
         store.types[parent].markers = .None
     }
     let content: Content = match move content {
-        .Format { key, value, object: 0 } => {
-            let object = store.next_object
-            store.next_object += 1
-            .Format { key, value, object }
+        .Format(boxed) => {
+            if boxed.view().object == 0 {
+                let format = boxed.take()
+                format.object = store.next_object
+                store.next_object += 1
+                boxed.set(move format)
+            }
+            .Format(move boxed)
         }
         other => move other,
     }
@@ -285,7 +289,7 @@ priv fn split_item(mut store: Store, key: std.SlotMap.Key<Item>, at: u64) -> (st
         // Its one unit is never cut.
         .Binary(_) => assert false,
         .Type(_) => assert false,
-        .Format { key: _, value: _, object: _ } => assert false,
+        .Format(_) => assert false,
         .Embed(_) => assert false,
         .Doc(_) => assert false,
         // Never cut: Yjs cuts no `GC` struct.
@@ -299,8 +303,8 @@ priv fn split_item(mut store: Store, key: std.SlotMap.Key<Item>, at: u64) -> (st
     let right_origin = items[place].right_origin
     let sub = items[place].sub.clone()
     let keep = items[place].keep
-    let redone: Option<Id> = match items[place].redone {
-        .Some(to) => .Some(Id { client: to.client, clock: to.clock + at }),
+    let redone: Option<std.Box<Id>> = match redone_of(items[place]) {
+        .Some(to) => .Some(std.Box.new(Id { client: to.client, clock: to.clock + at })),
         .None => .None,
     }
     let last = Id { client: id.client, clock: id.clock - 1 }
@@ -353,7 +357,7 @@ priv fn content_len(content: Content) -> u64 {
         .Binary(_) => 1,
         .String(units) => units.len(),
         .Type(_) => 1,
-        .Format { key: _, value: _, object: _ } => 1,
+        .Format(_) => 1,
         .Embed(_) => 1,
         .Doc(_) => 1,
         .Deleted => assert false,

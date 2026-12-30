@@ -25,6 +25,8 @@ pub struct UndoOptions {
     pub capture_timeout: u64 = 500
     /// Whose transactions are recorded, besides the manager's own undo and redo.
     pub tracked_origins: Vec<y.TrackedOrigin> = [.Origin(.{})]
+    /// Whether undo and redo write a map entry even where another client has written since.
+    pub ignore_remote_map_changes: bool = false
 }
 
 /// An undo manager of one document. It holds no borrow of the document. Its state is in the
@@ -32,6 +34,55 @@ pub struct UndoOptions {
 @derive(Copy, Eq)
 pub struct UndoManager {
     priv index: u64
+}
+
+@derive(Copy, Eq)
+pub enum StackKind {
+    Undo
+    Redo
+}
+
+/// One item of a manager's stacks, which carries what the app notes on it. It has no notes once it
+/// has left the stacks and the observer has heard of that.
+@derive(Copy, Eq)
+pub struct StackItem {
+    priv manager: u64
+    priv id: u64
+}
+
+/// What an observer is told of a stack item.
+@derive(Copy, Eq)
+pub struct StackEvent {
+    pub manager: y.UndoManager
+    /// The stack the item is on, or was popped from.
+    pub stack: y.StackKind
+    pub item: y.StackItem
+}
+
+/// Which stacks a clearing was asked to empty.
+@derive(Copy, Eq)
+pub struct StacksCleared {
+    pub manager: y.UndoManager
+    pub undo: bool
+    pub redo: bool
+}
+
+/// What the app noted on the item under `key`, Yjs's `stackItem.meta`.
+pub fn StackItem.meta(item: y.StackItem, doc: y.Doc, key: str) -> Option<y.Value> {
+    if item.manager >= doc.undo.len() {
+        return .None
+    }
+    let .Some(notes) = doc.undo[item.manager].notes.get_cloned(item.id) else { return .None }
+    note(notes, key)
+}
+
+pub fn StackItem.set_meta(item: y.StackItem, mut doc: y.Doc, key: str, move value: y.Value) {
+    if item.manager >= doc.undo.len() {
+        return
+    }
+    let .Some(notes) = doc.undo[item.manager].notes.get_cloned(item.id) else { return }
+    set_note(mut notes, key, move value)
+    doc.undo[item.manager].notes.insert(item.id, move notes)
 }
 
 /// Deleted or inserted units, as Yjs's `DeleteSet`: the clients in the order its map holds them,
@@ -42,8 +93,28 @@ struct UndoSet {
     clients: std.BTreeMap<u64, (u64, u64)>
 }
 
+/// What a `delete_filter` is told about an item that an undo or redo is about to delete.
+pub struct DeleteCandidate {
+    pub item: y.ItemInfo
+    /// The type that holds it; none for a root that no one has fetched.
+    pub parent: Option<y.Shared>
+    /// The shared type it is, if it is one.
+    pub shared: Option<y.Shared>
+}
+
+priv fn candidate(store: Store, key: std.SlotMap.Key<Item>) -> y.DeleteCandidate {
+    let found = item(store, key)
+    y.DeleteCandidate {
+        item: info(store, found),
+        parent: if store.types[found.parent].kind == .Unfetched { .None } else { .Some(shared_at(store, found.parent)) },
+        shared: if found.content is .Type(index) { .Some(shared_at(store, index)) } else { .None },
+    }
+}
+
 /// What one undo, or one redo, reverses.
-struct StackItem {
+struct Step {
+    /// The key of its notes, which a merge keeps.
+    id: u64
     insertions: UndoSet
     deletions: UndoSet
 }
@@ -60,17 +131,27 @@ struct UndoState {
     reach: Reach
     tracked: Vec<y.TrackedOrigin>
     capture_timeout: u64
-    undo_stack: Vec<StackItem>
-    redo_stack: Vec<StackItem>
+    ignore_remote_map_changes: bool
+    undo_stack: Vec<Step>
+    redo_stack: Vec<Step>
     undoing: bool
     redoing: bool
-    /// Whether a call of `undo` or `redo` that changed something has yet to return. Until it has, as in
-    /// Yjs, one made from an observer takes nothing off a stack and answers for it.
-    popped: bool
+    /// The item a call of `undo` or `redo` reversed and has yet to tell of. Until it has, as in Yjs,
+    /// one made from an observer takes nothing off a stack and answers for it.
+    popped: Option<u64>
+    /// The id of the next stack item.
+    next_item: u64
+    /// What the app noted on each item that is on a stack or yet to be told of.
+    notes: std.BTreeMap<u64, Vec<(str, y.Value)>>
+    /// The calls of `undo` and `redo` running, and the items whose notes go when none is.
+    calls: u64
+    dropped: Vec<u64>
     /// When the last recorded transaction was, or 0 to start a new stack item with the next.
     last_change: u64
     /// Records nothing more.
     destroyed: bool
+    /// Set by `ignore_transaction` while the observer hears `CaptureTransaction`.
+    ignored: bool
 }
 
 /// The origin kind of what a manager's undo and redo write.
@@ -87,13 +168,19 @@ pub fn Doc.undo_manager(mut doc: y.Doc, scope: y.UndoScope, move options: y.Undo
         reach: Reach { whole: scope is .Document, types: std.BTreeMap.new() },
         tracked: std.mem.replace(mut options.tracked_origins, []),
         capture_timeout: options.capture_timeout,
+        ignore_remote_map_changes: options.ignore_remote_map_changes,
         undo_stack: [],
         redo_stack: [],
         undoing: false,
         redoing: false,
-        popped: false,
+        popped: .None,
+        next_item: 0,
+        notes: std.BTreeMap.new(),
+        calls: 0,
+        dropped: [],
         last_change: 0,
         destroyed: false,
+        ignored: false,
     })
     if scope is .Types(types) {
         um.add_to_scope(mut doc, types)
@@ -109,6 +196,13 @@ pub fn UndoManager.add_to_scope(um: y.UndoManager, mut doc: y.Doc, types: Vec<y.
     for shared in types {
         let index = index_of_shared(shared)
         doc.undo[um.index].reach.types.insert(index, true)
+    }
+}
+
+/// Records writes to everything in the document too.
+pub fn UndoManager.add_document_to_scope(um: y.UndoManager, mut doc: y.Doc) {
+    if um.index < doc.undo.len() {
+        doc.undo[um.index].reach.whole = true
     }
 }
 
@@ -147,31 +241,34 @@ priv fn same_tracked(a: y.TrackedOrigin, b: y.TrackedOrigin) -> bool {
 /// Undoes the last stack item that still changes something, as a transaction of the manager's own
 /// origin told to `observe`, and says whether there was one.
 pub fn UndoManager.undo(um: y.UndoManager, mut doc: y.Doc, observe: (mut y.Doc, y.Event) -> ()) -> bool {
-    um.undo_filtered(mut doc, { _ => true }, observe)
+    um.undo_filtered(mut doc, { _ => true }, { _, _ => true }, observe)
 }
 
-/// `undo` with a `gc_filter`, as `transact_filtered` takes one.
+/// `undo` with a `gc_filter`, as `transact_filtered` takes one, and Yjs's `deleteFilter`: what was
+/// written since is deleted only where `delete_filter` answers true.
 pub fn UndoManager.undo_filtered(
     um: y.UndoManager,
     mut doc: y.Doc,
     gc_filter: (y.ItemInfo) -> bool,
+    delete_filter: (y.Doc, y.DeleteCandidate) -> bool,
     observe: (mut y.Doc, y.Event) -> (),
 ) -> bool {
-    pop_stack_item(um, mut doc, false, gc_filter, observe)
+    pop_stack_item(um, mut doc, false, gc_filter, delete_filter, observe)
 }
 
 /// Undoes the last `undo` that still can be, as `undo` does.
 pub fn UndoManager.redo(um: y.UndoManager, mut doc: y.Doc, observe: (mut y.Doc, y.Event) -> ()) -> bool {
-    um.redo_filtered(mut doc, { _ => true }, observe)
+    um.redo_filtered(mut doc, { _ => true }, { _, _ => true }, observe)
 }
 
 pub fn UndoManager.redo_filtered(
     um: y.UndoManager,
     mut doc: y.Doc,
     gc_filter: (y.ItemInfo) -> bool,
+    delete_filter: (y.Doc, y.DeleteCandidate) -> bool,
     observe: (mut y.Doc, y.Event) -> (),
 ) -> bool {
-    pop_stack_item(um, mut doc, true, gc_filter, observe)
+    pop_stack_item(um, mut doc, true, gc_filter, delete_filter, observe)
 }
 
 pub fn UndoManager.can_undo(um: y.UndoManager, doc: y.Doc) -> bool {
@@ -203,6 +300,24 @@ pub fn UndoManager.clear_filtered(
     clear_stacks(mut doc, um.index, true, true, gc_filter, observe)
 }
 
+/// Leaves the transaction being reported out of this manager's stacks. It counts only while the
+/// observer hears `CaptureTransaction` for this manager.
+pub fn UndoManager.ignore_transaction(um: y.UndoManager, mut doc: y.Doc) {
+    if um.index < doc.undo.len() {
+        doc.undo[um.index].ignored = true
+    }
+}
+
+/// Empties one stack, as `clear` empties both.
+pub fn UndoManager.clear_stack(
+    um: y.UndoManager,
+    mut doc: y.Doc,
+    stack: y.StackKind,
+    observe: (mut y.Doc, y.Event) -> (),
+) {
+    clear_stacks(mut doc, um.index, stack == .Undo, stack == .Redo, { _ => true }, observe)
+}
+
 /// Records nothing more. The stacks can still be undone and redone.
 pub fn UndoManager.destroy(um: y.UndoManager, mut doc: y.Doc) {
     if um.index < doc.undo.len() {
@@ -226,18 +341,39 @@ priv fn clear_stacks(
     if !some_undo && !some_redo {
         return
     }
-    doc.transact_filtered(.{}, gc_filter, { mut tx =>
-        if undo {
-            for item in std.mem.replace(mut tx.doc.undo[at].undo_stack, []) {
-                release(mut tx.doc, at, item.deletions)
-            }
+    // Not `transact`, whose body could not call the observer that the call passes on.
+    let joined = doc.open
+    if !joined {
+        run_waiting(mut doc, gc_filter, observe)
+        begin(mut doc, .{}, true, observe)
+    }
+    let gone: Vec<u64> = []
+    if undo {
+        for item in std.mem.replace(mut doc.undo[at].undo_stack, []) {
+            release(mut doc, at, item.deletions)
+            gone.push(item.id)
         }
-        if redo {
-            for item in std.mem.replace(mut tx.doc.undo[at].redo_stack, []) {
-                release(mut tx.doc, at, item.deletions)
-            }
+    }
+    if redo {
+        for item in std.mem.replace(mut doc.undo[at].redo_stack, []) {
+            release(mut doc, at, item.deletions)
+            gone.push(item.id)
         }
-    }, observe)
+    }
+    let manager = y.UndoManager { index: at }
+    // Inside the transaction, as in Yjs: what the observer writes now is part of it. A destroyed
+    // manager reports nothing, as Yjs's has dropped its listeners.
+    if !doc.undo[at].destroyed {
+        observe(mut doc, .StackCleared(y.StacksCleared { manager, undo, redo }))
+    }
+    for id in gone {
+        let _notes = doc.undo[at].notes.remove(id)
+    }
+    if !joined {
+        let done = close_transaction(mut doc)
+        doc.queue.push(move done)
+        drain(mut doc, gc_filter, observe)
+    }
 }
 
 /// Lets cleanup collect what a dropped stack item kept. Ported from `clearUndoManagerStackItem`.
@@ -323,7 +459,7 @@ priv fn follow_redone(store: Store, id: Id) -> (std.SlotMap.Key<Item>, u64) {
         let key = struct_at(store, at)
         let found = item(store, key)
         let into = at.clock - found.id.clock
-        let .Some(redone) = found.redone else { return (key, into) }
+        let .Some(redone) = redone_of(found) else { return (key, into) }
         continue(redone, into)
     }
 }
@@ -402,10 +538,6 @@ priv fn deletions_of(sorted: Vec<Range>, order: Vec<u64>) -> UndoSet {
     let set = empty_set()
     for client in order {
         add_client(mut set, client, sorted, found)
-    }
-    // Any the order missed, as when the manager was made while the transaction was being reported.
-    for range in sorted {
-        add_client(mut set, range.client, sorted, found)
     }
     set
 }
@@ -499,7 +631,12 @@ priv fn capture(
     observe: (mut y.Doc, y.Event) -> (),
 ) {
     for at in 0..doc.undo.len() {
-        if doc.undo[at].destroyed || !tracks(doc.undo[at], at, doc.reporting.origin) {
+        if doc.undo[at].destroyed {
+            continue
+        }
+        doc.undo[at].ignored = false
+        tell(mut doc, .CaptureTransaction(y.UndoManager { index: at }), observe)
+        if doc.undo[at].ignored || !tracks(doc.undo[at], at, doc.reporting.origin) {
             continue
         }
         if !doc.undo[at].reach.whole && !any_in_scope(doc.store, doc.undo[at].reach, changed) {
@@ -525,16 +662,28 @@ priv fn capture(
         let now = doc.time
         let last = doc.undo[at].last_change
         let soon = last > 0 && (now < last || now - last < doc.undo[at].capture_timeout)
-        let top: Option<StackItem> = .None
+        let top: Option<Step> = .None
         if soon && !undoing && !redoing {
             top = pop_last(mut doc.undo[at].undo_stack)
         }
+        let fresh = top.is_none()
         let added = match move top {
-            .Some(previous) => StackItem {
+            .Some(previous) => Step {
+                id: previous.id,
                 insertions: merge_sets(previous.insertions, insertions),
                 deletions: merge_sets(previous.deletions, deletions),
             },
-            .None => StackItem { insertions, deletions },
+            .None => {
+                let id = doc.undo[at].next_item
+                doc.undo[at].next_item = id + 1
+                doc.undo[at].notes.insert(id, [])
+                Step { id, insertions, deletions }
+            }
+        }
+        let event = y.StackEvent {
+            manager: y.UndoManager { index: at },
+            stack: if undoing { .Redo } else { .Undo },
+            item: y.StackItem { manager: at, id: added.id },
         }
         if undoing {
             doc.undo[at].redo_stack.push(move added)
@@ -544,6 +693,7 @@ priv fn capture(
         if !undoing && !redoing {
             doc.undo[at].last_change = now
         }
+        tell(mut doc, if fresh { .StackItemAdded(event) } else { .StackItemUpdated(event) }, observe)
     }
 }
 
@@ -561,6 +711,7 @@ priv fn pop_stack_item(
     mut doc: y.Doc,
     redo: bool,
     gc_filter: (y.ItemInfo) -> bool,
+    delete_filter: (y.Doc, y.DeleteCandidate) -> bool,
     observe: (mut y.Doc, y.Event) -> (),
 ) -> bool {
     let at = um.index
@@ -573,23 +724,48 @@ priv fn pop_stack_item(
     } else {
         doc.undo[at].undoing = true
     }
+    doc.undo[at].calls += 1
     // The transaction runs even when the stack is empty, as in Yjs.
     doc.transact_filtered(um.origin(), gc_filter, { mut tx =>
-        while !tx.doc.undo[at].popped {
+        while tx.doc.undo[at].popped.is_none() {
             let popped = if redo { pop_last(mut tx.doc.undo[at].redo_stack) } else { pop_last(mut tx.doc.undo[at].undo_stack) }
             let .Some(entry) = move popped else { break }
-            tx.doc.undo[at].popped = reverse(mut tx.doc, at, entry)
+            let id = entry.id
+            if reverse(mut tx.doc, at, entry, delete_filter) {
+                tx.doc.undo[at].popped = .Some(id)
+            } else {
+                tx.doc.undo[at].dropped.push(id)
+            }
         }
         forget_places(mut tx.doc)
     }, observe)
+    let popped = doc.undo[at].popped
+    if popped is .Some(id) {
+        let event = y.StackEvent {
+            manager: um,
+            stack: if redo { .Redo } else { .Undo },
+            item: y.StackItem { manager: at, id },
+        }
+        // The call's flag is still up, as in Yjs: what the observer writes now is recorded as part of
+        // the undo or redo.
+        if !doc.undo[at].destroyed {
+            observe(mut doc, .StackItemPopped(event))
+        }
+        doc.undo[at].popped = .None
+        doc.undo[at].dropped.push(id)
+    }
     if redo {
         doc.undo[at].redoing = false
     } else {
         doc.undo[at].undoing = false
     }
-    let performed = doc.undo[at].popped
-    doc.undo[at].popped = false
-    performed
+    doc.undo[at].calls -= 1
+    if doc.undo[at].calls == 0 {
+        for id in std.mem.replace(mut doc.undo[at].dropped, []) {
+            let _notes = doc.undo[at].notes.remove(id)
+        }
+    }
+    popped.is_some()
 }
 
 /// Yjs drops the search markers of each sequence the transaction has changed so far.
@@ -604,7 +780,12 @@ priv fn forget_places(mut doc: y.Doc) {
 
 /// Deletes what the stack item's transactions wrote and writes again what they deleted. Says
 /// whether that changed anything.
-priv fn reverse(mut doc: y.Doc, at: u64, entry: StackItem) -> bool {
+priv fn reverse(
+    mut doc: y.Doc,
+    at: u64,
+    entry: Step,
+    delete_filter: (y.Doc, y.DeleteCandidate) -> bool,
+) -> bool {
     // Out of the document while the callbacks below read it: they cut structs as they go.
     let reach = std.mem.replace(mut doc.undo[at].reach, Reach { whole: false, types: std.BTreeMap.new() })
     let split: Vec<Id> = []
@@ -652,8 +833,12 @@ priv fn reverse(mut doc: y.Doc, at: u64, entry: StackItem) -> bool {
     }
     // In reverse, so that what is in a type goes before the type.
     for i in 0..to_delete.len() {
-        delete_item(mut doc.store, mut doc.current.deleted, to_delete[to_delete.len() - 1 - i])
-        performed = true
+        let key = to_delete[to_delete.len() - 1 - i]
+        let described = candidate(doc.store, key)
+        if delete_filter(doc, described) {
+            delete_item(mut doc.store, mut doc.current.deleted, key)
+            performed = true
+        }
     }
     performed
 }
@@ -708,7 +893,7 @@ priv fn redo_into(
     insertions: UndoSet,
     mut split: Vec<Id>,
 ) -> bool {
-    if item(doc.store, key).redone is .Some(redone) {
+    if redone_of(item(doc.store, key)) is .Some(redone) {
         let _cut = item_from(mut doc.store, redone, mut split)
         return true
     }
@@ -718,7 +903,7 @@ priv fn redo_into(
     let holder = holder_of(doc.store, original)
     if holder is .Some(first) && item(doc.store, first).deleted {
         let latest = first
-        while item(doc.store, latest).redone is .Some(redone) {
+        while redone_of(item(doc.store, latest)) is .Some(redone) {
             latest = item_from(mut doc.store, redone, mut split)
         }
         holder = .Some(latest)
@@ -732,7 +917,7 @@ priv fn redo_into(
     let right: Option<std.SlotMap.Key<Item>> = .None
     if sub is .Some(name) {
         let next = item(doc.store, key).right
-        if next is .Some(_) {
+        if next is .Some(_) && !doc.undo[at].ignore_remote_map_changes {
             let current = key
             while item(doc.store, current).right is .Some(after) {
                 let found = item(doc.store, after)
@@ -743,7 +928,7 @@ priv fn redo_into(
                     break
                 }
                 current = after
-                while item(doc.store, current).redone is .Some(redone) {
+                while redone_of(item(doc.store, current)) is .Some(redone) {
                     current = item_from(mut doc.store, redone, mut split)
                 }
             }
@@ -792,7 +977,7 @@ priv fn redo_into(
     let content = copy_content(mut doc.store, key, id)
     let place = slot(doc.store, key)
     let items = doc.store.items.values_mut()
-    items[place].redone = .Some(id)
+    items[place].redone = .Some(std.Box.new(id))
     integrate(mut doc.store, mut doc.current.deleted, NewItem {
         id,
         len,
@@ -819,12 +1004,12 @@ priv fn traced(
         if holder_of(store, item(store, at).parent) == holder {
             return .Some(at)
         }
-        let .Some(redone) = item(store, at).redone else { return .None }
+        let .Some(redone) = redone_of(item(store, at)) else { return .None }
         continue(item_from(mut store, redone, mut split))
     }
 }
 
-priv fn stack_deletes(stack: Vec<StackItem>, id: Id) -> bool {
+priv fn stack_deletes(stack: Vec<Step>, id: Id) -> bool {
     for entry in stack {
         if set_holds(entry.deletions, id) {
             return true
@@ -843,8 +1028,12 @@ priv fn copy_content(mut store: Store, key: std.SlotMap.Key<Item>, id: Id) -> Co
         .Binary(bytes) => .Binary(bytes.clone()),
         .String(units) => .String(units.clone()),
         .Deleted => .Deleted,
-        .Format { key: name, value, object } => .Format { key: name.clone(), value: value.clone(), object },
-        .Embed(value) => .Embed(value.clone()),
+        .Format(boxed) => {
+            let format = boxed.view()
+            let value = format.value.clone()
+            .Format(std.Box.new(FormatContent { key: format.key.clone(), value, object: format.object }))
+        }
+        .Embed(value) => .Embed(std.Box.new(value.get())),
         .Type(index) => {
             let kind = store.types[index].kind
             let tag = store.types[index].tag.clone()
