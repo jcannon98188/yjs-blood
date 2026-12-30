@@ -215,7 +215,7 @@ priv fn step(
     } else if op == XML_READ {
         let doc = read_doc(mut r, docs)?
         xml_read_step(mut r, mut docs[doc], mut response)?
-    } else if op >= UNDO_MANAGER && op <= TRANSACT_AS {
+    } else if op >= UNDO_MANAGER && op <= STACK_EVENTS {
         undo_step(op, mut r, mut docs, filters, mut peers, mut watches, mut managers, mut response)?
     } else if op >= RELATIVE_POSITION {
         position_step(op, mut r, mut docs, mut response)?

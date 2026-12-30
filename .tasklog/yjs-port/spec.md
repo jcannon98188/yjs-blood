@@ -365,6 +365,10 @@ The one-hour deep run is not a condition for each milestone. It is run once, on 
 - A transaction body cannot call `undo` or `redo`, which the compiler refuses (Yjs joins the open transaction); an observer can, and while a transaction is opening the call joins it.
 - Without `set_time` nothing merges.
 - The first fetch of a root array, XML fragment or XML element outside any transaction or observer runs no transaction, so a whole-document manager records nothing and keeps its redo stack (Yjs records it and drops the redo stack).
+- `captureTransaction` is not an option: a `Doc` can hold no function, as with `gcFilter`. The observer hears `CaptureTransaction` for each manager and calls `ignore_transaction` to keep the transaction out, so a call whose observer does not answer records it.
+- `deleteFilter` is not an option either: `undo_filtered` and `redo_filtered` take it for one call, so it may capture. `undo` and `redo` delete everything they take back.
+- Stack events name no changed types: an observer has them from the `Changed` events that come first.
+- A stack item's `meta` is gone once the item has left the stacks and the observer has heard (Yjs keeps it for whoever holds the item).
 
 ### Subdocuments
 

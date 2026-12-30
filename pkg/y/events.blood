@@ -15,6 +15,17 @@ pub enum Event {
     BeforeObserverCalls
     /// This type was written to. A type created or deleted in the same transaction is not reported.
     Changed(y.Shared)
+    /// An undo manager is about to look at the transaction, where Yjs calls `captureTransaction`:
+    /// `ignore_transaction` from this observer keeps the manager from recording it.
+    CaptureTransaction(y.UndoManager)
+    /// An undo manager started a new stack item, as Yjs's `stack-item-added`.
+    StackItemAdded(y.StackEvent)
+    /// A transaction was merged into the last stack item.
+    StackItemUpdated(y.StackEvent)
+    /// An undo or redo reversed this stack item.
+    StackItemPopped(y.StackEvent)
+    /// Stacks were emptied, inside the transaction that does it.
+    StackCleared(y.StacksCleared)
     AfterTransaction
     /// Deleted content is collected and structs are joined.
     AfterTransactionCleanup

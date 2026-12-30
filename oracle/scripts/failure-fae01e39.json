@@ -1,0 +1,13 @@
+[
+  { "op": "newDoc", "clientID": 9007199254740969 },
+  { "op": "newDoc", "clientID": 7375051751311427 },
+  { "op": "newDoc", "clientID": 2866594778785006 },
+  { "op": "observe", "doc": 2, "within": [], "deltas": false },
+  { "op": "transact", "doc": 0, "ops": [{ "op": "set", "map": "m", "key": "a", "value": 0 }] },
+  { "op": "undoManager", "doc": 2, "scope": null, "captureTimeout": 0 },
+  { "op": "undo", "manager": 0 },
+  { "op": "destroy", "manager": 0 },
+  { "op": "undoManager", "doc": 2, "scope": [{ "kind": "map", "root": "m", "path": [] }], "captureTimeout": 0 },
+  { "op": "deliver", "to": 2, "count": 1000, "v2": false },
+  { "op": "events", "doc": 2 }
+]

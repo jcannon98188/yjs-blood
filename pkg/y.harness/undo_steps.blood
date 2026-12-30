@@ -4,16 +4,21 @@
 // origin       = kind:string, id:u64
 // tracked      = 0, origin | 1, kind:string
 // UNDO_MANAGER = doc:u32, whole:u8, count:u32, place*, defaults:u8, (count:u32, tracked*)?,
-//                capture_timeout:u64
+//                capture_timeout:u64, capture:u8, deletes:u8, ignore_remote_map_changes:u8
 // SET_TIME     = doc:u32, ms:u64
-// UNDO, REDO, CLEAR, STOP_CAPTURING, DESTROY, CAN_UNDO = manager:u32
-// ADD_TO_SCOPE = manager:u32, count:u32, place*
+// UNDO, REDO, STOP_CAPTURING, DESTROY, CAN_UNDO = manager:u32
+// CLEAR        = manager:u32, stacks:u8 (0 both, 1 undo, 2 redo)
+// ADD_TO_SCOPE = manager:u32, whole:u8, count:u32, place*
+// STACK_EVENTS = doc:u32
 // TRACK        = manager:u32, remove:u8, tracked
 // TRANSACT_AS  = doc:u32, origin, count:u32, operation*
 //
 // UNDO and REDO answer [whether there was something to reverse, can undo, can redo, update*], CLEAR
 // [can undo, can redo, update*], CAN_UNDO [can undo, can redo], TRANSACT_AS as TRANSACT does, and the
-// others nothing.
+// others nothing. STACK_EVENTS answers the stack events the observer of the document was told since
+// the last one, and drops them: [name, manager, stack, note] or ["cleared", manager, undo, redo].
+//
+// `capture` and `deletes` name the filters of the two sides: see `records_it` and `lets_delete`.
 namespace y.harness
 
 const UNDO_MANAGER: u8 = 120
@@ -27,12 +32,105 @@ const ADD_TO_SCOPE: u8 = 127
 const TRACK: u8 = 128
 const CAN_UNDO: u8 = 129
 const TRANSACT_AS: u8 = 130
+const STACK_EVENTS: u8 = 131
+
+const CAPTURE_NOT_A: u8 = 1
+const CAPTURE_LOCAL: u8 = 2
+
+const DELETE_NOTHING: u8 = 1
+const DELETE_ENTRIES_NOT: u8 = 2
+const DELETE_TYPES_NOT: u8 = 3
+const DELETE_IN_ARRAYS: u8 = 4
 
 /// One manager and the document it is for.
 @derive(Copy)
 struct Managed {
     um: y.UndoManager
     doc: u64
+    /// Its place in the order the script made them.
+    number: u64
+    capture: u8
+    deletes: u8
+}
+
+/// Answers an undo manager's question, and reads the note on the item of each stack event before
+/// adding a mark to it, so that a later event shows what stayed.
+priv fn hear_stacks(mut watch: Watch, mut doc: y.Doc, event: y.Event) {
+    if event is .CaptureTransaction(asking) {
+        for m in watch.managers {
+            if m.um == asking && !records_it(m.capture, doc) {
+                asking.ignore_transaction(mut doc)
+            }
+        }
+        return
+    }
+    let (name, found) = match event {
+        .StackItemAdded(found) => ("added", found),
+        .StackItemUpdated(found) => ("updated", found),
+        .StackItemPopped(found) => ("popped", found),
+        .StackCleared(cleared) => {
+            let record: Vec<Wire> = [
+                string_wire("cleared"),
+                number_wire(number_of(watch.managers, cleared.manager)),
+                .Bool(cleared.undo),
+                .Bool(cleared.redo),
+            ]
+            watch.stacks.push(.Array(move record))
+            return
+        }
+        _ => return,
+    }
+    let marks = if found.item.meta(doc, "n") is .Some(.Str(marks)) { marks } else { "" }
+    let record: Vec<Wire> = [
+        string_wire(name),
+        number_wire(number_of(watch.managers, found.manager)),
+        string_wire(if found.stack is .Undo { "undo" } else { "redo" }),
+        string_wire(marks),
+    ]
+    watch.stacks.push(.Array(move record))
+    found.item.set_meta(mut doc, "n", .Str("${marks}+"))
+}
+
+priv fn number_of(managers: Vec<Managed>, um: y.UndoManager) -> u64 {
+    for m in managers {
+        if m.um == um {
+            return m.number
+        }
+    }
+    assert false
+}
+
+priv fn records_it(capture: u8, doc: y.Doc) -> bool {
+    if capture == CAPTURE_NOT_A {
+        doc.origin().kind != "a"
+    } else if capture == CAPTURE_LOCAL {
+        doc.is_local()
+    } else {
+        true
+    }
+}
+
+priv fn lets_delete(deletes: u8, candidate: y.DeleteCandidate) -> bool {
+    if deletes == DELETE_NOTHING {
+        false
+    } else if deletes == DELETE_ENTRIES_NOT {
+        candidate.item.key.is_none()
+    } else if deletes == DELETE_TYPES_NOT {
+        candidate.shared.is_none()
+    } else if deletes == DELETE_IN_ARRAYS {
+        candidate.parent is .Some(.Array(_))
+    } else {
+        true
+    }
+}
+
+priv fn delete_filter_of(managers: Vec<Managed>, um: y.UndoManager) -> u8 {
+    for m in managers {
+        if m.um == um {
+            return m.deletes
+        }
+    }
+    0
 }
 
 priv fn undo_step(
@@ -46,8 +144,11 @@ priv fn undo_step(
     mut response: std.bytes.Bytes,
 ) fails { BadRequest } {
     if op == UNDO_MANAGER {
-        new_manager_step(mut r, mut docs, mut managers)?
+        new_manager_step(mut r, mut docs, mut watches, mut managers)?
         response.push_byte(NOTHING)
+    } else if op == STACK_EVENTS {
+        let doc = read_doc(mut r, docs)?
+        push_value_result(mut response, .Array(std.mem.replace(mut watches[doc].stacks, [])))
     } else if op == SET_TIME {
         let doc = read_doc(mut r, docs)?
         let ms = read_u64(mut r)?
@@ -67,6 +168,7 @@ priv fn undo_step(
 priv fn new_manager_step(
     mut r: std.bytes.Reader,
     mut docs: Vec<y.Doc>,
+    mut watches: Vec<Watch>,
     mut managers: Vec<Managed>,
 ) fails { BadRequest } {
     let doc = read_doc(mut r, docs)?
@@ -83,11 +185,17 @@ priv fn new_manager_step(
         tracked = .Some(move given)
     }
     let capture_timeout = read_u64(mut r)?
+    let capture = read_u8(mut r)?
+    let deletes = read_u8(mut r)?
+    let ignore_remote_map_changes = read_u8(mut r)? != 0
     let um = match move tracked {
-        .Some(tracked_origins) => docs[doc].undo_manager(scope, .{ capture_timeout, tracked_origins }),
-        .None => docs[doc].undo_manager(scope, .{ capture_timeout }),
+        .Some(tracked_origins) =>
+            docs[doc].undo_manager(scope, .{ capture_timeout, tracked_origins, ignore_remote_map_changes }),
+        .None => docs[doc].undo_manager(scope, .{ capture_timeout, ignore_remote_map_changes }),
     }
-    managers.push(Managed { um, doc })
+    let made = Managed { um, doc, number: managers.len(), capture, deletes }
+    watches[doc].managers.push(made)
+    managers.push(made)
 }
 
 /// The types at the places given, leaving out a place that leads to none.
@@ -134,11 +242,15 @@ priv fn manager_step(
     let index = read_u32(mut r)?.to_u64()
     let found: Option<Managed> = if index < managers.len() { .Some(managers[index]) } else { .None }
     if op == ADD_TO_SCOPE {
+        let whole = read_u8(mut r)? != 0
         // The places are read whether or not there is a manager.
         let none = y.Doc.new(0, 0)
         if found is .Some(m) {
             let types = read_types(mut r, mut docs[m.doc])?
             m.um.add_to_scope(mut docs[m.doc], types)
+            if whole {
+                m.um.add_document_to_scope(mut docs[m.doc])
+            }
         } else {
             let _types = read_types(mut r, mut none)?
         }
@@ -147,6 +259,7 @@ priv fn manager_step(
     }
     let remove = op == TRACK && read_u8(mut r)? != 0
     let tracked: Option<y.TrackedOrigin> = if op == TRACK { .Some(read_tracked(mut r)?) } else { .None }
+    let stacks = if op == CLEAR_STACKS { read_u8(mut r)? } else { 0 }
     let .Some(m) = found else {
         response.push_byte(NOTHING)
         return
@@ -158,16 +271,22 @@ priv fn manager_step(
         let answer: Vec<Wire> = []
         let filter = filters[doc]
         if op == CLEAR_STACKS {
-            um.clear_filtered(mut docs[doc], { item => collects(filter, item) }, { mut d, event =>
-                hear(mut watches[doc], mut d, event, filter, peers.report_v2, mut results)
-            })
-        } else {
-            let performed = if op == UNDO {
-                um.undo_filtered(mut docs[doc], { item => collects(filter, item) }, { mut d, event =>
+            if stacks == 0 {
+                um.clear_filtered(mut docs[doc], { item => collects(filter, item) }, { mut d, event =>
                     hear(mut watches[doc], mut d, event, filter, peers.report_v2, mut results)
                 })
             } else {
-                um.redo_filtered(mut docs[doc], { item => collects(filter, item) }, { mut d, event =>
+                um.clear_stack(mut docs[doc], if stacks == 1 { .Undo } else { .Redo }, { mut d, event =>
+                    hear(mut watches[doc], mut d, event, filter, peers.report_v2, mut results)
+                })
+            }
+        } else {
+            let performed = if op == UNDO {
+                um.undo_filtered(mut docs[doc], { item => collects(filter, item) }, { _, c => lets_delete(m.deletes, c) }, { mut d, event =>
+                    hear(mut watches[doc], mut d, event, filter, peers.report_v2, mut results)
+                })
+            } else {
+                um.redo_filtered(mut docs[doc], { item => collects(filter, item) }, { _, c => lets_delete(m.deletes, c) }, { mut d, event =>
                     hear(mut watches[doc], mut d, event, filter, peers.report_v2, mut results)
                 })
             }

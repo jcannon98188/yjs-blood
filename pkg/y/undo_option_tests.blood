@@ -1,0 +1,175 @@
+namespace y
+
+priv fn write(mut doc: y.Doc, t: y.Text, origin: y.Origin, index: u64, s: str) {
+    doc.transact(origin, { mut tx => t.insert(mut tx, index, s) catch { y.LengthExceeded {} => assert false } }, { _, _ => {} })
+}
+
+priv fn back(um: y.UndoManager, mut doc: y.Doc) -> bool {
+    um.undo(mut doc, { _, _ => {} })
+}
+
+test "an observer keeps a transaction from being recorded, by what it reads of it" {
+    let doc = Doc.new(7, 0)
+    let t = doc.text("t")?
+    let um = doc.undo_manager(.Document, .{})
+    write(mut doc, t, .{}, 0, "a")
+    doc.transact(.{}, { mut tx =>
+        tx.set_meta("skip", .Bool(true))
+        t.insert(mut tx, 1, "b") catch { y.LengthExceeded {} => assert false }
+    }, { mut d, event =>
+        if event is .CaptureTransaction(asking) && d.meta("skip").is_some() {
+            asking.ignore_transaction(mut d)
+        }
+    })
+    assert back(um, mut doc) && t.to_str(doc) == "b"
+    assert !um.can_undo(doc) && um.can_redo(doc)
+}
+
+/// Logs each stack event with the note its item carried, and notes on the item how many there were.
+priv fn log_stack(mut seen: Vec<str>, mut doc: y.Doc, event: y.Event) {
+    let (name, stack) = match event {
+        .StackItemAdded(found) => ("added", found),
+        .StackItemUpdated(found) => ("updated", found),
+        .StackItemPopped(found) => ("popped", found),
+        .StackCleared(cleared) => {
+            seen.push("cleared ${cleared.undo} ${cleared.redo}")
+            return
+        }
+        _ => return,
+    }
+    let marks = if stack.item.meta(doc, "n") is .Some(.Str(s)) { s } else { "" }
+    let kind = if stack.stack is .Undo { "undo" } else { "redo" }
+    seen.push("${name} ${kind}${marks}")
+    stack.item.set_meta(mut doc, "n", .Str("${marks}+"))
+}
+
+priv fn write_heard(mut doc: y.Doc, t: y.Text, mut seen: Vec<str>, s: str) {
+    doc.transact(.{}, { mut tx => t.insert(mut tx, 0, s) catch { y.LengthExceeded {} => assert false } }, { mut d, e =>
+        log_stack(mut seen, mut d, e)
+    })
+}
+
+test "stack events reach the observer, and meta stays on the item" {
+    let doc = Doc.new(7, 0)
+    let t = doc.text("t")?
+    let um = doc.undo_manager(.Types([y.Shared.Text(t)]), .{ capture_timeout: 100 })
+    let seen: Vec<str> = []
+    doc.set_time(1000)
+    write_heard(mut doc, t, mut seen, "a")
+    doc.set_time(1010)
+    write_heard(mut doc, t, mut seen, "b")
+    assert seen == ["added undo", "updated undo+"]
+    seen.clear()
+    assert um.undo(mut doc, { mut d, e => log_stack(mut seen, mut d, e) })
+    assert seen == ["added redo", "popped undo++"]
+    seen.clear()
+    write_heard(mut doc, t, mut seen, "c")
+    assert seen == ["cleared false true", "added undo"]
+    seen.clear()
+    um.clear(mut doc, { mut d, e => log_stack(mut seen, mut d, e) })
+    um.clear(mut doc, { mut d, e => log_stack(mut seen, mut d, e) })
+    assert seen == ["cleared true true"]
+}
+
+test "a stack event follows the Changed events, and its item's meta is gone once it left the stacks" {
+    let doc = Doc.new(7, 0)
+    let t = doc.text("t")?
+    let um = doc.undo_manager(.Document, .{})
+    let seen: Vec<str> = []
+    let held: Option<y.StackItem> = .None
+    doc.transact(.{}, { mut tx => t.insert(mut tx, 0, "a") catch { y.LengthExceeded {} => assert false } }, { mut d, event =>
+        if event is .Changed(_) {
+            seen.push("changed")
+        } else if event is .StackItemAdded(added) {
+            seen.push("added")
+            added.item.set_meta(mut d, "n", .Str("kept"))
+            held = .Some(added.item)
+        }
+    })
+    assert seen == ["changed", "added"]
+    let .Some(item) = held else { assert false }
+    assert item.meta(doc, "n") == Option.Some(y.Value.Str("kept"))
+    um.clear(mut doc, { _, _ => {} })
+    assert item.meta(doc, "n").is_none()
+}
+
+test "clear_stack empties one stack, and add_document_to_scope widens to everything" {
+    let doc = Doc.new(7, 0)
+    let t = doc.text("t")?
+    let other = doc.text("other")?
+    let um = doc.undo_manager(.Types([y.Shared.Text(t)]), .{})
+    write(mut doc, t, .{}, 0, "a")
+    write(mut doc, t, .{}, 1, "b")
+    assert back(um, mut doc)
+    um.clear_stack(mut doc, .Redo, { _, _ => {} })
+    assert um.can_undo(doc) && !um.can_redo(doc)
+    um.clear_stack(mut doc, .Undo, { _, _ => {} })
+    assert !um.can_undo(doc)
+    write(mut doc, other, .{}, 0, "z")
+    assert !um.can_undo(doc)
+    um.add_document_to_scope(mut doc)
+    write(mut doc, other, .{}, 1, "y")
+    assert back(um, mut doc) && other.to_str(doc) == "z"
+}
+
+// The bytes are Yjs 13.6.33's for the same calls.
+test "a manager made by an observer records the transaction being reported, in Yjs's order" {
+    let doc = Doc.new(7, 0)
+    let t = doc.text("t")?
+    let writers: Vec<(u64, str)> = [(3, "ab"), (9, "cd")]
+    for (client, s) in writers {
+        let peer = Doc.new(client, 0)
+        let theirs = peer.text("t")?
+        write(mut peer, theirs, .{}, 0, s)
+        applied(mut doc, full(peer)?.view_of())?
+    }
+    let made: Option<y.UndoManager> = .None
+    doc.transact(.{}, { mut tx =>
+        t.delete(mut tx, 2, 1) catch { _ => assert false }
+        t.delete(mut tx, 0, 1) catch { _ => assert false }
+    }, { mut d, event =>
+        if event is .Changed(_) && made.is_none() {
+            made = .Some(d.undo_manager(.Types([y.Shared.Text(t)]), .{}))
+        }
+    })
+    let .Some(um) = made else { assert false }
+    assert t.to_str(doc) == "bd" && back(um, mut doc) && t.to_str(doc) == "abcd"
+    assert full(doc)?.view_of() == [3, 2, 9, 0, 4, 1, 1, 116, 1, 99, 132, 9, 0, 1, 100, 2, 7, 0, 196, 3, 1, 9, 0, 1, 99, 68, 3, 0, 1, 97, 2, 3, 0, 4, 1, 1, 116, 1, 97, 132, 3, 0, 1, 98, 2, 9, 1, 0, 1, 3, 1, 0, 1]
+}
+
+test "a delete_filter keeps what it answers false for, told what holds it" {
+    let doc = Doc.new(7, 0)
+    let a = doc.array("a")?
+    let um = doc.undo_manager(.Document, .{})
+    doc.transact(.{}, { mut tx =>
+        a.push(mut tx, [.Str("x")]) catch { _ => assert false }
+        let _map = a.push_map(mut tx)
+    }, { _, _ => {} })
+    let performed = um.undo_filtered(
+        mut doc,
+        { _ => true },
+        { _, candidate => !(candidate.shared is .Some(.Map(_))) && candidate.parent == Option.Some(y.Shared.Array(a)) },
+        { _, _ => {} },
+    )
+    assert performed && a.len(doc) == 1
+    assert a.get_shared(doc, 0) is .Some(.Map(_))
+}
+
+test "ignore_remote_map_changes restores a key that another peer has written since" {
+    for ignore in [false, true] {
+        let doc = Doc.new(7, 0)
+        let peer = Doc.new(9, 0)
+        let m = doc.map("m")?
+        let theirs = peer.map("m")?
+        doc.transact(.{}, { mut tx => m.set(mut tx, "a", .Str("first")) catch { _ => assert false } }, { _, _ => {} })
+        let um = doc.undo_manager(.Document, .{ ignore_remote_map_changes: ignore, tracked_origins: [.Origin(.{ kind: "me" })] })
+        doc.transact(.{ kind: "me" }, { mut tx => m.set(mut tx, "a", .Str("mine")) catch { _ => assert false } }, { _, _ => {} })
+        applied(mut peer, full(doc)?.view_of())?
+        peer.transact(.{}, { mut tx => theirs.set(mut tx, "a", .Str("theirs")) catch { _ => assert false } }, { _, _ => {} })
+        applied(mut doc, full(peer)?.view_of())?
+        let done = back(um, mut doc)
+        assert done == ignore
+        let left = if ignore { "first" } else { "theirs" }
+        assert m.get(doc, "a") == Option.Some(y.Value.Str(left))
+    }
+}
