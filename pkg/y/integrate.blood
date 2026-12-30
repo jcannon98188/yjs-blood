@@ -296,8 +296,8 @@ priv fn split_item(mut store: Store, key: std.SlotMap.Key<Item>, at: u64) -> (st
     let right_origin = items[place].right_origin
     let sub = items[place].sub.clone()
     let keep = items[place].keep
-    let redone: Option<Id> = match items[place].redone {
-        .Some(to) => .Some(Id { client: to.client, clock: to.clock + at }),
+    let redone: Option<std.Box<Id>> = match redone_of(items[place]) {
+        .Some(to) => .Some(std.Box.new(Id { client: to.client, clock: to.clock + at })),
         .None => .None,
     }
     let last = Id { client: id.client, clock: id.clock - 1 }

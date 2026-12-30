@@ -57,10 +57,18 @@ struct Item {
     content: Content
     /// Kept from collection, as an undo manager may write it again. Local: no update holds it.
     keep: bool
-    /// The item that undo or redo wrote in its place. Local too.
-    redone: Option<Id>
+    /// The item that undo or redo wrote in its place. Local too. Boxed to keep every other item
+    /// small; `redone_of` reads it.
+    redone: Option<std.Box<Id>>
     /// Its place in the position tree. Items of a map entry are in none.
     node: Node
+}
+
+priv fn redone_of(item: Item) -> Option<Id> {
+    match item.redone {
+        .Some(to) => .Some(to.get()),
+        .None => .None,
+    }
 }
 
 /// What a shared type was first fetched as.
