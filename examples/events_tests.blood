@@ -1,0 +1,87 @@
+// The examples of docs/events.md.
+namespace y.examples
+
+test "changed types" {
+    // docs: changes
+    let doc = y.Doc.new(1, 1)
+    let meta = doc.map("meta")?
+    let items = doc.array("items")?
+    let log: Vec<str> = []
+
+    doc.transact(.{ kind: "ui" }, { mut tx =>
+        meta.set(mut tx, "title", .Str("Plan"))?
+        items.push(mut tx, [.Str("a")])?
+    }, { mut d, event =>
+        if event is .Changed(shared) {
+            if shared is .Map(map) {
+                for change in map.changes(d) {
+                    if change.action == .Add { log.push("added ${change.key}") }
+                }
+            }
+            if shared is .Array(array) {
+                for step in array.delta(d) {
+                    if step is .Insert(elements) { log.push("inserted ${elements.len()}") }
+                }
+            }
+            assert d.origin().kind == "ui" && d.is_local()
+        }
+    })?
+    assert log == ["added title", "inserted 1"]
+    // docs: end
+}
+
+test "a text delta and a deep watch" {
+    // docs: deep
+    let doc = y.Doc.new(1, 1)
+    let todos = doc.array("todos")?
+    let made: Option<y.Text> = .None
+    doc.transact(.{}, { mut tx =>
+        made = .Some(todos.push_map(mut tx).set_text(mut tx, "title"))
+    }, { _, _ => {} })
+    let .Some(title) = made else { assert false }
+
+    let inside = false
+    let steps = 0
+    doc.transact(.{}, { mut tx => title.insert(mut tx, 0, "Hi")? }, { mut d, event =>
+        if event is .Changed(shared) {
+            // Yjs's `observeDeep` on `todos`.
+            if d.is_within(shared, y.Shared.Array(todos)) { inside = true }
+            if shared is .Text(text) {
+                // A text's event delta is read inside its own `Changed` event only.
+                try {
+                    steps = text.delta(mut d, { _, _ => {} })?.len()
+                } catch {
+                    y.NotObserving {} => { steps = 0 }
+                }
+            }
+        }
+    })?
+    assert inside && steps == 1
+    // docs: end
+}
+
+test "a write from an observer" {
+    // docs: write-from-observer
+    let doc = y.Doc.new(1, 1)
+    let text = doc.text("t")?
+    let count = doc.map("count")?
+
+    let refused = false
+    doc.transact(.{}, { mut tx => text.insert(mut tx, 0, "abc")? }, { mut d, event =>
+        if event is .Changed(shared) {
+            if shared is .Text(changed) {
+                // This runs as a further transaction, reported after this one.
+                let len = y.Value.number(changed.len(d).to_f64())
+                let written = try d.transact(
+                    .{ kind: "derived" },
+                    { mut tx => count.set(mut tx, "len", len.clone())? },
+                    { _, _ => {} },
+                )
+                if written is .Err(_) { refused = true }
+            }
+        }
+    })?
+    assert !refused
+    assert count.get(doc, "len") == Option.Some(y.Value.Number(3.0))
+    // docs: end
+}

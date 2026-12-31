@@ -1,0 +1,53 @@
+// The quick start of the README: two documents that keep each other up to date.
+namespace y.examples
+
+// docs: quickstart
+/// Runs one write and answers the updates it made, ready to send to peers.
+fn write_hello(mut doc: y.Doc) -> Vec<Vec<u8>> fails { y.TypeMismatch, y.LengthExceeded } {
+    let text = doc.text("body")?
+    let outbox: Vec<Vec<u8>> = []
+    doc.transact(
+        .{},
+        { mut tx => text.insert(mut tx, 0, "Hello, peer")? },
+        { mut d, event => if event == .Update { outbox.push(d.update_v1()) } },
+    )?
+    outbox
+}
+
+pub fn main() needs { std.sys.Stdio, std.sys.Random, std.sys.Clock } fails {
+    std.sys.IoError,
+    std.os.Errno,
+    y.TypeMismatch,
+    y.LengthExceeded,
+    y.Malformed,
+} {
+    // Every peer draws its own client ID. The second argument is a seed: the library draws no
+    // randomness and reads no clock, so the program gives it both.
+    let alice = y.Doc.new(random_client_id()?, random_client_id()?)
+    let bob = y.Doc.new(random_client_id()?, random_client_id()?)
+    alice.set_time(now_ms())
+
+    for update in write_hello(mut alice)? {
+        // In a real program the bytes cross a network first. A JavaScript peer passes them to
+        // `Y.applyUpdate`.
+        bob.apply_update(update.view_of(), .{ kind: "network" }, { _, _ => {} })?
+    }
+
+    let body = bob.text("body")?
+    std.sys.Stdio.write_out("bob reads: ${body.to_str(bob)}\n")?
+}
+
+/// 32 random bits for a client ID, as Yjs draws one.
+fn random_client_id() -> u64 needs { std.sys.Random } fails { std.os.Errno } {
+    let id: u64 = 0
+    for byte in std.sys.Random.bytes(4)? {
+        id = id * 256 + byte.to_u64()
+    }
+    id
+}
+
+/// Milliseconds for `set_time`. Only differences between two readings matter.
+fn now_ms() -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.now() / 1_000_000
+}
+// docs: end

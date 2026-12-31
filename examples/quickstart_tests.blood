@@ -1,0 +1,6 @@
+namespace y.examples
+
+test "the quick start write makes one update" {
+    let doc = y.Doc.new(1, 1)
+    assert write_hello(mut doc)?.len() == 1
+}

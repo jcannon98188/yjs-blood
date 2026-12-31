@@ -1,0 +1,103 @@
+// The examples of docs/undo.md, docs/snapshots.md and docs/relative-positions.md.
+namespace y.examples
+
+// docs: type-in
+fn type_in(mut doc: y.Doc, text: y.Text, index: u64, s: str) fails { y.LengthExceeded } {
+    doc.transact(.{}, { mut tx => text.insert(mut tx, index, s)? }, { _, _ => {} })?
+}
+// docs: end
+
+test "undo and redo" {
+    // docs: undo
+    let doc = y.Doc.new(1, 1)
+    let text = doc.text("t")?
+    let manager = doc.undo_manager(.Types([y.Shared.Text(text)]), .{})
+
+    // The library reads no clock. Writes less than `capture_timeout` (500 ms) apart become one step.
+    doc.set_time(1_000)
+    type_in(mut doc, text, 0, "Hello")?
+    doc.set_time(1_100)
+    type_in(mut doc, text, 5, " there")?
+    doc.set_time(5_000)
+    type_in(mut doc, text, 11, "!")?
+
+    assert manager.undo(mut doc, { _, _ => {} })
+    assert text.to_str(doc) == "Hello there"
+    assert manager.undo(mut doc, { _, _ => {} })
+    assert text.to_str(doc) == "" && !manager.can_undo(doc)
+    assert manager.redo(mut doc, { _, _ => {} })
+    assert text.to_str(doc) == "Hello there"
+    // docs: end
+}
+
+test "tracked origins" {
+    // docs: origins
+    let doc = y.Doc.new(1, 1)
+    let map = doc.map("m")?
+    let manager = doc.undo_manager(
+        .Document, .{ tracked_origins: [.Origin(.{ kind: "keyboard" })], capture_timeout: 0 })
+
+    doc.transact(.{ kind: "keyboard" }, { mut tx => map.set(mut tx, "mine", .Bool(true))? }, { _, _ => {} })?
+    doc.transact(.{ kind: "import" }, { mut tx => map.set(mut tx, "theirs", .Bool(true))? }, { _, _ => {} })?
+
+    // Ask for the next recorded write to start a step of its own.
+    manager.stop_capturing(mut doc)
+    assert manager.undo(mut doc, { _, _ => {} })
+    assert !map.has(doc, "mine") && map.has(doc, "theirs")
+    // docs: end
+}
+
+test "snapshots" {
+    // docs: snapshot
+    let doc = y.Doc.new(1, 1)
+    // Keeping deleted content is what lets a snapshot be restored. Set it before the first write.
+    doc.gc = false
+    let text = doc.text("t")?
+    type_in(mut doc, text, 0, "version one")?
+
+    let snapshot = doc.snapshot()
+    let stored = snapshot.encode()
+
+    doc.transact(.{}, { mut tx => text.delete(mut tx, 8, 3)? }, { _, _ => {} })?
+    type_in(mut doc, text, 8, "two")?
+
+    // Restore: an update that makes an empty document hold what this one held.
+    let restored = y.Doc.new(2, 2)
+    let past = doc.update_at(y.Snapshot.decode(stored.view_of(), .{})?)?
+    restored.apply_update_v2(past.view_of(), .{}, { _, _ => {} })?
+
+    assert text.to_str(doc) == "version two"
+    let old = restored.text("t")?
+    assert old.to_str(restored) == "version one"
+    // docs: end
+
+    // docs: delta-at
+    // What changed between two snapshots, with a mark on each removed and added run.
+    let later = doc.snapshot()
+    let delta = text.delta_at(mut doc, .Some(later), .Some(snapshot), { _, change, _ =>
+        match change {
+            .Removed => .Str("removed"),
+            .Added => .Str("added"),
+        }
+    })
+    assert delta.len() == 3  // "version ", "two" added, "one" removed
+    // docs: end
+}
+
+test "relative positions" {
+    // docs: relative
+    let doc = y.Doc.new(1, 1)
+    let text = doc.text("t")?
+    type_in(mut doc, text, 0, "Hello world")?
+
+    // A cursor before the "w", tied to it.
+    let cursor = text.relative_position(doc, 6, 0)?
+    let bytes = cursor.encode()
+
+    type_in(mut doc, text, 0, ">> ")?
+
+    let received = y.RelativePosition.decode(bytes.view_of(), .{})?
+    let .Some(now) = doc.absolute_position(received) else { assert false }
+    assert now.index == 9
+    // docs: end
+}

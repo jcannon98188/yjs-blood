@@ -1,0 +1,69 @@
+// The examples of docs/update-tools.md and docs/errors-and-limits.md.
+namespace y.examples
+
+fn one_update(client: u64, s: str) -> Vec<u8> fails { y.TypeMismatch, y.LengthExceeded, y.Malformed } {
+    let doc = y.Doc.new(client, client)
+    let text = doc.text("t")?
+    doc.transact(.{}, { mut tx => text.insert(mut tx, 0, s)? }, { _, _ => {} })?
+    doc.encode_state_as_update([0])?
+}
+
+test "update tools" {
+    let first = one_update(1, "from one")?
+    let second = one_update(2, "from two")?
+    // docs: tools
+    // None of these builds a document. Every update given to them is treated as hostile.
+    let merged = y.merge_updates([first.clone(), second.clone()], .{})?
+    let have = y.encode_state_vector_from_update(first.view_of(), .{})?
+    let missing = y.diff_update(merged.view_of(), have.view_of(), .{})?
+    let v2 = y.convert_update_v1_to_v2(merged.view_of(), .{})?
+    let clients = y.decode_state_vector(have.view_of(), .{})?
+    let meta = y.parse_update_meta(merged.view_of(), .{})?
+    // docs: end
+    assert missing.len() < merged.len() && v2.len() > 0
+    assert clients.len() == 1 && clients[0].client == 1
+    assert meta.to.len() == 2
+}
+
+test "errors" {
+    // docs: errors
+    let doc = y.Doc.new(1, 1)
+    let text = doc.text("t")?
+
+    // The same name as another kind of root.
+    let wrong = try doc.map("t")
+    assert wrong is .Err(_)
+
+    // Past the end.
+    let result = try doc.transact(.{}, { mut tx => text.insert(mut tx, 5, "x")? }, { _, _ => {} })
+    assert result is .Err(_)
+
+    // Bytes that are not an update. A peer can send anything: handle this, and drop the peer.
+    let rejected = false
+    try {
+        doc.apply_update([1, 2, 3], .{}, { _, _ => {} })?
+    } catch {
+        y.Malformed {} => { rejected = true }
+    }
+    assert rejected
+    // docs: end
+}
+
+test "a lower decode cap" {
+    let update = one_update(1, "four")?
+    // docs: cap
+    let doc = y.Doc.new(9, 9)
+    // The most structs, values and delete ranges one update may decode to (default 10,000,000).
+    doc.decode_cap = 100_000
+
+    // The update tools and the snapshot and position decoders take the same limit.
+    let limits: y.Limits = .{ decode_cap: 100_000 }
+    let meta = y.parse_update_meta(update.view_of(), limits)?
+    // docs: end
+    assert meta.to.len() == 1
+
+    doc.decode_cap = 0
+    let refused = try doc.apply_update(update.view_of(), .{}, { _, _ => {} })
+    assert refused is .Err(_)
+    assert doc.encode_state_vector() == [0]
+}
