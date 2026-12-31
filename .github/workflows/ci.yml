@@ -50,7 +50,8 @@ jobs:
 
       - run: blood check
       - run: blood lint
-      - run: blood test
+      # This model check needs more than the default 600 s on a GitHub runner.
+      - run: blood test --timeout='y.five sets and two deletes of a key leave one winner=1200'
 
       # Builds native, wasm32-wasip1 and wasm32-unknown-unknown, and runs each against Yjs.
       - name: Build every target and compare with Yjs
