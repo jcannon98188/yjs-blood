@@ -136,7 +136,7 @@ The words used here are defined in [GLOSSARY.md](GLOSSARY.md). `blood show --doc
 
 - **On wasm, the default decode cap does not stop a memory trap.** One update may decode to at most
   10,000,000 structs and values by default, far more than a wasm module can hold. 5 million collected
-  structs are enough to trap. If peers can send you updates, lower the limit and limit the size of
+  structs can be enough to trap. If peers can send you updates, lower the limit and limit the size of
   incoming messages: see [Errors and hostile input](docs/errors-and-limits.md).
 - Memory exhaustion traps and ends the instance; it is not an error you can catch.
 - **Give the updates of peers an origin of their own.** An undo manager records transactions with
@@ -161,8 +161,8 @@ time or memory divided by Yjs's on Node 26.15.1, so below 1 is better than Yjs.
 | Peak memory | 0.24× | 0.34× |
 
 Typing-style edits run faster than in Yjs. Some things are slower or larger: inserting long arrays in
-one call, loading documents made of many separate items (up to about 2.7×), encoding large blocks of
-text (about 7×), and memory for very many small structs.
+one call, loading documents made of many separate items (up to about 2.7×), large blocks of text
+(about 7× to encode, up to about 6× to load, and more memory), and memory for very many small structs.
 
 Read these with their limits:
 
