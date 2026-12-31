@@ -1,0 +1,56 @@
+// The examples of docs/subdocuments.md and docs/user-data.md.
+namespace y.examples
+
+test "subdocuments" {
+    // docs: subdocs
+    let parent = y.Doc.new(1, 1)
+    let folder = parent.map("folder")?
+
+    let made: Option<y.SubdocEntry> = .None
+    let added = 0
+    parent.transact(.{}, { mut tx =>
+        made = .Some(folder.set_subdoc(mut tx, "chapter-1", .{ guid: .Some("chapter-1-guid") })?)
+    }, { mut d, event =>
+        if event == .Subdocs { added += d.subdocs_added().len() }
+    })?
+    let .Some(entry) = made else { assert false }
+    assert added == 1 && entry.guid(parent) == "chapter-1-guid"
+
+    // The entry is only a reference. You make the document, keep it and sync it yourself,
+    // under its GUID.
+    let chapter = parent.open_subdoc(entry, 42)
+    assert chapter.guid == "chapter-1-guid" && entry.should_load(parent)
+    // docs: end
+}
+
+test "user data" {
+    // docs: user-data
+    let doc = y.Doc.new(7, 1)
+    let list = doc.array("list")?
+    let users = doc.user_data(.None)?
+
+    doc.transact(.{}, { mut tx => users.set_user_mapping(mut tx, 7, "ann") }, { _, _ => {} })
+    doc.transact(.{}, { mut tx => list.push(mut tx, [.Str("a"), .Str("b")])? }, { _, _ => {} })?
+    doc.transact(.{}, { mut tx => list.delete(mut tx, 0, 1)? }, { _, _ => {} })?
+
+    assert users.user_by_client_id(doc, 7) == Option.Some("ann")
+    // docs: end
+}
+
+test "user data, recording only some deletions" {
+    let doc = y.Doc.new(7, 1)
+    let list = doc.array("list")?
+    let users = doc.user_data(.None)?
+    doc.transact(.{}, { mut tx => users.set_user_mapping(mut tx, 7, "ann") }, { _, _ => {} })
+    doc.transact(.{}, { mut tx => list.push(mut tx, [.Str("a"), .Str("b")])? }, { _, _ => {} })?
+    // docs: recorded
+    // Record a deletion under a name only if its origin is not "cleanup".
+    doc.transact_recorded(
+        .{ kind: "cleanup" },
+        { _, _, origin, _ => origin.kind != "cleanup" },
+        { _ => true },
+        { mut tx => list.delete(mut tx, 0, 1)? },
+        { _, _ => {} },
+    )?
+    // docs: end
+}

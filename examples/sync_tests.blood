@@ -1,0 +1,138 @@
+// The examples of docs/updates-and-sync.md.
+namespace y.examples
+
+// docs: write
+/// Runs `body` on `doc` and answers the update events of the transaction.
+fn updates_of(
+    mut doc: y.Doc,
+    body: (mut y.Txn) -> () fails E,
+) -> Vec<Vec<u8>> fails E {
+    let outbox: Vec<Vec<u8>> = []
+    doc.transact(.{}, body, { mut d, event =>
+        if event == .Update { outbox.push(d.update_v1()) }
+    })?
+    outbox
+}
+// docs: end
+
+test "update events" {
+    let doc = y.Doc.new(1, 1)
+    let notes = doc.map("notes")?
+    let sent = updates_of(mut doc, { mut tx => notes.set(mut tx, "a", .Str("x"))? })?
+    // docs: apply
+    let peer = y.Doc.new(2, 2)
+    for update in sent {
+        // Updates may arrive late, twice or out of order.
+        peer.apply_update(update.view_of(), .{ kind: "network" }, { _, _ => {} })?
+    }
+    // docs: end
+    assert peer.map("notes")?.get(peer, "a") == Option.Some(y.Value.Str("x"))
+}
+
+test "state vector exchange" {
+    let alice = y.Doc.new(1, 1)
+    let bob = y.Doc.new(2, 2)
+    let _first = updates_of(mut alice, { mut tx => tx.text("t")?.insert(mut tx, 0, "shared ")? })?
+    let _second = updates_of(mut bob, { mut tx => tx.text("t")?.insert(mut tx, 0, "offline ")? })?
+    // docs: state-vector
+    // Each peer asks for what it lacks by sending its state vector.
+    let for_bob = alice.encode_state_as_update(bob.encode_state_vector().view_of())?
+    let for_alice = bob.encode_state_as_update(alice.encode_state_vector().view_of())?
+    bob.apply_update(for_bob.view_of(), .{ kind: "network" }, { _, _ => {} })?
+    alice.apply_update(for_alice.view_of(), .{ kind: "network" }, { _, _ => {} })?
+
+    // `[0]` is the empty state vector: the whole document.
+    let everything = alice.encode_state_as_update([0])?
+    // The v2 format is smaller for large documents. Both peers must use the same format.
+    let carol = y.Doc.new(3, 3)
+    carol.apply_update_v2(alice.encode_state_as_update_v2([0])?.view_of(), .{}, { _, _ => {} })?
+    // docs: end
+    assert everything.len() > 0
+    let a = alice.text("t")?
+    let b = bob.text("t")?
+    let c = carol.text("t")?
+    assert a.to_str(alice) == b.to_str(bob) && a.to_str(alice) == c.to_str(carol)
+}
+
+// docs: handshake
+/// Reads one sync message, applies it to `doc` and answers the reply, which is empty when there is
+/// nothing to say.
+fn receive(mut doc: y.Doc, message: [u8]) -> Vec<u8> fails {
+    y.Malformed,
+    y.protocols.UnknownSyncMessage,
+} {
+    let reader = std.bytes.Reader.new(message)
+    let reply = lib0.Encoder.new()
+    let _kind = y.protocols.read_sync_message(
+        mut reader, mut reply, mut doc, .{ kind: "network" }, { _, _ => {} })?
+    lib0.Encoder.into_bytes(move reply)
+}
+
+/// The message that starts a sync: "this is what I have".
+fn sync_step_1(doc: y.Doc) -> Vec<u8> {
+    let message = lib0.Encoder.new()
+    y.protocols.write_sync_step_1(mut message, doc)
+    lib0.Encoder.into_bytes(move message)
+}
+
+/// The message that carries one transaction's change.
+fn sync_update(update: [u8]) -> Vec<u8> {
+    let message = lib0.Encoder.new()
+    y.protocols.write_sync_update(mut message, update)
+    lib0.Encoder.into_bytes(move message)
+}
+// docs: end
+
+test "sync protocol" {
+    let server = y.Doc.new(1, 1)
+    let client = y.Doc.new(2, 2)
+    let _a = updates_of(mut server, { mut tx => tx.text("t")?.insert(mut tx, 0, "on the server")? })?
+    // docs: run-handshake
+    // On connect each side sends step 1 and answers the other's.
+    let to_server = sync_step_1(client)
+    let to_client = sync_step_1(server)
+    let step_2_for_client = receive(mut server, to_server.view_of())?
+    let step_2_for_server = receive(mut client, to_client.view_of())?
+    let _none = receive(mut client, step_2_for_client.view_of())?
+    let _also_none = receive(mut server, step_2_for_server.view_of())?
+
+    // After that, send each transaction's update.
+    let t = client.text("t")?
+    for update in updates_of(mut client, { mut tx => t.insert(mut tx, 0, "Now ")? })? {
+        let _reply = receive(mut server, sync_update(update.view_of()).view_of())?
+    }
+    // docs: end
+    let s = server.text("t")?
+    assert s.to_str(server) == "Now on the server" && t.to_str(client) == "Now on the server"
+}
+
+test "awareness" {
+    // docs: awareness
+    let mine = y.protocols.Awareness.new(1)
+    let theirs = y.protocols.Awareness.new(2)
+
+    mine.set_time(1_000)
+    let state = y.Object.new()
+    state.set("name", .Str("Ann"))
+    let change = mine.set_local_state(.Some(.Object(move state)))?
+    // Every call that changes something says which clients; send those.
+    assert change.updated == [1]
+    let message = mine.encode_update(change.updated.view_of())?
+
+    theirs.set_time(1_000)
+    let got = theirs.apply_update(message.view_of())?
+    assert got.added == [1]
+    let .Some(seen) = theirs.state(1) else { assert false }
+    assert seen.to_json()? == Option.Some("{\"name\":\"Ann\"}")
+
+    // Call `tick` every few seconds. It renews your own state and drops peers that went quiet.
+    theirs.set_time(32_000)
+    let dropped = theirs.tick()
+    assert dropped.removed == [1]
+
+    // Before closing, take yourself offline and send that.
+    let gone = mine.set_local_state(.None)?
+    let goodbye = mine.encode_update(gone.removed.view_of())?
+    // docs: end
+    assert goodbye.len() > 0
+}
