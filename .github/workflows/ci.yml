@@ -50,8 +50,11 @@ jobs:
 
       - run: blood check
       - run: blood lint
-      # This model check needs more than the default 600 s on a GitHub runner.
-      - run: blood test --timeout='y.five sets and two deletes of a key leave one winner=1200'
+      # These model checks need more than their own limits (600 s and 30 s) on a GitHub runner.
+      - run: >-
+          blood test
+          --timeout='y.five sets and two deletes of a key leave one winner=1200'
+          --timeout='y.the integration code settles three concurrent sets and a delete of a key as the model does=120'
 
       # Builds native, wasm32-wasip1 and wasm32-unknown-unknown, and runs each against Yjs.
       - name: Build every target and compare with Yjs
